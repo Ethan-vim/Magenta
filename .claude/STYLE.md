@@ -1,3 +1,51 @@
 # Main
 Although, this app is opensource, it should standout from other opensource apps like darktable ad libreoffice.
-They often have simple ui with great functionality.  This app should have have great looks and ui, and not look like vibe coded ai slop. 
+They often have simple ui with great functionality.  This app should have have great looks and ui, and not look like vibe coded ai slop.
+
+# Current style (prototype)
+
+The look is quiet and dark, so the user's photo is the most colourful thing on screen. Every colour, the Inspector width and the main corner radius come from tokens in `src/renderer/styles.css`. Don't hard-code a new colour; add a token. Font sizes and spacing are still literals that follow the scales below.
+
+## Palette
+
+Greys only until the prototype grows a real accent colour.
+
+| Token            | Value     | Used for                                         |
+| ---------------- | --------- | ------------------------------------------------ |
+| `--app-bg`       | `#1a1a1a` | Window background (also `backgroundColor` in `src/main/main.js`; keep the two in step) |
+| `--canvas-bg`    | `#252525` | Canvas area behind the Document                  |
+| `--inspector-bg` | `#2e2e2e` | Inspector panel; resting button background       |
+| `--border`       | `#3a3a3a` | Dividers, button and key-cap borders; button hover background |
+| `--text`         | `#e6e6e6` | Primary text; focus ring                         |
+| `--text-muted`   | `#8a8a8a` | Hints, placeholders, section headings; button hover border |
+
+`color-scheme: dark` is set so native controls and scrollbars match.
+
+## Type
+
+- System UI font stack (`system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif`), base size 13px.
+- Section headings in the Inspector: 11px, weight 600, uppercase, `0.08em` letter spacing, `--text-muted`.
+- Key caps (`<kbd>`): 12px, 1px `--border` outline, 4px radius.
+
+## Layout
+
+- Two columns, full height: the Canvas takes the remaining width on the left, and the Inspector is fixed at `--inspector-width` (280px) on the right with a 1px `--border` line on its left.
+- Spacing between and around elements is in multiples of 4px (4, 8, 12, 16, 20). Key caps are the one exception (1px × 6px padding).
+- The page never scrolls; panels manage their own overflow.
+- Text in the chrome isn't selectable (`user-select: none`).
+
+## Components
+
+- **Button** (`.button-primary`): 8px × 20px padding, `--radius` (6px) corners, 1px `--border` outline on `--inspector-bg`, weight 500. On hover the background becomes `--border` and the outline `--text-muted`, with a 120ms ease.
+- **Empty state**: centred in the Canvas. A button and a muted hint, 12px apart. Shortcut hints use the platform's own form (`⌘O` on macOS, `Ctrl+O` elsewhere).
+
+## Interaction and accessibility
+
+- Never remove focus without a replacement. Mouse focus shows nothing; keyboard focus (`:focus-visible`) shows a 2px `--text` outline with a 2px offset.
+- Landmark regions carry labels named with the glossary terms (`aria-label="Canvas"`, `aria-label="Inspector"`).
+
+## Words
+
+- Code, ids and APIs use the `CONTEXT.md` terms: Document, Canvas, Inspector.
+- On-screen copy speaks the user's language: "Open image", "Adjustments".
+- Write sentence case, with no trailing full stops on labels.
