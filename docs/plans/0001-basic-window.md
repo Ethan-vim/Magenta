@@ -1,6 +1,6 @@
 # Plan 0001: Basic window
 
-The first runnable version of OpenPS: a resizable window that opens a JPG or PNG as the **Document**, shows it in the **Canvas** on the left, and has an empty **Inspector** on the right for future controls. Terms follow [CONTEXT.md](../../CONTEXT.md).
+The first runnable version of OpenLR: a resizable window that opens a JPG or PNG as the **Document**, shows it in the **Canvas** on the left, and has an empty **Inspector** on the right for future controls. Terms follow [CONTEXT.md](../../CONTEXT.md).
 
 ## Goals
 
@@ -18,7 +18,7 @@ Zoom and pan, drag-and-drop, tabs or several Documents, remembering window size 
 ```
 src/
   main/main.js            window, application menu, file dialog, IPC handlers
-  preload/preload.js      contextBridge: exposes window.openps.openDocument()
+  preload/preload.js      contextBridge: exposes window.openlr.openDocument()
   renderer/index.html     layout: Canvas + Inspector
   renderer/renderer.js    ES module: open flow, drawing, resize handling
   renderer/fit.js         pure fit-to-Canvas maths (unit-tested)
@@ -40,7 +40,7 @@ forge.config.js
 - `BrowserWindow` at 1280×800, `minWidth: 800`, `minHeight: 500`, resizable and maximisable.
 - `backgroundColor: '#1a1a1a'` and `show: false`, then show on `ready-to-show`, so there's no white flash.
 - `webPreferences`: `contextIsolation: true`, `nodeIntegration: false`, `sandbox: true`, `preload: src/preload/preload.js`.
-- Title: `OpenPS` when empty, `<filename> — OpenPS` after a Document is opened. The main process sets it once the open succeeds.
+- Title: `OpenLR` when empty, `<filename> — OpenLR` after a Document is opened. The main process sets it once the open succeeds.
 - A Content-Security-Policy `<meta>` in `index.html`: `default-src 'self'; img-src 'self' blob: data:`.
 - Standard lifecycle: quit when all windows close, except on macOS. On macOS, `activate` re-creates the window.
 
@@ -49,12 +49,12 @@ forge.config.js
 **Entry points:** an application menu item, File → Open… (accelerator `CmdOrCtrl+O`), and an "Open image" button shown in the empty Canvas. Both go through the same renderer function.
 
 **Flow:**
-1. The renderer calls `window.openps.openDocument()`. The preload forwards it with `ipcRenderer.invoke('document:open')`.
+1. The renderer calls `window.openlr.openDocument()`. The preload forwards it with `ipcRenderer.invoke('document:open')`.
    - The menu item sends `menu:open` to the renderer, which runs the same function. This keeps one code path.
 2. The main process runs `dialog.showOpenDialog` with filter `{ name: 'Images', extensions: ['jpg', 'jpeg', 'png'] }` and a single file. If the user cancels, it returns `null`.
 3. The main process reads the file with `fs.promises.readFile` and returns `{ name, bytes }`; `createImageBitmap` sniffs the format from the bytes.
 4. The renderer builds a `Blob`, decodes it with `createImageBitmap`, and replaces the current Document only once decoding succeeds.
-5. If decoding fails, the renderer calls `window.openps.showOpenError(name)`. The main process shows `dialog.showErrorBox` ("Couldn't open <name>: the file is damaged or not a supported image."). The current Document is left untouched.
+5. If decoding fails, the renderer calls `window.openlr.showOpenError(name)`. The main process shows `dialog.showErrorBox` ("Couldn't open <name>: the file is damaged or not a supported image."). The current Document is left untouched.
 6. On success, the renderer sets `document.title`, which Electron mirrors to the window title.
 
 One Document per window: a new successful open replaces the old one, and the old `ImageBitmap` is `close()`d.
@@ -95,8 +95,8 @@ Install as dev dependencies: `electron`, `@electron-forge/cli`, `@electron-forge
 
 ```json
 {
-  "name": "opensource-ps",
-  "productName": "OpenPS",
+  "name": "opensource-lr",
+  "productName": "OpenLR",
   "main": "src/main/main.js",
   "scripts": {
     "start": "electron-forge start",
@@ -108,7 +108,7 @@ Install as dev dependencies: `electron`, `@electron-forge/cli`, `@electron-forge
 }
 ```
 
-`forge.config.js`: `packagerConfig: { name: 'OpenPS' }`, and a single `@electron-forge/maker-zip` maker for the current platform. Add `out/` and `node_modules/` to `.gitignore`.
+`forge.config.js`: `packagerConfig: { name: 'OpenLR' }`, and a single `@electron-forge/maker-zip` maker for the current platform. Add `out/` and `node_modules/` to `.gitignore`.
 
 ## Tests
 
@@ -118,8 +118,8 @@ Install as dev dependencies: `electron`, `@electron-forge/cli`, `@electron-forge
 - An image exactly the size of the box fills it.
 
 **E2E (Playwright `_electron`), `tests/e2e/smoke.spec.js`:**
-- Launches the app; the window appears with title `OpenPS` and the empty state visible.
-- Stubs `dialog.showOpenDialog` in the main process (via `electronApp.evaluate`) to return `tests/fixtures/opaque.jpg`. Triggers open; asserts the title becomes `opaque.jpg — OpenPS` and the Canvas has non-background pixels.
+- Launches the app; the window appears with title `OpenLR` and the empty state visible.
+- Stubs `dialog.showOpenDialog` in the main process (via `electronApp.evaluate`) to return `tests/fixtures/opaque.jpg`. Triggers open; asserts the title becomes `opaque.jpg — OpenLR` and the Canvas has non-background pixels.
 - Same with `transparent.png`: asserts the title updates and the Canvas drew something.
 - Stubs it to return `corrupt.png`, and also stubs `dialog.showErrorBox` to record its call. Asserts the error was shown and the title and Canvas still show the previous Document.
 - Resizes the window to its minimum size; asserts the Canvas redraws and the image stays inside it.

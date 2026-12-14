@@ -39,8 +39,8 @@ function canvasPixel(dx, dy) {
   );
 }
 
-test('app opens an empty OpenPS window with Canvas and Inspector', async () => {
-  await expect(page).toHaveTitle('OpenPS');
+test('app opens an empty OpenLR window with Canvas and Inspector', async () => {
+  await expect(page).toHaveTitle('OpenLR');
   await expect(page.getByRole('button', { name: 'Open image' })).toBeVisible();
   await expect(page.getByText('or press')).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Adjustments' })).toBeVisible();
@@ -52,7 +52,7 @@ test('the Open image button opens a JPG as the Document, fitted and centred', as
 
   await page.getByRole('button', { name: 'Open image' }).click();
 
-  await expect(page).toHaveTitle('opaque.jpg — OpenPS');
+  await expect(page).toHaveTitle('opaque.jpg — OpenLR');
   await expect(page.getByRole('button', { name: 'Open image' })).toBeHidden();
   await expect(page.getByText('Open an image to start editing')).toBeHidden();
   // opaque.jpg is 400×300, orange on the left half and teal on the right, drawn at 100% in the middle.
@@ -75,7 +75,7 @@ test('File → Open… opens the Document through the same path', async () => {
     Menu.getApplicationMenu().getMenuItemById('file-open').click(null, BrowserWindow.getAllWindows()[0]);
   });
 
-  await expect(page).toHaveTitle('opaque.jpg — OpenPS');
+  await expect(page).toHaveTitle('opaque.jpg — OpenLR');
 });
 
 test('cancelling the file dialog changes nothing', async () => {
@@ -83,6 +83,6 @@ test('cancelling the file dialog changes nothing', async () => {
 
   await page.getByRole('button', { name: 'Open image' }).click();
 
-  await expect(page).toHaveTitle('OpenPS');
+  await expect(page).toHaveTitle('OpenLR');
   await expect(page.getByRole('button', { name: 'Open image' })).toBeVisible();
 });

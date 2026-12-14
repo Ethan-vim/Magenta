@@ -14,10 +14,10 @@ if (navigator.userAgent.includes('Mac')) {
 }
 
 document.getElementById('open-image').addEventListener('click', openDocument);
-window.openps.onMenuOpen(openDocument);
+window.openlr.onMenuOpen(openDocument);
 
 async function openDocument() {
-  const file = await window.openps.openDocument();
+  const file = await window.openlr.openDocument();
   if (!file) return;
 
   // Decode before touching the current Document, so a failed open leaves it as it was.
@@ -25,7 +25,7 @@ async function openDocument() {
   currentDocument?.bitmap.close();
   currentDocument = { name: file.name, bitmap };
 
-  document.title = `${file.name} — OpenPS`;
+  document.title = `${file.name} — OpenLR`;
   emptyState.hidden = true;
   inspectorPlaceholder.hidden = true;
   draw();

@@ -12,7 +12,7 @@ for a desktop app.
 
 ### Issue tracker
 
-Issues are tracked in GitHub Issues on `Ethan-vim/opensource-ps` via the `gh` CLI. See `docs/agents/issue-tracker.md`.
+Issues are tracked in GitHub Issues on `Ethan-vim/opensource-lr` via the `gh` CLI. See `docs/agents/issue-tracker.md`.
 
 ### Triage labels
 

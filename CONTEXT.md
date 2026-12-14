@@ -1,4 +1,4 @@
-# OpenPS
+# OpenLR
 
 An open-source desktop image editor. This glossary names the things a user sees and works with.
 

@@ -1,7 +1,7 @@
 {
-  "name": "opensource-ps",
+  "name": "opensource-lr",
   "version": "1.0.0",
-  "description": "Opensource version of photoshop",
+  "description": "A free, open-source desktop photo editor.",
   "license": "MIT",
   "author": "Ethan Hu",
   "type": "commonjs",
@@ -19,5 +19,5 @@
     "@playwright/test": "^1.66.0",
     "electron": "^45.7.0"
   },
-  "productName": "OpenPS"
+  "productName": "OpenLR"
 }
