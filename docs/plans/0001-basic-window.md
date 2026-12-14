@@ -18,7 +18,7 @@ Zoom and pan, drag-and-drop, tabs or several Documents, remembering window size 
 ```
 src/
   main/main.js            window, application menu, file dialog, IPC handlers
-  preload/preload.js      contextBridge: exposes window.openps.openImage()
+  preload/preload.js      contextBridge: exposes window.openps.openDocument()
   renderer/index.html     layout: Canvas + Inspector
   renderer/renderer.js    ES module: open flow, drawing, resize handling
   renderer/fit.js         pure fit-to-Canvas maths (unit-tested)
@@ -49,13 +49,13 @@ forge.config.js
 **Entry points:** an application menu item, File → Open… (accelerator `CmdOrCtrl+O`), and an "Open image" button shown in the empty Canvas. Both go through the same renderer function.
 
 **Flow:**
-1. The renderer calls `window.openps.openImage()`. The preload forwards it with `ipcRenderer.invoke('document:open')`.
+1. The renderer calls `window.openps.openDocument()`. The preload forwards it with `ipcRenderer.invoke('document:open')`.
    - The menu item sends `menu:open` to the renderer, which runs the same function. This keeps one code path.
 2. The main process runs `dialog.showOpenDialog` with filter `{ name: 'Images', extensions: ['jpg', 'jpeg', 'png'] }` and a single file. If the user cancels, it returns `null`.
-3. The main process reads the file with `fs.promises.readFile` and returns `{ name, mimeType, bytes }`, where `bytes` is a `Uint8Array`.
+3. The main process reads the file with `fs.promises.readFile` and returns `{ name, bytes }`; `createImageBitmap` sniffs the format from the bytes.
 4. The renderer builds a `Blob`, decodes it with `createImageBitmap`, and replaces the current Document only once decoding succeeds.
 5. If decoding fails, the renderer calls `window.openps.showOpenError(name)`. The main process shows `dialog.showErrorBox` ("Couldn't open <name>: the file is damaged or not a supported image."). The current Document is left untouched.
-6. On success, the renderer asks the main process to set the title (`document:opened` carrying `name`).
+6. On success, the renderer sets `document.title`, which Electron mirrors to the window title.
 
 One Document per window: a new successful open replaces the old one, and the old `ImageBitmap` is `close()`d.
 

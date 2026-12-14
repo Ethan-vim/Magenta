@@ -1,4 +1,9 @@
-// The renderer's only bridge to the main process. Ticket #2 adds openImage() here.
-const { contextBridge } = require('electron');
+// The renderer's only bridge to the main process.
+const { contextBridge, ipcRenderer } = require('electron');
 
-contextBridge.exposeInMainWorld('openps', {});
+contextBridge.exposeInMainWorld('openps', {
+  // Resolves to { name, bytes } for the chosen file, or null if the user cancelled.
+  openDocument: () => ipcRenderer.invoke('document:open'),
+  // Calls `callback` when the user picks File → Open… or presses Cmd/Ctrl+O.
+  onMenuOpen: (callback) => ipcRenderer.on('menu:open', () => callback()),
+});
