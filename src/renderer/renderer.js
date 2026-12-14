@@ -3,6 +3,7 @@ import { fit } from './fit.js';
 const canvas = document.querySelector('.canvas');
 const surface = document.getElementById('document-canvas');
 const emptyState = document.querySelector('.canvas-empty');
+const inspectorPlaceholder = document.querySelector('.inspector-placeholder');
 
 /** @type {{ name: string, bitmap: ImageBitmap } | null} */
 let currentDocument = null;
@@ -26,6 +27,7 @@ async function openDocument() {
 
   document.title = `${file.name} — OpenPS`;
   emptyState.hidden = true;
+  inspectorPlaceholder.hidden = true;
   draw();
 }
 

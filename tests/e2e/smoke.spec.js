@@ -54,6 +54,7 @@ test('the Open image button opens a JPG as the Document, fitted and centred', as
 
   await expect(page).toHaveTitle('opaque.jpg — OpenPS');
   await expect(page.getByRole('button', { name: 'Open image' })).toBeHidden();
+  await expect(page.getByText('Open an image to start editing')).toBeHidden();
   // opaque.jpg is 400×300, orange on the left half and teal on the right, drawn at 100% in the middle.
   const [r, g, b] = await canvasPixel(-100, 0);
   expect(r).toBeGreaterThan(200);
