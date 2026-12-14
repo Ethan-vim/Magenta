@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; img-src 'self' blob: data:"
+    />
+    <title>OpenPS</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <main class="workspace">
+      <section class="canvas" aria-label="Canvas">
+        <div class="canvas-empty">
+          <button type="button" class="button-primary" id="open-image">Open image</button>
+          <p class="hint">or press <kbd id="open-shortcut">Ctrl+O</kbd></p>
+        </div>
+      </section>
+      <aside class="inspector" aria-label="Inspector">
+        <h2 class="inspector-title">Adjustments</h2>
+        <p class="inspector-placeholder">Open an image to start editing</p>
+      </aside>
+    </main>
+    <script type="module" src="renderer.js"></script>
+  </body>
+</html>
