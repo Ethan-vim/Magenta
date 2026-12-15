@@ -1,0 +1,106 @@
+// Draws the Document on the GPU. The shaders are in develop.wgsl.
+
+const PHOTO_FORMAT = 'rgba8unorm-srgb';
+const CANVAS_FORMAT = 'bgra8unorm';
+const CANVAS_VIEW_FORMAT = 'bgra8unorm-srgb'; // makes the hardware encode linear values as sRGB
+
+/** Starts WebGPU on `surface` (a <canvas>). Resolves to null if this computer doesn't support it. */
+export async function createPipeline(surface) {
+  const adapter = await navigator.gpu?.requestAdapter();
+  // Devices get a low default texture limit unless the adapter's real one is asked for.
+  const maxTextureDimension2D = adapter?.limits.maxTextureDimension2D;
+  const device = await adapter?.requestDevice({ requiredLimits: { maxTextureDimension2D } }).catch(() => null);
+  if (!device) return null;
+  // shortcut: a lost device (e.g. a GPU driver reset) stops drawing until restart, upgrade if users hit it.
+
+  const context = surface.getContext('webgpu');
+  context.configure({
+    device,
+    format: CANVAS_FORMAT,
+    viewFormats: [CANVAS_VIEW_FORMAT],
+    alphaMode: 'premultiplied',
+  });
+
+  const code = await (await fetch('develop.wgsl')).text();
+  const module = device.createShaderModule({ code });
+  const renderPipeline = (entryPoint, format) =>
+    device.createRenderPipeline({
+      layout: 'auto',
+      vertex: { module },
+      fragment: { module, entryPoint, targets: [{ format }] },
+    });
+  const premultiply = renderPipeline('premultiply', PHOTO_FORMAT);
+  const downsample = renderPipeline('downsample', PHOTO_FORMAT);
+  const develop = renderPipeline('develop', CANVAS_VIEW_FORMAT);
+
+  const sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear' });
+  // 48 bytes: the Uniforms struct in develop.wgsl, padded to a multiple of 16.
+  const uniforms = device.createBuffer({ size: 48, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+
+  // Runs `pipeline` from the `source` view into the `target` view, clearing the target outside `viewport`.
+  function renderPass(encoder, pipeline, source, target, { viewport, extraEntries = [] } = {}) {
+    const pass = encoder.beginRenderPass({
+      colorAttachments: [{ view: target, loadOp: 'clear', storeOp: 'store' }],
+    });
+    pass.setPipeline(pipeline);
+    pass.setBindGroup(
+      0,
+      device.createBindGroup({
+        layout: pipeline.getBindGroupLayout(0),
+        entries: [{ binding: 0, resource: source }, { binding: 1, resource: sampler }, ...extraEntries],
+      }),
+    );
+    if (viewport) pass.setViewport(...viewport, 0, 1);
+    pass.draw(3);
+    pass.end();
+  }
+
+  return {
+    /** Copies a non-premultiplied `bitmap` into a new texture with mips, and closes it. Throws if it's too large. */
+    upload(bitmap) {
+      const { width, height } = bitmap;
+      // shortcut: no tiling for huge images, upgrade when RAW or panoramas need it.
+      if (Math.max(width, height) > maxTextureDimension2D) {
+        bitmap.close();
+        throw new RangeError(`${width}×${height} is larger than the GPU's maximum texture size`);
+      }
+      const usage = GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT;
+      const size = [width, height];
+      const original = device.createTexture({ size, format: PHOTO_FORMAT, usage: usage | GPUTextureUsage.COPY_DST });
+      device.queue.copyExternalImageToTexture({ source: bitmap }, { texture: original }, size);
+      bitmap.close();
+
+      const mipLevelCount = Math.floor(Math.log2(Math.max(width, height))) + 1;
+      const texture = device.createTexture({ size, format: PHOTO_FORMAT, usage, mipLevelCount });
+      const level = (baseMipLevel) => texture.createView({ baseMipLevel, mipLevelCount: 1 });
+      const encoder = device.createCommandEncoder();
+      renderPass(encoder, premultiply, original.createView(), level(0));
+      for (let i = 1; i < mipLevelCount; i++) renderPass(encoder, downsample, level(i - 1), level(i));
+      device.queue.submit([encoder.finish()]);
+      original.destroy();
+      return texture;
+    },
+
+    /** Draws `texture` at `viewport` ([x, y, w, h] in device px) over a checkerboard of `checker.size`-px squares. */
+    draw(texture, viewport, checker) {
+      const [x, y] = viewport;
+      const values = [...linear(checker.light), 1, ...linear(checker.dark), 1, x, y, checker.size];
+      device.queue.writeBuffer(uniforms, 0, new Float32Array(values));
+      const encoder = device.createCommandEncoder();
+      const target = context.getCurrentTexture().createView({ format: CANVAS_VIEW_FORMAT });
+      renderPass(encoder, develop, texture.createView(), target, {
+        viewport,
+        extraEntries: [{ binding: 2, resource: { buffer: uniforms } }],
+      });
+      device.queue.submit([encoder.finish()]);
+    },
+  };
+}
+
+// The linear-light [r, g, b] of a #rrggbb colour.
+function linear(hex) {
+  return [1, 3, 5].map((i) => {
+    const value = parseInt(hex.slice(i, i + 2), 16) / 255;
+    return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+  });
+}

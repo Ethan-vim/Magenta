@@ -43,14 +43,14 @@ src/renderer/renderer.js      wiring: open flow, Develop settings, redraw on cha
 **Start-up.** `navigator.gpu.requestAdapter()` then `requestDevice()`. If either fails, the Canvas shows "This computer's graphics aren't supported. OpenLR needs WebGPU." in place of the empty state, and the Open button and menu item do nothing. The `#document-canvas` element switches from a 2D context to a `webgpu` context: `bgra8unorm` with an `-srgb` view format, so the hardware converts linear values to sRGB on output, and `alphaMode: 'premultiplied'`, so the Canvas background shows through outside the Document.
 
 **Loading a Document.**
-- Decode with `createImageBitmap(blob, { colorSpaceConversion: 'none', premultiplyAlpha: 'none' })`. Decode failures go through the existing open-error path.
-- Copy it into an `rgba8unorm-srgb` texture with `copyExternalImageToTexture`, so sampling returns linear-light values.
+- Decode with `createImageBitmap(blob, { premultiplyAlpha: 'none' })`. The default colour conversion turns an embedded profile (e.g. Display P3) into sRGB. Decode failures go through the existing open-error path.
+- Copy it into an `rgba8unorm-srgb` texture with `copyExternalImageToTexture`, so sampling returns linear-light values. A pass then premultiplies alpha in linear light, so the hidden colour of transparent pixels doesn't bleed into edges when scaling.
 - Generate a mip chain (a small blit pass per level), so heavy downscaling to screen size doesn't alias.
 - A photo bigger than the device's `maxTextureDimension2D` (16384 on the test Mac) is rejected through the same open-error dialog. `shortcut: no tiling for huge images, upgrade when RAW or panoramas need it.`
 
 **Rendering.** One render pass, triggered by a slider change, a typed value, a resize or a new Document, and coalesced to one per animation frame:
 - The fit rect from `fit()` is snapped to device pixels, as today, and used as the viewport. The rest of the Canvas is cleared to transparent.
-- A full-viewport triangle runs `develop.wgsl`'s fragment shader, which samples the source texture with trilinear filtering and applies, in order:
+- A full-viewport triangle runs `develop.wgsl`'s fragment shader, which samples the source texture with trilinear filtering, divides out the premultiplied alpha and applies, in order:
   1. **White balance**: per-channel gains in linear RGB, normalised so luminance doesn't change. Temp `t = temp/100` gives `(1 + 0.25t, 1, 1 − 0.25t)`; Tint `s = tint/100` gives `(1 + 0.1s, 1 − 0.2s, 1 + 0.1s)`. `shortcut: approximate gains, upgrade to a chromatic-adaptation transform with real Kelvin values when RAW lands.`
   2. **Exposure**: `rgb *= exp2(exposure / 100)`.
   3. **Contrast**: a power curve on luminance around mid-grey (0.18), `L' = 0.18 · (L / 0.18)^k` with `k = exp2(contrast / 100)`, applied as `rgb *= L' / L` so hue is kept.

@@ -44,15 +44,33 @@ function errorBoxes() {
   return electronApp.evaluate(() => globalThis.errorBoxes);
 }
 
+// A WebGPU canvas can't be read with getImageData, so this screenshots it and leaves the decoded pixels in the
+// page as `canvasShot`, a 2D context. The backgrounds behind it are hidden, so its transparent pixels stay so.
+async function shootCanvas() {
+  // Set on the elements because the page's Content-Security-Policy blocks injected style sheets.
+  await page.evaluate(() => {
+    for (const element of [document.documentElement, document.querySelector('.canvas')]) {
+      element.style.background = 'transparent';
+    }
+  });
+  const png = await page.locator('#document-canvas').screenshot({ omitBackground: true });
+  await page.evaluate(async (base64) => {
+    const bitmap = await createImageBitmap(new Blob([Uint8Array.from(atob(base64), (c) => c.charCodeAt(0))]));
+    globalThis.canvasShot = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d');
+    canvasShot.drawImage(bitmap, 0, 0);
+  }, png.toString('base64'));
+}
+
 // The RGBA pixel of the Canvas at an offset (in CSS px) from its centre.
-function canvasPixel(dx, dy) {
+async function canvasPixel(dx, dy) {
+  await shootCanvas();
   return page.evaluate(
     ([dx, dy]) => {
-      const surface = document.getElementById('document-canvas');
+      const { width, height } = canvasShot.canvas;
       const dpr = window.devicePixelRatio;
-      const x = Math.round(surface.width / 2 + dx * dpr);
-      const y = Math.round(surface.height / 2 + dy * dpr);
-      return [...surface.getContext('2d').getImageData(x, y, 1, 1).data];
+      const x = Math.round(width / 2 + dx * dpr);
+      const y = Math.round(height / 2 + dy * dpr);
+      return [...canvasShot.getImageData(x, y, 1, 1).data];
     },
     [dx, dy],
   );
@@ -60,13 +78,13 @@ function canvasPixel(dx, dy) {
 
 // How the Document sits on the Canvas, in device px: the canvas's backing size and on-screen size,
 // the drawn Document's size, and the gaps around it along the centre row and column.
-function documentLayout() {
+async function documentLayout() {
+  await shootCanvas();
   return page.evaluate(() => {
     const surface = document.getElementById('document-canvas');
     const dpr = window.devicePixelRatio;
-    const { width, height } = surface;
-    const ctx = surface.getContext('2d');
-    const opaque = (x, y) => ctx.getImageData(x, y, 1, 1).data[3] > 0;
+    const { width, height } = canvasShot.canvas;
+    const opaque = (x, y) => canvasShot.getImageData(x, y, 1, 1).data[3] > 0;
     const midX = Math.floor(width / 2);
     const midY = Math.floor(height / 2);
     let left = 0, right = width - 1, top = 0, bottom = height - 1;
@@ -76,7 +94,7 @@ function documentLayout() {
     while (bottom >= 0 && !opaque(midX, bottom)) bottom--;
     return {
       dpr,
-      backing: { width, height },
+      backing: { width: surface.width, height: surface.height },
       onScreen: { width: surface.clientWidth * dpr, height: surface.clientHeight * dpr },
       gaps: { left, right: width - 1 - right, top, bottom: height - 1 - bottom },
       drawn: { width: right - left + 1, height: bottom - top + 1 },
@@ -190,15 +208,16 @@ test('the Document re-fits the Canvas as the window is resized, maximised and re
 
 // Colour runs along the Canvas's centre row between two offsets (CSS px) from its centre:
 // each run is a stretch of identical pixels, with its RGBA colour and length in device px.
-function rowRuns(fromDx, toDx) {
+async function rowRuns(fromDx, toDx) {
+  await shootCanvas();
   return page.evaluate(
     ([fromDx, toDx]) => {
-      const surface = document.getElementById('document-canvas');
+      const { width, height } = canvasShot.canvas;
       const dpr = window.devicePixelRatio;
-      const x0 = Math.round(surface.width / 2 + fromDx * dpr);
-      const x1 = Math.round(surface.width / 2 + toDx * dpr);
-      const y = Math.floor(surface.height / 2);
-      const data = surface.getContext('2d').getImageData(x0, y, x1 - x0, 1).data;
+      const x0 = Math.round(width / 2 + fromDx * dpr);
+      const x1 = Math.round(width / 2 + toDx * dpr);
+      const y = Math.floor(height / 2);
+      const data = canvasShot.getImageData(x0, y, x1 - x0, 1).data;
       const runs = [];
       for (let i = 0; i < data.length; i += 4) {
         const rgba = [...data.slice(i, i + 4)];
@@ -288,4 +307,36 @@ test('a file that cannot be read shows the same error and the app keeps working'
   await stubOpenDialog(fixture('opaque.jpg'));
   await page.getByRole('button', { name: 'Open image' }).click();
   await expect(page).toHaveTitle('opaque.jpg — OpenLR');
+});
+
+test('a photo larger than the GPU allows shows the same error and keeps the current Document', async () => {
+  await recordErrorBoxes();
+  await stubOpenDialog(fixture('opaque.jpg'));
+  await page.getByRole('button', { name: 'Open image' }).click();
+  await expect(page).toHaveTitle('opaque.jpg — OpenLR');
+
+  await stubOpenDialog(fixture('too-wide.png')); // a valid 40000×1 PNG
+  await clickFileOpen();
+
+  await expect.poll(errorBoxes).toEqual([openFailedError('too-wide.png')]);
+  await expect(page).toHaveTitle('opaque.jpg — OpenLR');
+  const [r, , b] = await canvasPixel(-100, 0); // still opaque.jpg's orange half
+  expect(r).toBeGreaterThan(200);
+  expect(b).toBeLessThan(80);
+});
+
+test('without WebGPU the Canvas says so and opening does nothing', async () => {
+  await page.addInitScript(() => Object.defineProperty(Navigator.prototype, 'gpu', { value: undefined }));
+  await page.reload();
+  await stubOpenDialog(fixture('opaque.jpg'));
+  const message = page.getByText("This computer's graphics aren't supported. OpenLR needs WebGPU.");
+
+  await expect(message).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Open image' })).toBeHidden();
+  await expect(page.getByText('Open an image to start editing')).toBeHidden();
+
+  await clickFileOpen();
+  await page.waitForTimeout(500); // long enough for an open to have finished, as in the tests above
+  await expect(page).toHaveTitle('OpenLR');
+  await expect(message).toBeVisible();
 });
