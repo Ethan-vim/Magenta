@@ -54,7 +54,7 @@ forge.config.js
 2. The main process runs `dialog.showOpenDialog` with filter `{ name: 'Images', extensions: ['jpg', 'jpeg', 'png'] }` and a single file. If the user cancels, it returns `null`.
 3. The main process reads the file with `fs.promises.readFile` and returns `{ name, bytes }`; `createImageBitmap` sniffs the format from the bytes.
 4. The renderer builds a `Blob`, decodes it with `createImageBitmap`, and replaces the current Document only once decoding succeeds.
-5. If decoding fails, the renderer calls `window.openlr.showOpenError(name)`. The main process shows `dialog.showErrorBox` ("Couldn't open <name>: the file is damaged or not a supported image."). The current Document is left untouched.
+5. If decoding fails, the renderer calls `window.openlr.reportDocumentOpenFailed()`. The main process, which remembers the name it last returned, shows `dialog.showErrorBox` (title "Couldn't open file", message "Couldn't open <name>: the file is damaged or not a supported image."). A read failure in the main process shows the same dialog. The current Document is left untouched.
 6. On success, the renderer sets `document.title`, which Electron mirrors to the window title.
 
 One Document per window: a new successful open replaces the old one, and the old `ImageBitmap` is `close()`d.

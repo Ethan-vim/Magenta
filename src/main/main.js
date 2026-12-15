@@ -47,7 +47,20 @@ function buildMenu() {
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
-// Shows the file dialog and returns the chosen file's name and bytes, or null if cancelled.
+function showOpenError(name) {
+  dialog.showErrorBox("Couldn't open file", `Couldn't open ${name}: the file is damaged or not a supported image.`);
+}
+
+// The name of the file last handed to the renderer, so a decode failure can be reported
+// without trusting a name sent back by the page.
+let lastOpenedName = null;
+
+// The renderer couldn't decode the file it was last given.
+ipcMain.on('document:open-failed', () => {
+  if (lastOpenedName) showOpenError(lastOpenedName);
+});
+
+// Shows the file dialog and returns the chosen file's name and bytes, or null if cancelled or unreadable.
 ipcMain.handle('document:open', async (event) => {
   const win = BrowserWindow.fromWebContents(event.sender);
   const { canceled, filePaths } = await dialog.showOpenDialog(win, {
@@ -56,7 +69,16 @@ ipcMain.handle('document:open', async (event) => {
   });
   if (canceled || filePaths.length === 0) return null;
   const filePath = filePaths[0];
-  return { name: path.basename(filePath), bytes: await fs.readFile(filePath) };
+  const name = path.basename(filePath);
+  try {
+    const bytes = await fs.readFile(filePath);
+    lastOpenedName = name;
+    return { name, bytes };
+  } catch {
+    // Unreadable (no permission, deleted after it was picked): same as a damaged file for the user.
+    showOpenError(name);
+    return null;
+  }
 });
 
 app.whenReady().then(() => {

@@ -25,6 +25,25 @@ async function stubOpenDialog(filePath) {
   }, filePath);
 }
 
+// Native menus can't be clicked by Playwright, so click File → Open… from the main process.
+async function clickFileOpen() {
+  await electronApp.evaluate(({ Menu, BrowserWindow }) => {
+    Menu.getApplicationMenu().getMenuItemById('file-open').click(null, BrowserWindow.getAllWindows()[0]);
+  });
+}
+
+// Replaces the native error dialog with one that records its title and message, so tests can read them.
+async function recordErrorBoxes() {
+  await electronApp.evaluate(({ dialog }) => {
+    globalThis.errorBoxes = [];
+    dialog.showErrorBox = (title, content) => globalThis.errorBoxes.push({ title, content });
+  });
+}
+
+function errorBoxes() {
+  return electronApp.evaluate(() => globalThis.errorBoxes);
+}
+
 // The RGBA pixel of the Canvas at an offset (in CSS px) from its centre.
 function canvasPixel(dx, dy) {
   return page.evaluate(
@@ -134,10 +153,7 @@ test('the Open image button opens a JPG as the Document, fitted and centred', as
 test('File → Open… opens the Document through the same path', async () => {
   await stubOpenDialog(fixture('opaque.jpg'));
 
-  // Native menus can't be clicked by Playwright; click the item from the main process instead.
-  await electronApp.evaluate(({ Menu, BrowserWindow }) => {
-    Menu.getApplicationMenu().getMenuItemById('file-open').click(null, BrowserWindow.getAllWindows()[0]);
-  });
+  await clickFileOpen();
 
   await expect(page).toHaveTitle('opaque.jpg — OpenLR');
 });
@@ -227,4 +243,49 @@ test('transparent parts of a PNG show a checkerboard, only under the Document', 
   await changeWindow({ size: [800, 500] });
   await waitForRedraw();
   await expectCheckerboard();
+});
+
+const openFailedError = (name) => ({
+  title: "Couldn't open file",
+  content: `Couldn't open ${name}: the file is damaged or not a supported image.`,
+});
+
+test('a damaged file shows an error and keeps the current Document', async () => {
+  await recordErrorBoxes();
+  await stubOpenDialog(fixture('opaque.jpg'));
+  await page.getByRole('button', { name: 'Open image' }).click();
+  await expect(page).toHaveTitle('opaque.jpg — OpenLR');
+
+  await stubOpenDialog(fixture('corrupt.png'));
+  await clickFileOpen();
+
+  await expect.poll(errorBoxes).toEqual([openFailedError('corrupt.png')]);
+  await expect(page).toHaveTitle('opaque.jpg — OpenLR');
+  const [r, , b] = await canvasPixel(-100, 0); // still opaque.jpg's orange half
+  expect(r).toBeGreaterThan(200);
+  expect(b).toBeLessThan(80);
+});
+
+test('a damaged file with nothing open shows an error and keeps the empty state', async () => {
+  await recordErrorBoxes();
+  await stubOpenDialog(fixture('corrupt.png'));
+  await page.getByRole('button', { name: 'Open image' }).click();
+
+  await expect.poll(errorBoxes).toEqual([openFailedError('corrupt.png')]);
+  await expect(page).toHaveTitle('OpenLR');
+  await expect(page.getByRole('button', { name: 'Open image' })).toBeVisible();
+  await expect(page.getByText('Open an image to start editing')).toBeVisible();
+});
+
+test('a file that cannot be read shows the same error and the app keeps working', async () => {
+  await recordErrorBoxes();
+  await stubOpenDialog(fixture('missing.png')); // e.g. deleted after it was picked
+  await page.getByRole('button', { name: 'Open image' }).click();
+
+  await expect.poll(errorBoxes).toEqual([openFailedError('missing.png')]);
+  await expect(page).toHaveTitle('OpenLR');
+
+  await stubOpenDialog(fixture('opaque.jpg'));
+  await page.getByRole('button', { name: 'Open image' }).click();
+  await expect(page).toHaveTitle('opaque.jpg — OpenLR');
 });

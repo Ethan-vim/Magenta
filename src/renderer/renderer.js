@@ -39,7 +39,13 @@ async function openDocument() {
   if (!file) return;
 
   // Decode before touching the current Document, so a failed open leaves it as it was.
-  const bitmap = await createImageBitmap(new Blob([file.bytes]));
+  let bitmap;
+  try {
+    bitmap = await createImageBitmap(new Blob([file.bytes]));
+  } catch {
+    window.openlr.reportDocumentOpenFailed();
+    return;
+  }
   currentDocument?.bitmap.close();
   currentDocument = { name: file.name, bitmap };
 
