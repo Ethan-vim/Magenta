@@ -56,14 +56,19 @@ export async function createPipeline(surface) {
   }
 
   return {
-    /** Copies a non-premultiplied `bitmap` into a new texture with mips, and closes it. Throws if it's too large. */
-    upload(bitmap) {
+    /**
+     * Copies a non-premultiplied `bitmap` into a new texture with mips, and closes it. If the GPU can't hold it,
+     * throws an error whose `cause` is { reason: 'too-large', limit } or { reason: 'out-of-memory' }.
+     */
+    async upload(bitmap) {
       const { width, height } = bitmap;
       // shortcut: no tiling for huge images, upgrade when RAW or panoramas need it.
       if (Math.max(width, height) > maxTextureDimension2D) {
         bitmap.close();
-        throw new RangeError(`${width}×${height} is larger than the GPU's maximum texture size`);
+        throw new Error('Photo too large', { cause: { reason: 'too-large', limit: maxTextureDimension2D } });
       }
+      // The GPU reports running out of memory through this scope instead of throwing.
+      device.pushErrorScope('out-of-memory');
       const usage = GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT;
       const size = [width, height];
       const original = device.createTexture({ size, format: PHOTO_FORMAT, usage: usage | GPUTextureUsage.COPY_DST });
@@ -78,6 +83,10 @@ export async function createPipeline(surface) {
       for (let i = 1; i < mipLevelCount; i++) renderPass(encoder, downsample, level(i - 1), level(i));
       device.queue.submit([encoder.finish()]);
       original.destroy();
+      if (await device.popErrorScope()) {
+        texture.destroy();
+        throw new Error('Out of graphics memory', { cause: { reason: 'out-of-memory' } });
+      }
       return texture;
     },
 

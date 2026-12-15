@@ -55,9 +55,9 @@ async function openDocument() {
   let texture;
   try {
     const bitmap = await createImageBitmap(new Blob([file.bytes]), { premultiplyAlpha: 'none' });
-    texture = pipeline.upload(bitmap);
-  } catch {
-    window.openlr.reportDocumentOpenFailed();
+    texture = await pipeline.upload(bitmap);
+  } catch (error) {
+    window.openlr.reportDocumentOpenFailed(error.cause);
     return;
   }
   currentDocument?.texture.destroy();

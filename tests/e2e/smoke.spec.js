@@ -264,9 +264,30 @@ test('transparent parts of a PNG show a checkerboard, only under the Document', 
   await expectCheckerboard();
 });
 
-const openFailedError = (name) => ({
+test('white hidden under the transparent parts of a PNG does not show', async () => {
+  await stubOpenDialog(fixture('hidden-white.png')); // laid out like transparent.png
+  await page.getByRole('button', { name: 'Open image' }).click();
+  await expect(page).toHaveTitle('hidden-white.png — OpenLR');
+
+  await expectCheckerboard();
+});
+
+test('fine stripes shrink to an even grey, averaged in linear light', async () => {
+  // 6400×4800 of 1 px black and white columns, so it's shown at under half size even on a 2× screen.
+  await stubOpenDialog(fixture('stripes.png'));
+  await page.getByRole('button', { name: 'Open image' }).click();
+  await expect(page).toHaveTitle('stripes.png — OpenLR');
+
+  const { runs } = await rowRuns(-190, 190);
+  for (const { rgba: [r, g, b] } of runs) {
+    // Half the light of white is sRGB 188. Averaging the encoded values instead would give 128.
+    for (const channel of [r, g, b]) expect(Math.abs(channel - 188)).toBeLessThanOrEqual(5);
+  }
+});
+
+const openFailedError = (name, reason = 'the file is damaged or not a supported image.') => ({
   title: "Couldn't open file",
-  content: `Couldn't open ${name}: the file is damaged or not a supported image.`,
+  content: `Couldn't open ${name}: ${reason}`,
 });
 
 test('a damaged file shows an error and keeps the current Document', async () => {
@@ -309,7 +330,7 @@ test('a file that cannot be read shows the same error and the app keeps working'
   await expect(page).toHaveTitle('opaque.jpg — OpenLR');
 });
 
-test('a photo larger than the GPU allows shows the same error and keeps the current Document', async () => {
+test('a photo larger than the GPU allows shows the size limit and keeps the current Document', async () => {
   await recordErrorBoxes();
   await stubOpenDialog(fixture('opaque.jpg'));
   await page.getByRole('button', { name: 'Open image' }).click();
@@ -318,7 +339,30 @@ test('a photo larger than the GPU allows shows the same error and keeps the curr
   await stubOpenDialog(fixture('too-wide.png')); // a valid 40000×1 PNG
   await clickFileOpen();
 
-  await expect.poll(errorBoxes).toEqual([openFailedError('too-wide.png')]);
+  const limit = await page.evaluate(async () => (await navigator.gpu.requestAdapter()).limits.maxTextureDimension2D);
+  const reason = `the photo is larger than this computer's graphics card (GPU) can show. The limit is ${limit} pixels per side.`;
+  await expect.poll(errorBoxes).toEqual([openFailedError('too-wide.png', reason)]);
+  await expect(page).toHaveTitle('opaque.jpg — OpenLR');
+  const [r, , b] = await canvasPixel(-100, 0); // still opaque.jpg's orange half
+  expect(r).toBeGreaterThan(200);
+  expect(b).toBeLessThan(80);
+});
+
+test('running out of graphics memory shows an error and keeps the current Document', async () => {
+  await recordErrorBoxes();
+  await stubOpenDialog(fixture('opaque.jpg'));
+  await page.getByRole('button', { name: 'Open image' }).click();
+  await expect(page).toHaveTitle('opaque.jpg — OpenLR');
+
+  // A real shortage can't be caused reliably, so fake the GPU's report of one.
+  await page.evaluate(() => {
+    GPUDevice.prototype.popErrorScope = async () => new GPUOutOfMemoryError('faked by the test');
+  });
+  await stubOpenDialog(fixture('large.jpg'));
+  await clickFileOpen();
+
+  const reason = "there isn't enough graphics memory (VRAM) to show this photo.";
+  await expect.poll(errorBoxes).toEqual([openFailedError('large.jpg', reason)]);
   await expect(page).toHaveTitle('opaque.jpg — OpenLR');
   const [r, , b] = await canvasPixel(-100, 0); // still opaque.jpg's orange half
   expect(r).toBeGreaterThan(200);
@@ -328,7 +372,13 @@ test('a photo larger than the GPU allows shows the same error and keeps the curr
 test('without WebGPU the Canvas says so and opening does nothing', async () => {
   await page.addInitScript(() => Object.defineProperty(Navigator.prototype, 'gpu', { value: undefined }));
   await page.reload();
-  await stubOpenDialog(fixture('opaque.jpg'));
+  await electronApp.evaluate(({ dialog }) => {
+    globalThis.openDialogCalls = 0;
+    dialog.showOpenDialog = async () => {
+      globalThis.openDialogCalls++;
+      return { canceled: true, filePaths: [] };
+    };
+  });
   const message = page.getByText("This computer's graphics aren't supported. OpenLR needs WebGPU.");
 
   await expect(message).toBeVisible();
@@ -336,7 +386,8 @@ test('without WebGPU the Canvas says so and opening does nothing', async () => {
   await expect(page.getByText('Open an image to start editing')).toBeHidden();
 
   await clickFileOpen();
-  await page.waitForTimeout(500); // long enough for an open to have finished, as in the tests above
+  await page.waitForTimeout(500); // long enough for the dialog to have been asked for
+  expect(await electronApp.evaluate(() => globalThis.openDialogCalls)).toBe(0);
   await expect(page).toHaveTitle('OpenLR');
   await expect(message).toBeVisible();
 });

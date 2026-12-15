@@ -47,17 +47,25 @@ function buildMenu() {
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
-function showOpenError(name) {
-  dialog.showErrorBox("Couldn't open file", `Couldn't open ${name}: the file is damaged or not a supported image.`);
+function showOpenError(name, reason = 'the file is damaged or not a supported image.') {
+  dialog.showErrorBox("Couldn't open file", `Couldn't open ${name}: ${reason}`);
 }
 
-// The name of the file last handed to the renderer, so a decode failure can be reported
+// The name of the file last handed to the renderer, so a failed open can be reported
 // without trusting a name sent back by the page.
 let lastOpenedName = null;
 
-// The renderer couldn't decode the file it was last given.
-ipcMain.on('document:open-failed', () => {
-  if (lastOpenedName) showOpenError(lastOpenedName);
+// What to tell the user for the cause the renderer gave, or undefined if it's missing or not one we know.
+function openFailedReason(cause) {
+  if (cause?.reason === 'out-of-memory') return "there isn't enough graphics memory (VRAM) to show this photo.";
+  if (cause?.reason === 'too-large' && Number.isInteger(cause.limit)) {
+    return `the photo is larger than this computer's graphics card (GPU) can show. The limit is ${cause.limit} pixels per side.`;
+  }
+}
+
+// The renderer couldn't show the file it was last given.
+ipcMain.on('document:open-failed', (_event, cause) => {
+  if (lastOpenedName) showOpenError(lastOpenedName, openFailedReason(cause));
 });
 
 // Shows the file dialog and returns the chosen file's name and bytes, or null if cancelled or unreadable.
