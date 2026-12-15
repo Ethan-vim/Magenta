@@ -7,6 +7,14 @@ const inspectorPlaceholder = document.querySelector('.inspector-placeholder');
 /** @type {{ name: string, bitmap: ImageBitmap } | null} */
 let currentDocument = null;
 
+/** Checkerboard square size in CSS px. */
+const CHECKER_SQUARE_SIZE = 8;
+const rootStyle = getComputedStyle(document.documentElement);
+const checkerColours = {
+  light: rootStyle.getPropertyValue('--checker-light'),
+  dark: rootStyle.getPropertyValue('--checker-dark'),
+};
+
 /** The canvas's exact on-screen size in device pixels, as the ResizeObserver last reported it. */
 let surfaceSize = { width: 0, height: 0 };
 
@@ -42,14 +50,33 @@ async function openDocument() {
 }
 
 function draw() {
-  surface.width = surfaceSize.width;
-  surface.height = surfaceSize.height;
+  const { width, height } = surfaceSize;
+  surface.width = width;
+  surface.height = height;
 
-  // Lay out in CSS px, like the rest of the page; the transform maps them to device pixels.
+  // Fit in CSS px, then snap to whole device pixels so the Document's edges and the squares stay crisp.
   const dpr = window.devicePixelRatio;
-  const ctx = surface.getContext('2d');
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   const { bitmap } = currentDocument;
-  const { x, y, w, h } = fit(bitmap.width, bitmap.height, surfaceSize.width / dpr, surfaceSize.height / dpr);
+  const fitted = fit(bitmap.width, bitmap.height, width / dpr, height / dpr);
+  const [x, y, w, h] = [fitted.x, fitted.y, fitted.w, fitted.h].map((v) => Math.round(v * dpr));
+
+  const ctx = surface.getContext('2d');
+  ctx.fillStyle = checkerboard(ctx, Math.round(CHECKER_SQUARE_SIZE * dpr), x, y);
+  ctx.fillRect(x, y, w, h);
   ctx.drawImage(bitmap, x, y, w, h);
+}
+
+// A repeating two-grey checkerboard with `size`-px squares, starting at (x, y), so the Document's
+// transparent parts are visible.
+function checkerboard(ctx, size, x, y) {
+  const tile = new OffscreenCanvas(size * 2, size * 2);
+  const tileCtx = tile.getContext('2d');
+  tileCtx.fillStyle = checkerColours.light;
+  tileCtx.fillRect(0, 0, size * 2, size * 2);
+  tileCtx.fillStyle = checkerColours.dark;
+  tileCtx.fillRect(size, 0, size, size);
+  tileCtx.fillRect(0, size, size, size);
+  const pattern = ctx.createPattern(tile, 'repeat');
+  pattern.setTransform(new DOMMatrix().translate(x, y));
+  return pattern;
 }

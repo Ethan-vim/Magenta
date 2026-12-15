@@ -18,6 +18,8 @@ Greys only until the prototype grows a real accent colour.
 | `--border`       | `#3a3a3a` | Dividers, button and key-cap borders; button hover background |
 | `--text`         | `#e6e6e6` | Primary text; focus ring                         |
 | `--text-muted`   | `#8a8a8a` | Hints, placeholders, section headings; button hover border |
+| `--checker-light` | `= --border` | Light squares of the transparency checkerboard |
+| `--checker-dark`  | `= --inspector-bg` | Dark squares of the transparency checkerboard |
 
 `color-scheme: dark` is set so native controls and scrollbars match.
 
@@ -37,6 +39,7 @@ Greys only until the prototype grows a real accent colour.
 ## Components
 
 - **Button** (`.button-primary`): 8px × 20px padding, `--radius` (6px) corners, 1px `--border` outline on `--inspector-bg`, weight 500. On hover the background becomes `--border` and the outline `--text-muted`, with a 120ms ease.
+- **Transparency checkerboard**: drawn only under the Document (never across the whole Canvas) in 8 CSS px squares of `--checker-light` and `--checker-dark`, starting at the Document's top-left corner. The Document and the squares are snapped to whole device pixels so edges stay crisp.
 - **Empty state**: centred in the Canvas. A button and a muted hint, 12px apart. Shortcut hints use the platform's own form (`⌘O` on macOS, `Ctrl+O` elsewhere).
 
 ## Interaction and accessibility

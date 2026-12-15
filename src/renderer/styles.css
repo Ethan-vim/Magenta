@@ -5,6 +5,8 @@
   --border: #3a3a3a;
   --text: #e6e6e6;
   --text-muted: #8a8a8a;
+  --checker-light: var(--border);
+  --checker-dark: var(--inspector-bg);
 
   --inspector-width: 280px;
   --radius: 6px;

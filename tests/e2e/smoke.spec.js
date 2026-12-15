@@ -68,12 +68,7 @@ function documentLayout() {
 // The Document is redrawn sharp and centred at its own aspect ratio, and is either fitted (touching two
 // opposite Canvas edges, with a real gap on the other axis) or shown at 100% because the Canvas is bigger.
 async function expectFitted({ width: documentW, height: documentH }) {
-  await expect
-    .poll(async () => {
-      const { backing, onScreen } = await documentLayout();
-      return Math.abs(backing.width - onScreen.width) <= 1 && Math.abs(backing.height - onScreen.height) <= 1;
-    })
-    .toBe(true);
+  await waitForRedraw();
   const { dpr, gaps, drawn } = await documentLayout();
   const gapX = gaps.left + gaps.right;
   const gapY = gaps.top + gaps.bottom;
@@ -85,6 +80,16 @@ async function expectFitted({ width: documentW, height: documentH }) {
     expect(Math.min(gapX, gapY)).toBeLessThanOrEqual(1);
     expect(Math.max(gapX, gapY)).toBeGreaterThan(1); // not cropped or overflowing
   }
+}
+
+// Waits until the canvas's backing pixels match its on-screen size, i.e. it has been redrawn at that size.
+async function waitForRedraw() {
+  await expect
+    .poll(async () => {
+      const { backing, onScreen } = await documentLayout();
+      return Math.abs(backing.width - onScreen.width) <= 1 && Math.abs(backing.height - onScreen.height) <= 1;
+    })
+    .toBe(true);
 }
 
 // Changes the window from the main process and waits until the Canvas has a new size.
@@ -165,4 +170,61 @@ test('the Document re-fits the Canvas as the window is resized, maximised and re
 
   await changeWindow({ call: 'unmaximize' });
   await expectFitted(large);
+});
+
+// Colour runs along the Canvas's centre row between two offsets (CSS px) from its centre:
+// each run is a stretch of identical pixels, with its RGBA colour and length in device px.
+function rowRuns(fromDx, toDx) {
+  return page.evaluate(
+    ([fromDx, toDx]) => {
+      const surface = document.getElementById('document-canvas');
+      const dpr = window.devicePixelRatio;
+      const x0 = Math.round(surface.width / 2 + fromDx * dpr);
+      const x1 = Math.round(surface.width / 2 + toDx * dpr);
+      const y = Math.floor(surface.height / 2);
+      const data = surface.getContext('2d').getImageData(x0, y, x1 - x0, 1).data;
+      const runs = [];
+      for (let i = 0; i < data.length; i += 4) {
+        const rgba = [...data.slice(i, i + 4)];
+        const last = runs.at(-1);
+        if (last && last.rgba.join() === rgba.join()) last.length++;
+        else runs.push({ rgba, length: 1 });
+      }
+      return { dpr, runs };
+    },
+    [fromDx, toDx],
+  );
+}
+
+// Transparent parts of the Document show alternating 8 CSS px squares in two opaque greys.
+async function expectCheckerboard() {
+  // transparent.png is 400×300 at 100%: its left half (-200..0 from the centre) is fully transparent.
+  const { dpr, runs } = await rowRuns(-190, -10);
+  const greys = new Set(runs.map((run) => run.rgba.join()));
+  expect(greys.size).toBe(2);
+  for (const { rgba: [r, g, b, a] } of runs) {
+    expect([g, b, a]).toEqual([r, r, 255]);
+  }
+  for (const run of runs.slice(1, -1)) {
+    expect(Math.abs(run.length - 8 * dpr)).toBeLessThanOrEqual(1);
+  }
+}
+
+test('transparent parts of a PNG show a checkerboard, only under the Document', async () => {
+  await stubOpenDialog(fixture('transparent.png'));
+  await page.getByRole('button', { name: 'Open image' }).click();
+  await expect(page).toHaveTitle('transparent.png — OpenLR');
+
+  await expectCheckerboard();
+  // The opaque half is drawn as it is, and the Canvas around the Document stays empty.
+  const [r, , b, a] = await canvasPixel(100, 0);
+  expect(r).toBeLessThan(60);
+  expect(b).toBeGreaterThan(130);
+  expect(a).toBe(255);
+  const [, , , outside] = await canvasPixel(-250, 0);
+  expect(outside).toBe(0);
+
+  await changeWindow({ size: [800, 500] });
+  await waitForRedraw();
+  await expectCheckerboard();
 });
