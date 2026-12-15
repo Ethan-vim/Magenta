@@ -29,14 +29,73 @@ async function stubOpenDialog(filePath) {
 function canvasPixel(dx, dy) {
   return page.evaluate(
     ([dx, dy]) => {
-      const canvas = document.getElementById('document-canvas');
+      const surface = document.getElementById('document-canvas');
       const dpr = window.devicePixelRatio;
-      const x = Math.round(canvas.width / 2 + dx * dpr);
-      const y = Math.round(canvas.height / 2 + dy * dpr);
-      return [...canvas.getContext('2d').getImageData(x, y, 1, 1).data];
+      const x = Math.round(surface.width / 2 + dx * dpr);
+      const y = Math.round(surface.height / 2 + dy * dpr);
+      return [...surface.getContext('2d').getImageData(x, y, 1, 1).data];
     },
     [dx, dy],
   );
+}
+
+// How the Document sits on the Canvas, in device px: the canvas's backing size and on-screen size,
+// the drawn Document's size, and the gaps around it along the centre row and column.
+function documentLayout() {
+  return page.evaluate(() => {
+    const surface = document.getElementById('document-canvas');
+    const dpr = window.devicePixelRatio;
+    const { width, height } = surface;
+    const ctx = surface.getContext('2d');
+    const opaque = (x, y) => ctx.getImageData(x, y, 1, 1).data[3] > 0;
+    const midX = Math.floor(width / 2);
+    const midY = Math.floor(height / 2);
+    let left = 0, right = width - 1, top = 0, bottom = height - 1;
+    while (left < width && !opaque(left, midY)) left++;
+    while (right >= 0 && !opaque(right, midY)) right--;
+    while (top < height && !opaque(midX, top)) top++;
+    while (bottom >= 0 && !opaque(midX, bottom)) bottom--;
+    return {
+      dpr,
+      backing: { width, height },
+      onScreen: { width: surface.clientWidth * dpr, height: surface.clientHeight * dpr },
+      gaps: { left, right: width - 1 - right, top, bottom: height - 1 - bottom },
+      drawn: { width: right - left + 1, height: bottom - top + 1 },
+    };
+  });
+}
+
+// The Document is redrawn sharp and centred at its own aspect ratio, and is either fitted (touching two
+// opposite Canvas edges, with a real gap on the other axis) or shown at 100% because the Canvas is bigger.
+async function expectFitted({ width: documentW, height: documentH }) {
+  await expect
+    .poll(async () => {
+      const { backing, onScreen } = await documentLayout();
+      return Math.abs(backing.width - onScreen.width) <= 1 && Math.abs(backing.height - onScreen.height) <= 1;
+    })
+    .toBe(true);
+  const { dpr, gaps, drawn } = await documentLayout();
+  const gapX = gaps.left + gaps.right;
+  const gapY = gaps.top + gaps.bottom;
+  expect(Math.abs(gaps.left - gaps.right)).toBeLessThanOrEqual(1);
+  expect(Math.abs(gaps.top - gaps.bottom)).toBeLessThanOrEqual(1);
+  expect(drawn.width / drawn.height).toBeCloseTo(documentW / documentH, 1);
+  const atFullSize = Math.abs(drawn.width - documentW * dpr) <= 2;
+  if (!atFullSize) {
+    expect(Math.min(gapX, gapY)).toBeLessThanOrEqual(1);
+    expect(Math.max(gapX, gapY)).toBeGreaterThan(1); // not cropped or overflowing
+  }
+}
+
+// Changes the window from the main process and waits until the Canvas has a new size.
+async function changeWindow(change) {
+  const sizeBefore = await page.evaluate(() => [innerWidth, innerHeight].join());
+  await electronApp.evaluate(({ BrowserWindow }, change) => {
+    const win = BrowserWindow.getAllWindows()[0];
+    if (change.size) win.setSize(...change.size);
+    else win[change.call]();
+  }, change);
+  await expect.poll(() => page.evaluate(() => [innerWidth, innerHeight].join())).not.toBe(sizeBefore);
 }
 
 test('app opens an empty OpenLR window with Canvas and Inspector', async () => {
@@ -85,4 +144,25 @@ test('cancelling the file dialog changes nothing', async () => {
 
   await expect(page).toHaveTitle('OpenLR');
   await expect(page.getByRole('button', { name: 'Open image' })).toBeVisible();
+});
+
+test('the Document re-fits the Canvas as the window is resized, maximised and restored', async () => {
+  // large.jpg is 1600×1200, bigger than the Canvas at the default window size.
+  const large = { width: 1600, height: 1200 };
+  await stubOpenDialog(fixture('large.jpg'));
+  await page.getByRole('button', { name: 'Open image' }).click();
+  await expect(page).toHaveTitle('large.jpg — OpenLR');
+  await expectFitted(large);
+
+  await changeWindow({ size: [800, 500] }); // the minimum size set in src/main/main.js
+  await expectFitted(large);
+
+  await changeWindow({ size: [1280, 500] }); // width only
+  await expectFitted(large);
+
+  await changeWindow({ call: 'maximize' });
+  await expectFitted(large);
+
+  await changeWindow({ call: 'unmaximize' });
+  await expectFitted(large);
 });
