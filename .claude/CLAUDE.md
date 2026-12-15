@@ -21,3 +21,7 @@ Default labels: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-huma
 ### Domain docs
 
 Single-context: one `CONTEXT.md` and `docs/adr/` at the repo root. See `docs/agents/domain.md`.
+
+### Details
+
+After implementing or changing ui changes.  Check for visual bugs or visual unlogical errors.  If it's a big error, acknowledge the human and do not commit.  If it's small enough for a simple change, change it and commit normally.
