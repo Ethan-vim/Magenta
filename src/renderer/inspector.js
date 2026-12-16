@@ -20,8 +20,9 @@ export function createInspector(fieldset, onChange) {
     const id = `adjustment-${key}`;
     const slider = element('input', { type: 'range', id, min, max, step });
     const box = element('input', { type: 'text', inputMode: 'decimal', ariaLabel: `${label} value` });
+    const name = element('label', { htmlFor: id, textContent: label });
     const row = element('div', { className: 'adjustment' });
-    row.append(element('label', { htmlFor: id, textContent: label }), box, slider);
+    row.append(name, box, slider);
     groups.get(group).append(row);
 
     const show = () => {
@@ -41,6 +42,19 @@ export function createInspector(fieldset, onChange) {
       if (value === null) show();
       else change(clamp(adjustment, value));
     });
+    box.addEventListener('keydown', (event) => {
+      const direction = { ArrowUp: 1, ArrowDown: -1 }[event.key];
+      if (!direction) return;
+      event.preventDefault(); // or the cursor jumps to the start or end of the text
+      const value = parse(adjustment, box.value) ?? developSettings[key];
+      change(clamp(adjustment, value + direction * step * (event.shiftKey ? 10 : 1)));
+    });
+    for (const target of [name, slider]) {
+      target.addEventListener('dblclick', () => {
+        // Disabling the fieldset doesn't stop clicks on a label.
+        if (!fieldset.disabled) change(adjustment.default);
+      });
+    }
     show();
     return show;
   });

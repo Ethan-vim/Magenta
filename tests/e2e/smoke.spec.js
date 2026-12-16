@@ -608,3 +608,95 @@ test('Tint shifts the Document towards magenta or green', async () => {
   const [greenR, greenG, greenB] = await greyPatch();
   expect(greenG).toBeGreaterThan(Math.max(greenR, greenB) + 10);
 });
+
+test('a typed value outside the range is clamped to the nearest limit', async () => {
+  await openPatches();
+
+  for (const [label, text, shown, value] of [
+    ['Contrast', '999', '+100', '100'],
+    ['Contrast', '-999', '-100', '-100'],
+    ['Exposure', '999', '+5.00', '500'],
+  ]) {
+    await enter(label, text);
+    await expect(box(label)).toHaveValue(shown);
+    await expect(slider(label)).toHaveValue(value);
+  }
+});
+
+test('invalid text in a number box reverts and changes nothing', async () => {
+  await openPatches();
+  await enter('Exposure', '1');
+  const before = await greyPatch();
+
+  for (const text of ['abc', '1.2.3', '']) {
+    await enter('Exposure', text);
+    await expect(box('Exposure')).toHaveValue('+1.00');
+    await expect(slider('Exposure')).toHaveValue('100');
+  }
+  expect(await greyPatch()).toEqual(before);
+});
+
+test('Arrow Up and Down step every Adjustment by 1, or by 10 with Shift', async () => {
+  await openPatches();
+  const [before] = await greyPatch();
+
+  for (const label of Object.keys(defaults)) {
+    const shown = (value) => (label === 'Exposure' ? `+0.${value}` : `+${value}`);
+    await box(label).press('Shift+ArrowUp');
+    await expect(box(label)).toHaveValue(shown(10));
+    await box(label).press('ArrowUp');
+    await box(label).press('ArrowUp');
+    await expect(box(label)).toHaveValue(shown(12));
+    await expect(slider(label)).toHaveValue('12');
+    await box(label).press('ArrowDown');
+    await expect(box(label)).toHaveValue(shown(11));
+    await box(label).press('Shift+ArrowDown');
+    await expect(slider(label)).toHaveValue('1');
+    await box(label).press('ArrowDown');
+    await expect(box(label)).toHaveValue(defaults[label]);
+  }
+
+  for (let i = 0; i < 10; i++) await box('Exposure').press('Shift+ArrowUp');
+  await expect(box('Exposure')).toHaveValue('+1.00');
+  const [after] = await greyPatch();
+  expect(after).toBeGreaterThan(before + 30);
+});
+
+test('arrow keys step from what is typed in the box, and stop at the limit', async () => {
+  await openPatches();
+
+  await box('Contrast').fill('95');
+  await box('Contrast').press('ArrowUp');
+  await expect(box('Contrast')).toHaveValue('+96');
+  await box('Contrast').press('Shift+ArrowUp');
+  await expect(box('Contrast')).toHaveValue('+100');
+  await expect(slider('Contrast')).toHaveValue('100');
+
+  // Invalid text steps from the current value instead.
+  await box('Contrast').fill('abc');
+  await box('Contrast').press('ArrowDown');
+  await expect(box('Contrast')).toHaveValue('+99');
+});
+
+test('double-clicking the label or the slider resets an Adjustment', async () => {
+  // Before a Document is open it does nothing.
+  const pageErrors = [];
+  page.on('pageerror', (error) => pageErrors.push(error.message));
+  const label = page.locator('.adjustment label', { hasText: 'Exposure' });
+  await label.dblclick({ force: true });
+
+  await openPatches();
+  const before = await greyPatch();
+  // Away from the middle of the slider, where a single click would give the default too.
+  for (const doubleClick of [() => label.dblclick(), () => slider('Exposure').dblclick({ position: { x: 20, y: 8 } })]) {
+    await enter('Exposure', '2');
+    expect(await greyPatch()).not.toEqual(before);
+
+    await doubleClick();
+
+    await expect(box('Exposure')).toHaveValue('0.00');
+    await expect(slider('Exposure')).toHaveValue('0');
+    expect(await greyPatch()).toEqual(before);
+  }
+  expect(pageErrors).toEqual([]); // checked last because page errors arrive a moment late
+});
