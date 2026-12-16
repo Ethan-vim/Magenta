@@ -148,6 +148,29 @@ test('app opens an empty OpenLR window with Canvas and Inspector', async () => {
   await expect(page.getByText('Open an image to start editing')).toBeVisible();
 });
 
+test('in the background the window opens without focus, and closing it quits the app', async () => {
+  const backgroundApp = await electron.launch({
+    args: [path.join(__dirname, '..', '..')],
+    env: { ...process.env, OPENLR_BACKGROUND: '1' },
+  });
+  try {
+    await backgroundApp.firstWindow();
+    const windowState = () =>
+      backgroundApp.evaluate(({ BrowserWindow }) => {
+        const win = BrowserWindow.getAllWindows()[0];
+        return { visible: win.isVisible(), focused: win.isFocused() };
+      });
+    await expect.poll(async () => (await windowState()).visible).toBe(true);
+    expect((await windowState()).focused).toBe(false);
+
+    const quit = backgroundApp.waitForEvent('close', { timeout: 5000 });
+    await backgroundApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close());
+    await quit;
+  } finally {
+    await backgroundApp.close();
+  }
+});
+
 test('the Open image button opens a JPG as the Document, fitted and centred', async () => {
   await stubOpenDialog(fixture('opaque.jpg'));
 

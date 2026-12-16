@@ -2,6 +2,10 @@ const { app, BrowserWindow, Menu, dialog, ipcMain } = require('electron');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 
+// Set by .claude/settings.json, so runs started by Claude don't take focus from what the user is doing.
+const inBackground = process.env.OPENLR_BACKGROUND === '1';
+if (inBackground && process.platform === 'darwin') app.setActivationPolicy('accessory');
+
 function createWindow() {
   const win = new BrowserWindow({
     width: 1280,
@@ -18,7 +22,7 @@ function createWindow() {
     },
   });
 
-  win.once('ready-to-show', () => win.show());
+  win.once('ready-to-show', () => (inBackground ? win.showInactive() : win.show()));
   win.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
 }
 
@@ -98,5 +102,6 @@ app.whenReady().then(() => {
 });
 
 app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') app.quit();
+  // In the background there's no Dock icon to reopen or quit the app from.
+  if (inBackground || process.platform !== 'darwin') app.quit();
 });
