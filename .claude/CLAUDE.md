@@ -7,6 +7,7 @@ The stack will be using:
 -html
 -css
 for a desktop app.  
+Image processing runs on the GPU: WebGPU with WGSL shaders in the renderer, in 16-bit float linear light. Camera RAW decoding is planned as LibRaw compiled to WebAssembly. See `docs/adr/0001-gpu-pipeline-in-electron.md`.
 
 ## Agent skills
 
@@ -25,3 +26,5 @@ Single-context: one `CONTEXT.md` and `docs/adr/` at the repo root. See `docs/age
 ### Details
 
 After implementing or changing ui changes.  Check for visual bugs or visual unlogical errors.  If it's a big error, acknowledge the human and do not commit.  If it's small enough for a simple change, change it and commit normally.
+
+`.claude/settings.json` sets `OPENLR_BACKGROUND=1`, so the app opens without taking focus and, on a Mac, behind all other windows with no Dock icon or menu bar. When the user wants to use the app themselves, start it with `OPENLR_BACKGROUND=0 npm start`.

@@ -8,18 +8,21 @@ The look is quiet and dark, so the user's photo is the most colourful thing on s
 
 ## Palette
 
-Greys only until the prototype grows a real accent colour.
+Greys only until the prototype grows a real accent colour. The one exception: colour is allowed only as a muted functional hint on Adjustment slider tracks.
 
 | Token            | Value     | Used for                                         |
 | ---------------- | --------- | ------------------------------------------------ |
 | `--app-bg`       | `#1a1a1a` | Window background (also `backgroundColor` in `src/main/main.js`; keep the two in step) |
-| `--canvas-bg`    | `#252525` | Canvas area behind the Document                  |
+| `--canvas-bg`    | `#252525` | Canvas area behind the Document; number boxes    |
 | `--inspector-bg` | `#2e2e2e` | Inspector panel; resting button background       |
-| `--border`       | `#3a3a3a` | Dividers, button and key-cap borders; button hover background |
-| `--text`         | `#e6e6e6` | Primary text; focus ring                         |
+| `--border`       | `#3a3a3a` | Dividers, button, key-cap and number box borders; slider tracks; button hover background |
+| `--text`         | `#e6e6e6` | Primary text; focus ring; slider thumbs          |
 | `--text-muted`   | `#8a8a8a` | Hints, placeholders, section headings; button hover border |
 | `--checker-light` | `= --border` | Light squares of the transparency checkerboard |
 | `--checker-dark`  | `= --inspector-bg` | Dark squares of the transparency checkerboard |
+| `--track-temp`    | `#4a6a94` → `#a08c48` | Temp slider track, blue to yellow |
+| `--track-tint`    | `#4f8554` → `#8f5590` | Tint slider track, green to magenta |
+| `--track-saturation` | `#5a5a5a` → `#a85a50` | Saturation slider track, grey to colour |
 
 `color-scheme: dark` is set so native controls and scrollbars match.
 
@@ -39,12 +42,16 @@ Greys only until the prototype grows a real accent colour.
 ## Components
 
 - **Button** (`.button-primary`): 8px × 20px padding, `--radius` (6px) corners, 1px `--border` outline on `--inspector-bg`, weight 500. On hover the background becomes `--border` and the outline `--text-muted`, with a 120ms ease.
+- **Adjustment row** (`.adjustment`): the label on the left, the number box on the right, and a full-width slider below. Rows are 8px apart and groups 16px apart, each group under a section heading. Built from the definitions in `src/renderer/adjustments.js`; don't write rows by hand.
+  - Slider: a 4px rounded track with a 12px round `--text` thumb. The track is `--border`, or a `--track-*` gradient where the Adjustment has a colour direction to hint at.
+  - Number box: 56px wide, right-aligned, `--canvas-bg` with a 1px `--border` outline and 4px radius. Values are signed (`+1.25`, `0.00`, `-1.25`, or whole numbers such as `+12`) in equal-width digits so they don't jitter while dragging.
+  - Disabled (no Document open): the whole fieldset fades to 40% opacity, with no hover effects.
 - **Transparency checkerboard**: drawn only under the Document (never across the whole Canvas) in 8 CSS px squares of `--checker-light` and `--checker-dark`, starting at the Document's top-left corner. The Document and the squares are snapped to whole device pixels so edges stay crisp.
 - **Empty state**: centred in the Canvas. A button and a muted hint, 12px apart. Shortcut hints use the platform's own form (`⌘O` on macOS, `Ctrl+O` elsewhere).
 
 ## Interaction and accessibility
 
-- Never remove focus without a replacement. Mouse focus shows nothing; keyboard focus (`:focus-visible`) shows a 2px `--text` outline with a 2px offset.
+- Never remove focus without a replacement. Mouse focus shows nothing; keyboard focus (`:focus-visible`) shows a 2px `--text` outline with a 2px offset. Text boxes are the exception: browsers count them as `:focus-visible` on a mouse click too, so they always show it.
 - Landmark regions carry labels named with the glossary terms (`aria-label="Canvas"`, `aria-label="Inspector"`).
 
 ## Words
