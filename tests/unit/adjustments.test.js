@@ -2,10 +2,13 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { ADJUSTMENTS, defaultDevelopSettings, clamp, format, parse } = require('../../src/renderer/adjustments.js');
 
-const exposure = ADJUSTMENTS.find(({ key }) => key === 'exposure');
+const adjustment = (key) => ADJUSTMENTS.find((candidate) => candidate.key === key);
+const exposure = adjustment('exposure');
+// The Adjustments that run from -100 to +100 and are shown as whole numbers.
+const wholeNumberKeys = ['temp', 'tint', 'contrast', 'saturation'];
 
 test('Develop settings start with every Adjustment at its default', () => {
-  assert.deepEqual(defaultDevelopSettings(), { exposure: 0 });
+  assert.deepEqual(defaultDevelopSettings(), { temp: 0, tint: 0, exposure: 0, contrast: 0, saturation: 0 });
   assert.notEqual(defaultDevelopSettings(), defaultDevelopSettings());
 });
 
@@ -22,11 +25,22 @@ test('parse accepts missing signs and decimals, spaces, and extra decimals', () 
   }
 });
 
-test('parse accepts decimals only for Adjustments shown with them', () => {
-  const whole = { ...exposure, decimals: 0 };
-  assert.equal(parse(whole, '+12'), 12);
-  assert.equal(parse(whole, '1.5'), null);
-});
+for (const key of wholeNumberKeys) {
+  test(`${key} is shown as a signed whole number and reads back as the same value`, () => {
+    for (const [value, text] of [[12, '+12'], [0, '0'], [-12, '-12'], [100, '+100'], [-100, '-100']]) {
+      assert.equal(format(adjustment(key), value), text);
+      assert.equal(parse(adjustment(key), text), value);
+    }
+    assert.equal(parse(adjustment(key), ' 12 '), 12);
+    assert.equal(parse(adjustment(key), '1.5'), null);
+  });
+
+  test(`clamp keeps ${key} between -100 and +100`, () => {
+    assert.equal(clamp(adjustment(key), 999), 100);
+    assert.equal(clamp(adjustment(key), -101), -100);
+    assert.equal(clamp(adjustment(key), 12), 12);
+  });
+}
 
 test('parse rejects junk', () => {
   for (const text of ['', ' ', 'abc', '1.2.3', '.', '+', '+-1', '1e2', '0x10', '1 2', 'Infinity']) {

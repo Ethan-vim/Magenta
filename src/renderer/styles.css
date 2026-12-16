@@ -7,6 +7,9 @@
   --text-muted: #8a8a8a;
   --checker-light: var(--border);
   --checker-dark: var(--inspector-bg);
+  --track-temp: linear-gradient(to right, #4a6a94, #a08c48);
+  --track-tint: linear-gradient(to right, #4f8554, #8f5590);
+  --track-saturation: linear-gradient(to right, #5a5a5a, #a85a50);
 
   --inspector-width: 280px;
   --radius: 6px;
@@ -187,6 +190,18 @@ kbd {
   height: 4px;
   border-radius: 2px;
   background: var(--border);
+}
+
+#adjustment-temp::-webkit-slider-runnable-track {
+  background: var(--track-temp);
+}
+
+#adjustment-tint::-webkit-slider-runnable-track {
+  background: var(--track-tint);
+}
+
+#adjustment-saturation::-webkit-slider-runnable-track {
+  background: var(--track-saturation);
 }
 
 .adjustment input::-webkit-slider-thumb {

@@ -428,11 +428,24 @@ test('without WebGPU the Canvas says so and opening does nothing', async () => {
   await expect(message).toBeVisible();
 });
 
-const exposureSlider = () => page.getByRole('slider', { name: 'Exposure' });
-const exposureBox = () => page.getByRole('textbox', { name: 'Exposure value' });
+const slider = (label) => page.getByRole('slider', { name: label });
+const box = (label) => page.getByRole('textbox', { name: `${label} value` });
+const exposureSlider = () => slider('Exposure');
+const exposureBox = () => box('Exposure');
+
+// Every Adjustment, top to bottom, with what its number box shows by default.
+const defaults = { Temp: '0', Tint: '0', Exposure: '0.00', Contrast: '0', Saturation: '0' };
+
+// Types `text` into an Adjustment's number box and applies it.
+async function enter(label, text) {
+  await box(label).fill(text);
+  await box(label).press('Enter');
+}
 
 // patches.png is 400×300 at 100%: mid-grey and white on top, saturated red and blue below.
 const greyPatch = () => canvasPixel(-100, -75);
+const whitePatch = () => canvasPixel(100, -75);
+const redPatch = () => canvasPixel(-100, 75);
 
 async function openPatches() {
   await stubOpenDialog(fixture('patches.png'));
@@ -441,9 +454,12 @@ async function openPatches() {
 }
 
 test('the Adjustments are disabled and skipped by Tab until a Document is open', async () => {
-  await expect(page.getByRole('heading', { name: 'Tone' })).toBeVisible();
-  await expect(exposureSlider()).toBeDisabled();
-  await expect(exposureBox()).toBeDisabled();
+  await expect(page.getByRole('heading', { level: 3 })).toHaveText(['White balance', 'Tone', 'Presence']);
+  await expect(page.locator('.adjustment label')).toHaveText(Object.keys(defaults));
+  for (const label of Object.keys(defaults)) {
+    await expect(slider(label)).toBeDisabled();
+    await expect(box(label)).toBeDisabled();
+  }
   for (let i = 0; i < 4; i++) {
     await page.keyboard.press('Tab');
     expect(await page.evaluate(() => document.activeElement.closest('.inspector'))).toBeNull();
@@ -451,10 +467,12 @@ test('the Adjustments are disabled and skipped by Tab until a Document is open',
 
   await openPatches();
 
-  await expect(exposureSlider()).toBeEnabled();
-  await expect(exposureSlider()).toHaveValue('0');
-  await expect(exposureBox()).toBeEnabled();
-  await expect(exposureBox()).toHaveValue('0.00');
+  for (const [label, text] of Object.entries(defaults)) {
+    await expect(slider(label)).toBeEnabled();
+    await expect(slider(label)).toHaveValue('0');
+    await expect(box(label)).toBeEnabled();
+    await expect(box(label)).toHaveValue(text);
+  }
   const [r, g, b] = await greyPatch();
   for (const channel of [r, g, b]) expect(Math.abs(channel - 119)).toBeLessThanOrEqual(3); // drawn as it is
 });
@@ -495,31 +513,98 @@ test('dragging the Exposure slider updates the box and the Document live', async
   await page.mouse.up();
 });
 
-test('opening another Document resets Exposure', async () => {
+test('opening another Document resets every Adjustment', async () => {
   await openPatches();
-  await exposureBox().fill('-3');
-  await exposureBox().press('Enter');
-  await expect(exposureSlider()).toHaveValue('-300');
+  for (const label of Object.keys(defaults)) {
+    await enter(label, '-3');
+    await expect(slider(label)).not.toHaveValue('0');
+  }
 
   await stubOpenDialog(fixture('opaque.jpg'));
   await clickFileOpen();
   await expect(page).toHaveTitle('opaque.jpg — OpenLR');
 
-  await expect(exposureSlider()).toHaveValue('0');
-  await expect(exposureBox()).toHaveValue('0.00');
+  for (const [label, text] of Object.entries(defaults)) {
+    await expect(slider(label)).toHaveValue('0');
+    await expect(box(label)).toHaveValue(text);
+  }
   const [r] = await canvasPixel(-100, 0); // opaque.jpg's orange half, not darkened
   expect(r).toBeGreaterThan(200);
 });
 
-test('Exposure leaves the checkerboard behind transparent pixels alone', async () => {
+test('the Adjustments leave the checkerboard behind transparent pixels alone', async () => {
   await stubOpenDialog(fixture('transparent.png'));
   await page.getByRole('button', { name: 'Open image' }).click();
   await expect(page).toHaveTitle('transparent.png — OpenLR');
   const before = await rowRuns(-190, -10);
 
-  await exposureBox().fill('5');
-  await exposureBox().press('Enter');
-  await expect(exposureSlider()).toHaveValue('500');
+  // Contrast is lowered because that's what brightens darks, and transparent pixels are black to the Adjustments.
+  for (const [label, text] of [['Temp', '100'], ['Tint', '100'], ['Exposure', '5'], ['Contrast', '-100'], ['Saturation', '100']]) {
+    await enter(label, text);
+    await expect(slider(label)).not.toHaveValue('0');
+  }
 
   expect(await rowRuns(-190, -10)).toEqual(before);
+});
+
+test('Contrast pushes lights and darks apart, or flattens them', async () => {
+  await openPatches();
+  // At Exposure 0 the grey patch is on Contrast's pivot and white is already clipped, so neither can move.
+  await enter('Exposure', '-1');
+  const [grey] = await greyPatch();
+  const [white] = await whitePatch();
+
+  await enter('Contrast', '+100');
+
+  await expect(slider('Contrast')).toHaveValue('100');
+  await expect(box('Contrast')).toHaveValue('+100');
+  const [contrastyGrey] = await greyPatch();
+  const [contrastyWhite] = await whitePatch();
+  expect(contrastyGrey).toBeLessThan(grey - 15);
+  expect(contrastyWhite).toBeGreaterThan(white + 40);
+
+  await enter('Contrast', '-100');
+  const [flatGrey] = await greyPatch();
+  const [flatWhite] = await whitePatch();
+  expect(flatWhite - flatGrey).toBeLessThan(white - grey - 20);
+});
+
+test('Saturation makes colours more vivid, or turns the Document black and white', async () => {
+  await openPatches();
+  const [, green] = await redPatch();
+
+  await slider('Saturation').press('Home'); // the slider's lowest value
+
+  await expect(box('Saturation')).toHaveValue('-100');
+  const [r, g, b] = await redPatch();
+  expect(Math.max(r, g, b) - Math.min(r, g, b)).toBeLessThanOrEqual(2);
+  expect(r).toBeGreaterThan(60); // red's own brightness, not black
+
+  await enter('Saturation', '+100');
+  const [, vividGreen] = await redPatch();
+  expect(vividGreen).toBeLessThan(green - 10);
+});
+
+test('Temp makes the Document warmer or cooler', async () => {
+  await openPatches();
+
+  await enter('Temp', '+100');
+  const [r, , b] = await whitePatch();
+  expect(r).toBeGreaterThan(b + 20);
+
+  await enter('Temp', '-100');
+  const [coolR, , coolB] = await whitePatch();
+  expect(coolB).toBeGreaterThan(coolR + 20);
+});
+
+test('Tint shifts the Document towards magenta or green', async () => {
+  await openPatches();
+
+  await enter('Tint', '+100');
+  const [r, g, b] = await greyPatch();
+  expect(g).toBeLessThan(Math.min(r, b) - 10);
+
+  await enter('Tint', '-100');
+  const [greenR, greenG, greenB] = await greyPatch();
+  expect(greenG).toBeGreaterThan(Math.max(greenR, greenB) + 10);
 });
