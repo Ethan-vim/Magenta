@@ -4,7 +4,18 @@ const path = require('node:path');
 
 // Set by .claude/settings.json, so runs started by Claude don't take focus from what the user is doing.
 const inBackground = process.env.OPENLR_BACKGROUND === '1';
-if (inBackground && process.platform === 'darwin') app.setActivationPolicy('accessory');
+const staysBehind = inBackground && process.platform === 'darwin';
+if (staysBehind) {
+  app.setActivationPolicy('accessory');
+  app.on('did-become-active', () => BrowserWindow.getAllWindows().forEach((win) => win.setAlwaysOnTop(false)));
+  app.on('did-resign-active', () => BrowserWindow.getAllWindows().forEach(putBehind));
+}
+
+// One level below normal windows, so every other app's windows cover it. Mac only: Windows and Linux
+// ignore the level and would keep the window on top instead.
+function putBehind(win) {
+  win.setAlwaysOnTop(true, 'normal', -1);
+}
 
 function createWindow() {
   const win = new BrowserWindow({
@@ -22,6 +33,7 @@ function createWindow() {
     },
   });
 
+  if (staysBehind) putBehind(win);
   win.once('ready-to-show', () => (inBackground ? win.showInactive() : win.show()));
   win.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
 }

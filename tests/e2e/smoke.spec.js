@@ -163,6 +163,19 @@ test('in the background the window opens without focus, and closing it quits the
     await expect.poll(async () => (await windowState()).visible).toBe(true);
     expect((await windowState()).focused).toBe(false);
 
+    if (process.platform === 'darwin') {
+      // Behind other apps' windows until the app is used. The events are faked so the test never takes focus.
+      // Electron reports any level other than the normal one as "always on top", including the one below it.
+      const levelChangedAfter = (event) =>
+        backgroundApp.evaluate(({ app, BrowserWindow }, event) => {
+          if (event) app.emit(event);
+          return BrowserWindow.getAllWindows()[0].isAlwaysOnTop();
+        }, event);
+      expect(await levelChangedAfter(null)).toBe(true);
+      expect(await levelChangedAfter('did-become-active')).toBe(false);
+      expect(await levelChangedAfter('did-resign-active')).toBe(true);
+    }
+
     const quit = backgroundApp.waitForEvent('close', { timeout: 5000 });
     await backgroundApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close());
     await quit;
