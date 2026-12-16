@@ -1,12 +1,19 @@
+import { defaultDevelopSettings } from './adjustments.js';
 import { fit } from './fit.js';
+import { createInspector } from './inspector.js';
 import { createPipeline } from './pipeline.js';
 
 const surface = document.getElementById('document-canvas');
 const emptyState = document.querySelector('.canvas-empty');
 const inspectorPlaceholder = document.querySelector('.inspector-placeholder');
 
-/** @type {{ name: string, texture: GPUTexture } | null} */
+/** @type {{ name: string, texture: GPUTexture, developSettings: Record<string, number> } | null} */
 let currentDocument = null;
+
+const inspector = createInspector(document.querySelector('.adjustments'), (developSettings) => {
+  currentDocument.developSettings = developSettings;
+  requestDraw();
+});
 
 /** Checkerboard square size in CSS px. */
 const CHECKER_SQUARE_SIZE = 8;
@@ -39,6 +46,7 @@ window.openlr.onMenuOpen(openDocument);
 
 // Redraw whenever the surface's size in device pixels changes: window resizes, and moves to a screen
 // with a different pixel ratio. Using the reported size keeps the backing pixels 1:1 with the screen.
+// It already runs at most once per frame, and waiting for the next one would show the Document stretched.
 new ResizeObserver(([entry]) => {
   const { inlineSize, blockSize } = entry.devicePixelContentBoxSize[0];
   surfaceSize = { width: inlineSize, height: blockSize };
@@ -61,12 +69,22 @@ async function openDocument() {
     return;
   }
   currentDocument?.texture.destroy();
-  currentDocument = { name: file.name, texture };
+  currentDocument = { name: file.name, texture, developSettings: defaultDevelopSettings() };
+  inspector.open(currentDocument.developSettings);
 
   document.title = `${file.name} — OpenLR`;
   emptyState.hidden = true;
   inspectorPlaceholder.hidden = true;
-  draw();
+  requestDraw();
+}
+
+// Draws on the next animation frame, once however many changes ask for it before then.
+let frameRequest = null;
+function requestDraw() {
+  frameRequest ??= requestAnimationFrame(() => {
+    frameRequest = null;
+    draw();
+  });
 }
 
 function draw() {
@@ -76,9 +94,9 @@ function draw() {
 
   // Fit in CSS px, then snap to whole device pixels so the Document's edges and the squares stay crisp.
   const dpr = window.devicePixelRatio;
-  const { texture } = currentDocument;
+  const { texture, developSettings } = currentDocument;
   const fitted = fit(texture.width, texture.height, width / dpr, height / dpr);
   const [x, y, w, h] = [fitted.x, fitted.y, fitted.w, fitted.h].map((v) => Math.round(v * dpr));
 
-  pipeline.draw(texture, [x, y, w, h], { ...checkerColours, size: Math.round(CHECKER_SQUARE_SIZE * dpr) });
+  pipeline.draw(texture, developSettings, [x, y, w, h], { ...checkerColours, size: Math.round(CHECKER_SQUARE_SIZE * dpr) });
 }

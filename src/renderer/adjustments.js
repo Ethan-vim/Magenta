@@ -1,0 +1,25 @@
+// The Adjustments, in the order they are applied and shown. To add one, add it here and as a step in develop.wgsl.
+// Values are whole numbers; `decimals` is how many of their digits are shown after the point.
+export const ADJUSTMENTS = [
+  { key: 'exposure', label: 'Exposure', group: 'Tone', min: -500, max: 500, default: 0, step: 1, decimals: 2 },
+];
+
+export function defaultDevelopSettings() {
+  return Object.fromEntries(ADJUSTMENTS.map((adjustment) => [adjustment.key, adjustment.default]));
+}
+
+export function clamp({ min, max }, value) {
+  return Math.min(Math.max(value, min), max);
+}
+
+/** The text shown for `value`: +1.25, 0.00 or -1.25 with two decimals. */
+export function format({ decimals }, value) {
+  return (value > 0 ? '+' : '') + (value / 10 ** decimals).toFixed(decimals);
+}
+
+/** The value (not clamped) that `text` stands for, or null if it isn't a number this Adjustment can show. */
+export function parse({ decimals }, text) {
+  const number = decimals > 0 ? /^[+-]?(\d+\.?\d*|\.\d+)$/ : /^[+-]?\d+$/;
+  if (!number.test(text.trim())) return null;
+  return Math.round(Number(text) * 10 ** decimals) + 0; // + 0 turns -0 into 0
+}

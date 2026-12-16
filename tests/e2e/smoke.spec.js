@@ -391,3 +391,99 @@ test('without WebGPU the Canvas says so and opening does nothing', async () => {
   await expect(page).toHaveTitle('OpenLR');
   await expect(message).toBeVisible();
 });
+
+const exposureSlider = () => page.getByRole('slider', { name: 'Exposure' });
+const exposureBox = () => page.getByRole('textbox', { name: 'Exposure value' });
+
+// patches.png is 400×300 at 100%: mid-grey and white on top, saturated red and blue below.
+const greyPatch = () => canvasPixel(-100, -75);
+
+async function openPatches() {
+  await stubOpenDialog(fixture('patches.png'));
+  await page.getByRole('button', { name: 'Open image' }).click();
+  await expect(page).toHaveTitle('patches.png — OpenLR');
+}
+
+test('the Adjustments are disabled and skipped by Tab until a Document is open', async () => {
+  await expect(page.getByRole('heading', { name: 'Tone' })).toBeVisible();
+  await expect(exposureSlider()).toBeDisabled();
+  await expect(exposureBox()).toBeDisabled();
+  for (let i = 0; i < 4; i++) {
+    await page.keyboard.press('Tab');
+    expect(await page.evaluate(() => document.activeElement.closest('.inspector'))).toBeNull();
+  }
+
+  await openPatches();
+
+  await expect(exposureSlider()).toBeEnabled();
+  await expect(exposureSlider()).toHaveValue('0');
+  await expect(exposureBox()).toBeEnabled();
+  await expect(exposureBox()).toHaveValue('0.00');
+  const [r, g, b] = await greyPatch();
+  for (const channel of [r, g, b]) expect(Math.abs(channel - 119)).toBeLessThanOrEqual(3); // drawn as it is
+});
+
+test('Exposure typed in the box brightens the Document and moves the slider', async () => {
+  await openPatches();
+  const [before] = await greyPatch();
+
+  await exposureBox().fill('+1.00');
+  await exposureBox().press('Enter');
+
+  await expect(exposureSlider()).toHaveValue('100');
+  const [after] = await greyPatch();
+  expect(after).toBeGreaterThan(before + 30);
+
+  // Leaving the box applies the value too.
+  await exposureBox().fill('-1');
+  await exposureBox().press('Tab');
+  await expect(exposureBox()).toHaveValue('-1.00');
+  await expect(exposureSlider()).toHaveValue('-100');
+  const [darker] = await greyPatch();
+  expect(darker).toBeLessThan(before - 20);
+});
+
+test('dragging the Exposure slider updates the box and the Document live', async () => {
+  await openPatches();
+  const [before] = await greyPatch();
+  const { x, y, width, height } = await exposureSlider().boundingBox();
+
+  await page.mouse.move(x + width / 2, y + height / 2);
+  await page.mouse.down();
+  await page.mouse.move(x + width * 0.75, y + height / 2, { steps: 5 });
+
+  // Still holding the mouse button.
+  await expect(exposureBox()).toHaveValue(/^\+2\.\d\d$/);
+  const [during] = await greyPatch();
+  expect(during).toBeGreaterThan(before + 30);
+  await page.mouse.up();
+});
+
+test('opening another Document resets Exposure', async () => {
+  await openPatches();
+  await exposureBox().fill('-3');
+  await exposureBox().press('Enter');
+  await expect(exposureSlider()).toHaveValue('-300');
+
+  await stubOpenDialog(fixture('opaque.jpg'));
+  await clickFileOpen();
+  await expect(page).toHaveTitle('opaque.jpg — OpenLR');
+
+  await expect(exposureSlider()).toHaveValue('0');
+  await expect(exposureBox()).toHaveValue('0.00');
+  const [r] = await canvasPixel(-100, 0); // opaque.jpg's orange half, not darkened
+  expect(r).toBeGreaterThan(200);
+});
+
+test('Exposure leaves the checkerboard behind transparent pixels alone', async () => {
+  await stubOpenDialog(fixture('transparent.png'));
+  await page.getByRole('button', { name: 'Open image' }).click();
+  await expect(page).toHaveTitle('transparent.png — OpenLR');
+  const before = await rowRuns(-190, -10);
+
+  await exposureBox().fill('5');
+  await exposureBox().press('Enter');
+  await expect(exposureSlider()).toHaveValue('500');
+
+  expect(await rowRuns(-190, -10)).toEqual(before);
+});

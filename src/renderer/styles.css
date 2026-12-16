@@ -82,11 +82,13 @@ body {
   border-color: var(--text-muted);
 }
 
-.button-primary:focus {
+.button-primary:focus,
+.adjustment input:focus {
   outline: none;
 }
 
-.button-primary:focus-visible {
+.button-primary:focus-visible,
+.adjustment input:focus-visible {
   outline: 2px solid var(--text);
   outline-offset: 2px;
 }
@@ -125,4 +127,73 @@ kbd {
 .inspector-placeholder {
   margin: 0;
   color: var(--text-muted);
+}
+
+.inspector-placeholder:not([hidden]) + .adjustments {
+  margin-top: 16px;
+}
+
+.adjustments {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.adjustments:disabled {
+  opacity: 0.4;
+}
+
+.adjustment-group + .adjustment-group {
+  margin-top: 16px;
+}
+
+.adjustment {
+  display: grid;
+  grid-template-columns: 1fr 56px;
+  align-items: center;
+  gap: 4px 8px;
+}
+
+.adjustment + .adjustment {
+  margin-top: 8px;
+}
+
+.adjustment input {
+  width: 100%;
+  margin: 0;
+}
+
+.adjustment input[type='text'] {
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--canvas-bg);
+  color: var(--text);
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.adjustment input[type='range'] {
+  grid-column: 1 / -1;
+  height: 16px;
+  appearance: none;
+  border-radius: 4px;
+  background: none;
+}
+
+.adjustment input::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--border);
+}
+
+.adjustment input::-webkit-slider-thumb {
+  width: 12px;
+  height: 12px;
+  margin-top: -4px; /* centres it on the track */
+  appearance: none;
+  border-radius: 50%;
+  background: var(--text);
 }

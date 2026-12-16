@@ -1,4 +1,5 @@
 // Draws the Document on the GPU. The shaders are in develop.wgsl.
+import { ADJUSTMENTS } from './adjustments.js';
 
 const PHOTO_FORMAT = 'rgba8unorm-srgb';
 const CANVAS_FORMAT = 'bgra8unorm';
@@ -34,8 +35,9 @@ export async function createPipeline(surface) {
   const develop = renderPipeline('develop', CANVAS_VIEW_FORMAT);
 
   const sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear' });
-  // 48 bytes: the Uniforms struct in develop.wgsl, padded to a multiple of 16.
-  const uniforms = device.createBuffer({ size: 48, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  // The Uniforms struct in develop.wgsl: 11 numbers, then one per Adjustment, padded to a multiple of 16 bytes.
+  const uniformsSize = Math.ceil((11 + ADJUSTMENTS.length) / 4) * 16;
+  const uniforms = device.createBuffer({ size: uniformsSize, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
 
   // Runs `pipeline` from the `source` view into the `target` view, clearing the target outside `viewport`.
   function renderPass(encoder, pipeline, source, target, { viewport, extraEntries = [] } = {}) {
@@ -90,10 +92,14 @@ export async function createPipeline(surface) {
       return texture;
     },
 
-    /** Draws `texture` at `viewport` ([x, y, w, h] in device px) over a checkerboard of `checker.size`-px squares. */
-    draw(texture, viewport, checker) {
+    /**
+     * Draws `texture` through `developSettings` at `viewport` ([x, y, w, h] in device px), over a checkerboard of
+     * `checker.size`-px squares.
+     */
+    draw(texture, developSettings, viewport, checker) {
       const [x, y] = viewport;
-      const values = [...linear(checker.light), 1, ...linear(checker.dark), 1, x, y, checker.size];
+      const adjustments = ADJUSTMENTS.map(({ key }) => developSettings[key]);
+      const values = [...linear(checker.light), 1, ...linear(checker.dark), 1, x, y, checker.size, ...adjustments];
       device.queue.writeBuffer(uniforms, 0, new Float32Array(values));
       const encoder = device.createCommandEncoder();
       const target = context.getCurrentTexture().createView({ format: CANVAS_VIEW_FORMAT });

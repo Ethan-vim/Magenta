@@ -5,6 +5,8 @@ struct Uniforms {
   checkerDark: vec4f,
   origin: vec2f, // the Document's top-left corner on the Canvas, in device px
   checkerSize: f32, // device px
+  // The Develop settings, in the order of ADJUSTMENTS in adjustments.js.
+  exposure: f32, // hundredths of a stop
 }
 
 @group(0) @binding(0) var source: texture_2d<f32>;
@@ -38,7 +40,12 @@ fn downsample(in: Varyings) -> @location(0) vec4f {
 @fragment
 fn develop(in: Varyings) -> @location(0) vec4f {
   let photo = textureSample(source, sourceSampler, in.uv);
+  var colour = photo.rgb / max(photo.a, 0.00001); // undo premultiply; fully transparent pixels stay black
+
+  colour *= exp2(uniforms.exposure / 100);
+
+  colour = clamp(colour, vec3f(0), vec3f(1));
   let square = vec2u((in.position.xy - uniforms.origin) / uniforms.checkerSize);
   let checker = select(uniforms.checkerLight, uniforms.checkerDark, (square.x + square.y) % 2 == 1);
-  return vec4f(photo.rgb + checker.rgb * (1 - photo.a), 1);
+  return vec4f(mix(checker.rgb, colour, photo.a), 1);
 }
