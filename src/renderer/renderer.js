@@ -4,6 +4,9 @@ import { createInspector } from './inspector.js';
 import { createPipeline } from './pipeline.js';
 
 const inspectorPlaceholder = document.querySelector('.inspector-placeholder');
+const exportButton = document.getElementById('export');
+const exportStatus = document.getElementById('export-status');
+const revealButton = document.getElementById('reveal-export');
 
 /** @type {{ name: string, photo: GPUTexture, developSettings: Record<string, number> } | null} */
 let currentDocument = null;
@@ -22,13 +25,17 @@ const canvasReady = createPipeline().then((created) => {
   if (!pipeline) inspectorPlaceholder.hidden = true;
 });
 
-// Show the shortcut the way the user's platform writes it.
+// Say things the way the user's platform does.
 if (navigator.userAgent.includes('Mac')) {
   document.getElementById('open-shortcut').textContent = '⌘O';
+  revealButton.textContent = 'Show in Finder';
 }
 
 document.getElementById('open-image').addEventListener('click', openDocument);
 window.openlr.onMenuOpen(openDocument);
+exportButton.addEventListener('click', exportDocument);
+window.openlr.onMenuExport(exportDocument);
+revealButton.addEventListener('click', () => window.openlr.revealExport());
 
 /** The ID of the newest file received, so a photo that finishes loading after a newer one arrived is dropped. */
 let newestId = null;
@@ -56,9 +63,48 @@ async function openDocument() {
   const replaced = currentDocument;
   currentDocument = { name: file.name, photo, developSettings: defaultDevelopSettings() };
   canvas.show(photo, currentDocument.developSettings);
-  replaced?.photo.destroy(); // only now that the Canvas can't draw it any more
+  // Only now that the Canvas can't draw it any more. exportDocument() frees the one it's exporting.
+  if (replaced !== exportingDocument) replaced?.photo.destroy();
   inspector.open(currentDocument.developSettings);
 
   document.title = `${file.name} — OpenLR`;
   inspectorPlaceholder.hidden = true;
+  showExported(null);
+  updateExportButton();
+}
+
+/** The Document being exported, or null. The user can open another one meanwhile. */
+let exportingDocument = null;
+
+function updateExportButton() {
+  exportButton.disabled = !currentDocument || exportingDocument !== null;
+}
+
+/** Says that the file called `name` was exported, or nothing if it's null. */
+function showExported(name) {
+  exportStatus.textContent = name === null ? '' : `Exported ${name}`;
+  exportStatus.title = name ?? ''; // the line has no room for a long one
+  revealButton.hidden = name === null;
+}
+
+async function exportDocument() {
+  if (!currentDocument || exportingDocument) return;
+  exportingDocument = currentDocument;
+  updateExportButton();
+  try {
+    const chosen = await window.openlr.chooseExport();
+    if (!chosen) return;
+    showExported(null);
+    exportButton.textContent = 'Exporting…';
+    const { photo, developSettings } = exportingDocument;
+    const exported = await window.openlr.writeExport(await pipeline.export(photo, developSettings, chosen.type));
+    if (exported) showExported(exported.name);
+  } catch (error) {
+    window.openlr.reportExportFailed(error.cause);
+  } finally {
+    if (exportingDocument !== currentDocument) exportingDocument.photo.destroy();
+    exportingDocument = null;
+    exportButton.textContent = 'Export';
+    updateExportButton();
+  }
 }

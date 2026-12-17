@@ -5,6 +5,7 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const { createDocumentFile } = require('../../src/main/document.js');
+const { buildExif, jpegWithExif } = require('../exif-block.js');
 
 // Real files in a temporary folder, and fake dialogs: the user picks `picks` in order (null cancels),
 // and every error box shown is recorded in `errors`.
@@ -85,7 +86,19 @@ test('a Document counts as open only once it has been shown', async (t) => {
   assert.equal(documentFile.current(), null);
 
   documentFile.opened(file.id);
-  assert.deepEqual(documentFile.current(), { name: 'a.jpg', path: path.join(folder, 'a.jpg') });
+  assert.deepEqual(documentFile.current(), { name: 'a.jpg', path: path.join(folder, 'a.jpg'), exif: null });
+});
+
+test("the open Document keeps its photo's EXIF, which the window isn't given", async (t) => {
+  const { documentFile, choose, folder } = await setUp(t);
+  const jpeg = await fs.readFile(path.join(__dirname, '..', 'fixtures', 'opaque.jpg'));
+  await fs.writeFile(path.join(folder, 'a.jpg'), jpegWithExif(jpeg, buildExif()));
+
+  const file = await choose('a.jpg');
+  documentFile.opened(file.id);
+
+  assert.deepEqual(documentFile.current().exif, buildExif());
+  assert.deepEqual(Object.keys(file), ['id', 'name', 'bytes']);
 });
 
 test('a failed open shows an error and leaves the open Document as it was', async (t) => {

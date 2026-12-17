@@ -1,6 +1,7 @@
-const { app, BrowserWindow, Menu, dialog, ipcMain } = require('electron');
+const { app, BrowserWindow, Menu, dialog, ipcMain, shell } = require('electron');
 const path = require('node:path');
 const { createDocumentFile } = require('./document.js');
+const { createExporter } = require('./export.js');
 
 // Set by .claude/settings.json, so runs started by Claude don't take focus from what the user is doing.
 const inBackground = process.env.OPENLR_BACKGROUND === '1';
@@ -22,6 +23,26 @@ const documentFile = createDocumentFile({
   showOpenDialog: (...args) => dialog.showOpenDialog(...args),
   showErrorBox: (...args) => dialog.showErrorBox(...args),
 });
+const exporter = createExporter({
+  showSaveDialog: (...args) => dialog.showSaveDialog(...args),
+  showMessageBox: (...args) => dialog.showMessageBox(...args),
+  showErrorBox: (...args) => dialog.showErrorBox(...args),
+  showItemInFolder: (...args) => shell.showItemInFolder(...args),
+  onRunningChange: updateExportItem,
+});
+
+// File → Export… works while a Document is open and no Export is running.
+function updateExportItem() {
+  const item = Menu.getApplicationMenu().getMenuItemById('file-export');
+  item.enabled = documentFile.current() !== null && !exporter.isRunning();
+}
+
+// Nothing is open any more: a reloaded page starts empty, and on a Mac the app outlives its window.
+function forgetDocument() {
+  documentFile.forget();
+  exporter.abandon();
+  updateExportItem();
+}
 
 function createWindow() {
   const win = new BrowserWindow({
@@ -41,11 +62,10 @@ function createWindow() {
 
   if (staysBehind) putBehind(win);
   win.once('ready-to-show', () => (inBackground ? win.showInactive() : win.show()));
-  // A reloaded page starts empty, and on a Mac the app outlives its window.
   win.webContents.on('did-start-navigation', ({ isMainFrame, isSameDocument }) => {
-    if (isMainFrame && !isSameDocument) documentFile.forget();
+    if (isMainFrame && !isSameDocument) forgetDocument();
   });
-  win.on('closed', () => documentFile.forget());
+  win.on('closed', forgetDocument);
   win.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
 }
 
@@ -63,6 +83,13 @@ function buildMenu() {
           // The renderer runs the same open flow as its "Open image" button.
           click: (_item, win) => win?.webContents.send('menu:open'),
         },
+        {
+          id: 'file-export',
+          label: 'Export…',
+          accelerator: 'CmdOrCtrl+Shift+E',
+          enabled: false,
+          click: (_item, win) => win?.webContents.send('menu:export'),
+        },
         { type: 'separator' },
         isMac ? { role: 'close' } : { role: 'quit' },
       ],
@@ -75,8 +102,17 @@ function buildMenu() {
 }
 
 ipcMain.handle('document:open', (event) => documentFile.choose(BrowserWindow.fromWebContents(event.sender)));
-ipcMain.on('document:opened', (_event, id) => documentFile.opened(id));
+ipcMain.on('document:opened', (_event, id) => {
+  documentFile.opened(id);
+  updateExportItem();
+});
 ipcMain.on('document:open-failed', (_event, id, cause) => documentFile.openFailed(id, cause));
+ipcMain.handle('document:choose-export', (event) =>
+  exporter.choose(BrowserWindow.fromWebContents(event.sender), documentFile.current()),
+);
+ipcMain.handle('document:write-export', (_event, bytes) => exporter.write(bytes));
+ipcMain.on('document:export-failed', (_event, cause) => exporter.failed(cause));
+ipcMain.on('document:reveal-export', () => exporter.reveal());
 
 app.whenReady().then(() => {
   buildMenu();

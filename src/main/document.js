@@ -2,13 +2,14 @@
 // The renderer decides whether a photo could be shown and reports back by ID, so the two can't disagree.
 const fs = require('node:fs/promises');
 const path = require('node:path');
+const { extractExif } = require('./exif.js');
 
 /** Takes the two native dialogs it needs, with the same arguments as Electron's. */
 function createDocumentFile({ showOpenDialog, showErrorBox }) {
   let lastId = 0;
   /** Files with a lower ID are dropped once read: a file picked later was read first, or forget() was called. */
   let dropBelow = 0;
-  /** @type {{ name: string, path: string } | null} */
+  /** @type {{ name: string, path: string, exif: Buffer | null } | null} */
   let current = null;
   /** The files the renderer hasn't reported on yet, by ID. */
   const waiting = new Map();
@@ -46,6 +47,7 @@ function createDocumentFile({ showOpenDialog, showErrorBox }) {
         showOpenError(file.name);
         return null;
       }
+      file.exif = extractExif(bytes); // kept for Export, because the file can be moved or deleted meanwhile
       dropBelow = id;
       waiting.set(id, file);
       return { id, name: file.name, bytes };
@@ -62,7 +64,7 @@ function createDocumentFile({ showOpenDialog, showErrorBox }) {
       if (file) showOpenError(file.name, openFailedReason(cause));
     },
 
-    /** The open Document's { name, path }, or null. */
+    /** The open Document's { name, path, exif }, or null. `exif` is its EXIF block, or null if it has none. */
     current: () => current,
 
     /** Nothing is open any more: the page reloaded or the window closed. */

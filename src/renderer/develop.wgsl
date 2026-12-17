@@ -48,9 +48,9 @@ fn luminance(colour: vec3f) -> f32 {
   return dot(colour, vec3f(0.2126, 0.7152, 0.0722));
 }
 
-@fragment
-fn develop(in: Varyings) -> @location(0) vec4f {
-  let photo = textureSample(source, sourceSampler, in.uv);
+// One of the photo's pixels through the Develop settings, without its alpha. The Canvas and Export share this,
+// so they can't look different.
+fn developed(photo: vec4f) -> vec3f {
   var colour = photo.rgb / max(photo.a, 0.00001); // undo premultiply; fully transparent pixels stay black
 
   // White balance, divided by the gains' own luminance so that greys keep their brightness.
@@ -67,8 +67,37 @@ fn develop(in: Varyings) -> @location(0) vec4f {
 
   colour = mix(vec3f(luminance(colour)), colour, 1 + uniforms.saturation / 100);
 
-  colour = clamp(colour, vec3f(0), vec3f(1));
+  return clamp(colour, vec3f(0), vec3f(1));
+}
+
+@fragment
+fn develop(in: Varyings) -> @location(0) vec4f {
+  let photo = textureSample(source, sourceSampler, in.uv);
   let square = vec2u((in.position.xy - uniforms.origin) / uniforms.checkerSize);
   let checker = select(uniforms.checkerLight, uniforms.checkerDark, (square.x + square.y) % 2 == 1);
-  return vec4f(mix(checker.rgb, colour, photo.a), 1);
+  return vec4f(mix(checker.rgb, developed(photo), photo.a), 1);
+}
+
+// Export draws one output pixel per photo pixel, so it reads that exact pixel, without a sampler's rounding.
+fn photoPixel(in: Varyings) -> vec4f {
+  _ = sourceSampler; // keeps the sampler in the automatic bind group layout, like the other entry points
+  return textureLoad(source, vec2u(in.position.xy), 0);
+}
+
+// Export's target stores values as they are, so its entry points convert to sRGB themselves.
+fn encodeSrgb(colour: vec3f) -> vec3f {
+  return select(1.055 * pow(colour, vec3f(1 / 2.4)) - 0.055, colour * 12.92, colour <= vec3f(0.0031308));
+}
+
+@fragment
+fn exportOnWhite(in: Varyings) -> @location(0) vec4f {
+  let photo = photoPixel(in);
+  return vec4f(encodeSrgb(mix(vec3f(1), developed(photo), photo.a)), 1);
+}
+
+@fragment
+fn exportTransparent(in: Varyings) -> @location(0) vec4f {
+  let photo = photoPixel(in);
+  // The browser divides the encoded values by alpha, so multiply after converting, or the colours come out too bright.
+  return vec4f(encodeSrgb(developed(photo)) * photo.a, photo.a);
 }

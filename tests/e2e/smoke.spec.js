@@ -1,5 +1,7 @@
 const { test, expect, _electron: electron } = require('@playwright/test');
+const fs = require('node:fs/promises');
 const path = require('node:path');
+const { buildExif, jpegWithExif, pngWithExif } = require('../exif-block.js');
 
 const fixture = (name) => path.join(__dirname, '..', 'fixtures', name);
 
@@ -765,4 +767,517 @@ test('double-clicking the label or the slider resets an Adjustment', async () =>
     expect(await greyPatch()).toEqual(before);
   }
   expect(pageErrors).toEqual([]); // checked last because page errors arrive a moment late
+});
+
+// Export
+
+// The native save dialog can't be driven either, so make it return each of `filePaths` in turn (null = cancel).
+// The options it was called with are recorded for saveDialogCalls().
+async function stubSaveDialog(...filePaths) {
+  await electronApp.evaluate(({ dialog }, filePaths) => {
+    globalThis.saveDialogCalls = [];
+    dialog.showSaveDialog = async (_win, options) => {
+      globalThis.saveDialogCalls.push(options);
+      const filePath = filePaths.shift();
+      return filePath ? { canceled: false, filePath } : { canceled: true, filePath: '' };
+    };
+  }, filePaths);
+}
+
+function saveDialogCalls() {
+  return electronApp.evaluate(() => globalThis.saveDialogCalls);
+}
+
+async function clickFileExport() {
+  await electronApp.evaluate(({ Menu, BrowserWindow }) => {
+    Menu.getApplicationMenu().getMenuItemById('file-export').click(null, BrowserWindow.getAllWindows()[0]);
+  });
+}
+
+function fileExportEnabled() {
+  return electronApp.evaluate(({ Menu }) => Menu.getApplicationMenu().getMenuItemById('file-export').enabled);
+}
+
+// A path in this test's own empty folder.
+const inFolder = (name) => test.info().outputPath(name);
+
+async function openFile(filePath) {
+  await stubOpenDialog(filePath);
+  await clickFileOpen();
+  await expect(page).toHaveTitle(`${path.basename(filePath)} — OpenLR`);
+}
+
+// Exports the open Document to `filePath` and waits until it's finished.
+async function exportTo(filePath) {
+  await stubSaveDialog(filePath);
+  await clickFileExport();
+  await expect.poll(async () => (await saveDialogCalls()).length).toBe(1);
+  await expect.poll(fileExportEnabled).toBe(true);
+}
+
+// Decodes an image file in the page. Gives its size, its format going by its first bytes, its RGBA pixel at (x, y),
+// and the largest difference in any channel from another image of the same size.
+async function readImage(filePath) {
+  const bytes = await fs.readFile(filePath);
+  const image = await page.evaluateHandle(async (base64) => {
+    const bitmap = await createImageBitmap(new Blob([Uint8Array.from(atob(base64), (c) => c.charCodeAt(0))]));
+    const context = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d');
+    context.drawImage(bitmap, 0, 0);
+    return context.getImageData(0, 0, bitmap.width, bitmap.height);
+  }, bytes.toString('base64'));
+  const isPng = bytes.toString('latin1', 1, 4) === 'PNG';
+  const isJpeg = bytes.readUInt16BE(0) === 0xffd8;
+  return {
+    image,
+    format: isPng ? 'PNG' : isJpeg ? 'JPEG' : 'unknown',
+    size: await image.evaluate(({ width, height }) => [width, height]),
+    pixel: (x, y) =>
+      image.evaluate(({ data, width }, at) => [...data.slice((at.y * width + at.x) * 4, (at.y * width + at.x + 1) * 4)], { x, y }),
+    differenceFrom: (other) =>
+      image.evaluate(({ data }, other) => {
+        let largest = 0;
+        for (let i = 0; i < data.length; i++) largest = Math.max(largest, Math.abs(data[i] - other.data[i]));
+        return largest;
+      }, other.image),
+  };
+}
+
+function expectClose(actual, expected, tolerance) {
+  for (const [i, value] of expected.entries()) {
+    expect(Math.abs(actual[i] - value), `${actual} should be close to ${expected}`).toBeLessThanOrEqual(tolerance);
+  }
+}
+
+// patches.png has flat colours, and the 1 px columns of stripes.png would show any blending between pixels.
+for (const name of ['patches.png', 'stripes.png']) {
+  test(`${name} exported to PNG with nothing changed keeps its pixels`, async () => {
+    await openFile(fixture(name));
+
+    await exportTo(inFolder('exported.png'));
+
+    const original = await readImage(fixture(name));
+    const exported = await readImage(inFolder('exported.png'));
+    expect(exported.format).toBe('PNG');
+    expect(exported.size).toEqual(original.size);
+    expect(await exported.differenceFrom(original)).toBeLessThanOrEqual(1);
+  });
+}
+
+test('a photo bigger than the Canvas exports at full resolution', async () => {
+  await openFile(fixture('large.jpg'));
+
+  await exportTo(inFolder('exported.jpg'));
+
+  const exported = await readImage(inFolder('exported.jpg'));
+  expect(exported.format).toBe('JPEG');
+  expect(exported.size).toEqual([1600, 1200]);
+});
+
+test('the exported file matches the Canvas, with every Adjustment changed', async () => {
+  await openPatches();
+  for (const [label, text] of [['Temp', '40'], ['Tint', '-30'], ['Exposure', '-0.7'], ['Contrast', '25'], ['Saturation', '-40']]) {
+    await enter(label, text);
+  }
+
+  await exportTo(inFolder('exported.png'));
+  await exportTo(inFolder('exported.jpg'));
+
+  const png = await readImage(inFolder('exported.png'));
+  const jpeg = await readImage(inFolder('exported.jpg'));
+  for (const [dx, dy] of [[-100, -75], [100, -75], [-100, 75], [100, 75]]) {
+    const onCanvas = await canvasPixel(dx, dy);
+    expectClose(await png.pixel(200 + dx, 150 + dy), onCanvas, 2);
+    expectClose(await jpeg.pixel(200 + dx, 150 + dy), onCanvas, 4);
+  }
+});
+
+test('transparent areas stay transparent in a PNG and turn white in a JPEG', async () => {
+  await openFile(fixture('transparent.png')); // its left half is fully transparent
+
+  await exportTo(inFolder('exported.png'));
+  await exportTo(inFolder('exported.jpg'));
+
+  const original = await readImage(fixture('transparent.png'));
+  const png = await readImage(inFolder('exported.png'));
+  const jpeg = await readImage(inFolder('exported.jpg'));
+  expect(await png.differenceFrom(original)).toBeLessThanOrEqual(1);
+  // Two points a checkerboard square apart, so one of them would be grey if the checkerboard were drawn.
+  expectClose(await jpeg.pixel(50, 50), [255, 255, 255, 255], 1);
+  expectClose(await jpeg.pixel(58, 50), [255, 255, 255, 255], 1);
+  expectClose(await jpeg.pixel(300, 50), await original.pixel(300, 50), 4);
+});
+
+test('semi-transparent colours stay correct in a PNG', async () => {
+  await openFile(fixture('half-transparent.png')); // rgb(204, 102, 51), at 50% alpha on the left half
+
+  await exportTo(inFolder('exported.png'));
+
+  const exported = await readImage(inFolder('exported.png'));
+  expectClose(await exported.pixel(50, 50), [204, 102, 51, 128], 3);
+  expectClose(await exported.pixel(300, 50), [204, 102, 51, 255], 1);
+});
+
+// Copies a fixture into this test's folder, for tests that could damage it or look for files next to it.
+async function copyFixture(name, newName = name) {
+  await fs.mkdir(test.info().outputDir, { recursive: true });
+  await fs.copyFile(fixture(name), inFolder(newName));
+  return inFolder(newName);
+}
+
+const filesInFolder = async () => (await fs.readdir(test.info().outputDir)).sort();
+
+test('File → Export… is enabled only while a Document is open', async () => {
+  expect(await fileExportEnabled()).toBe(false);
+
+  await openPatches();
+  await expect.poll(fileExportEnabled).toBe(true);
+
+  await page.reload();
+  expect(await fileExportEnabled()).toBe(false);
+  await stubSaveDialog(inFolder('exported.png'));
+  await clickFileExport(); // the page ignores it too
+  await page.waitForTimeout(500); // long enough for the dialog to have been asked for
+  expect(await saveDialogCalls()).toEqual([]);
+});
+
+test("the save dialog starts in the original's folder, with the next free name and the original's format first", async () => {
+  const jpeg = { name: 'JPEG', extensions: ['jpg', 'jpeg'] };
+  const png = { name: 'PNG', extensions: ['png'] };
+  await openFile(await copyFixture('opaque.jpg', 'beach.jpg'));
+  await fs.writeFile(inFolder('beach-edited.jpg'), 'taken');
+
+  await stubSaveDialog(null);
+  await clickFileExport();
+
+  await expect.poll(async () => (await saveDialogCalls())[0]).toEqual({
+    defaultPath: inFolder('beach-edited-2.jpg'),
+    filters: [jpeg, png],
+    properties: ['showOverwriteConfirmation'], // or Linux replaces files without asking
+  });
+
+  await openFile(await copyFixture('patches.png'));
+  await stubSaveDialog(null);
+  await clickFileExport();
+  await expect.poll(async () => (await saveDialogCalls())[0]?.filters).toEqual([png, jpeg]);
+});
+
+test('cancelling the save dialog writes nothing, and Export can be started again', async () => {
+  await recordErrorBoxes();
+  await openFile(await copyFixture('opaque.jpg'));
+
+  await exportTo(null);
+
+  expect(await filesInFolder()).toEqual(['opaque.jpg']);
+  expect(await errorBoxes()).toEqual([]);
+  await exportTo(inFolder('exported.jpg'));
+  expect(await filesInFolder()).toEqual(['exported.jpg', 'opaque.jpg']);
+});
+
+test("the final name's extension decides the format, and an unknown one gets the original's added", async () => {
+  await openFile(await copyFixture('opaque.jpg'));
+
+  await exportTo(inFolder('a.PNG'));
+  await exportTo(inFolder('b.webp'));
+  await exportTo(inFolder('c'));
+
+  expect(await filesInFolder()).toEqual(['a.PNG', 'b.webp.jpg', 'c.jpg', 'opaque.jpg']);
+  expect((await readImage(inFolder('a.PNG'))).format).toBe('PNG');
+  expect((await readImage(inFolder('b.webp.jpg'))).format).toBe('JPEG');
+  expect((await readImage(inFolder('c.jpg'))).format).toBe('JPEG');
+});
+
+test('after a damaged file fails to open, Export still uses the Document that stayed open', async () => {
+  await recordErrorBoxes();
+  await openFile(await copyFixture('opaque.jpg', 'beach.jpg'));
+  await stubOpenDialog(fixture('corrupt.png'));
+  await clickFileOpen();
+  await expect.poll(errorBoxes).toHaveLength(1);
+
+  await exportTo(inFolder('exported.jpg'));
+
+  expect((await saveDialogCalls())[0].defaultPath).toBe(inFolder('beach-edited.jpg'));
+  expect((await readImage(inFolder('exported.jpg'))).size).toEqual([400, 300]);
+});
+
+const originalRefused = { title: 'Choose another name', content: "Export can't replace the original photo." };
+
+test("choosing the original photo is refused, even through a link, and the dialog reopens", async () => {
+  await recordErrorBoxes();
+  const original = await copyFixture('opaque.jpg', 'beach.jpg');
+  const bytes = await fs.readFile(original);
+  await fs.symlink(original, inFolder('link.jpg'));
+  await fs.link(original, inFolder('hard-link.jpg'));
+  await openFile(original);
+  // 'beach' becomes beach.jpg. BEACH.JPG is the same file where the disk ignores case, as on macOS and Windows.
+  const ignoresCase = await fs.stat(inFolder('BEACH.JPG')).then(() => true, () => false);
+  const names = ['beach.jpg', 'link.jpg', 'hard-link.jpg', 'beach', ...(ignoresCase ? ['BEACH.JPG'] : [])];
+
+  await stubSaveDialog(...names.map(inFolder), inFolder('exported.jpg'));
+  await clickFileExport();
+
+  await expect.poll(async () => (await saveDialogCalls()).length).toBe(names.length + 1);
+  await expect.poll(fileExportEnabled).toBe(true);
+  expect(await errorBoxes()).toEqual(names.map(() => originalRefused));
+  expect(await fs.readFile(original)).toEqual(bytes);
+  expect(await filesInFolder()).toEqual(['beach.jpg', 'exported.jpg', 'hard-link.jpg', 'link.jpg']);
+});
+
+test('an added extension that leads to a taken name asks before replacing it', async () => {
+  await openFile(await copyFixture('opaque.jpg'));
+  await fs.writeFile(inFolder('taken.webp.jpg'), 'someone else');
+  // Answers "Cancel" the first time and "Replace" the second.
+  await electronApp.evaluate(({ dialog }) => {
+    globalThis.questions = [];
+    dialog.showMessageBox = async (_win, options) => {
+      globalThis.questions.push(options);
+      return { response: options.buttons.indexOf(globalThis.questions.length === 1 ? 'Cancel' : 'Replace') };
+    };
+  });
+
+  await stubSaveDialog(inFolder('taken.webp'), null);
+  await clickFileExport();
+  await expect.poll(async () => (await saveDialogCalls()).length).toBe(2); // reopened after "Cancel"
+  expect(await fs.readFile(inFolder('taken.webp.jpg'), 'utf8')).toBe('someone else');
+
+  await exportTo(inFolder('taken.webp'));
+  expect((await readImage(inFolder('taken.webp.jpg'))).format).toBe('JPEG');
+  const questions = await electronApp.evaluate(() => globalThis.questions);
+  expect(questions).toHaveLength(2);
+  expect(questions[0].message).toContain('taken.webp.jpg');
+
+  // The system has already asked about a name that was chosen as it is.
+  await exportTo(inFolder('taken.webp.jpg'));
+  expect(await electronApp.evaluate(() => globalThis.questions.length)).toBe(2);
+});
+
+const exportFailedError = (name, reason) => ({
+  title: "Couldn't export photo",
+  content: `Couldn't export ${name}: ${reason}`,
+});
+
+test('a failed write shows the reason, keeps the file that was there and leaves no temporary file', async () => {
+  test.skip(process.platform === 'win32', 'folders have no read-only mode there');
+  await recordErrorBoxes();
+  await openPatches();
+  await fs.mkdir(inFolder('locked'), { recursive: true });
+  await fs.writeFile(inFolder('locked/exported.png'), 'earlier export');
+  await fs.chmod(inFolder('locked'), 0o555);
+
+  try {
+    await exportTo(inFolder('locked/exported.png'));
+
+    const reason = "you don't have permission to save in that folder.";
+    expect(await errorBoxes()).toEqual([exportFailedError('patches.png', reason)]);
+    expect(await fs.readdir(inFolder('locked'))).toEqual(['exported.png']);
+    expect(await fs.readFile(inFolder('locked/exported.png'), 'utf8')).toBe('earlier export');
+  } finally {
+    await fs.chmod(inFolder('locked'), 0o755);
+  }
+
+  await exportTo(inFolder('exported.png')); // exporting still works
+  expect((await readImage(inFolder('exported.png'))).format).toBe('PNG');
+});
+
+test('running out of graphics memory during an Export shows the reason and writes nothing', async () => {
+  await recordErrorBoxes();
+  await openFile(await copyFixture('patches.png'));
+  // A real shortage can't be caused reliably, so fake the GPU's report of one.
+  await page.evaluate(() => {
+    GPUDevice.prototype.popErrorScope = async () => new GPUOutOfMemoryError('faked by the test');
+  });
+
+  await exportTo(inFolder('exported.png'));
+
+  const reason = "there isn't enough graphics memory (VRAM) to export this photo.";
+  expect(await errorBoxes()).toEqual([exportFailedError('patches.png', reason)]);
+  expect(await filesInFolder()).toEqual(['patches.png']);
+});
+
+// Holds the next Export at `stage` until finishExport(): while the save dialog is open, or while encoding.
+async function holdExport(stage) {
+  if (stage === 'the save dialog is open') {
+    await electronApp.evaluate(({ dialog }) => {
+      const show = dialog.showSaveDialog;
+      dialog.showSaveDialog = async (...args) => {
+        await new Promise((resolve) => (globalThis.finishExport = resolve));
+        return show(...args);
+      };
+    });
+  } else {
+    await page.evaluate(() => {
+      const encode = OffscreenCanvas.prototype.convertToBlob;
+      OffscreenCanvas.prototype.convertToBlob = async function (...args) {
+        OffscreenCanvas.prototype.convertToBlob = encode;
+        const blob = await encode.apply(this, args);
+        await new Promise((resolve) => (globalThis.finishExport = resolve));
+        return blob;
+      };
+    });
+  }
+}
+
+// Whichever process is holding it.
+async function finishExport() {
+  const release = () => globalThis.finishExport?.();
+  await expect
+    .poll(async () => {
+      const held = () => Boolean(globalThis.finishExport);
+      return (await electronApp.evaluate(held)) || (await page.evaluate(held));
+    })
+    .toBe(true);
+  await electronApp.evaluate(release);
+  await page.evaluate(release);
+}
+
+const exportButton = () => page.getByRole('button', { name: /^Export/ });
+const exportStatus = () => page.getByRole('status');
+const revealButton = () => page.getByRole('button', { name: /^Show in/ });
+
+for (const stage of ['the save dialog is open', 'it is being encoded']) {
+  test(`opening another photo while ${stage} exports the first one`, async () => {
+    await openPatches();
+    await enter('Exposure', '-1');
+    const grey = await greyPatch();
+    await stubSaveDialog(inFolder('exported.png'));
+    await holdExport(stage);
+    await exportButton().click();
+    await expect(exportButton()).toBeDisabled();
+
+    await openFile(fixture('large.jpg'));
+    await enter('Exposure', '3');
+    await expect(exportButton()).toBeDisabled();
+    if (stage === 'it is being encoded') await expect(exportButton()).toHaveText('Exporting…');
+    await finishExport();
+
+    await expect(exportStatus()).toHaveText('Exported exported.png');
+    const exported = await readImage(inFolder('exported.png'));
+    expect(exported.size).toEqual([400, 300]);
+    expectClose(await exported.pixel(100, 75), grey, 2);
+    // The photo that was opened meanwhile can be exported too.
+    await exportTo(inFolder('second.jpg'));
+    expect((await readImage(inFolder('second.jpg'))).size).toEqual([1600, 1200]);
+  });
+}
+
+test('moving a slider during an Export does not change the exported file', async () => {
+  await openPatches();
+  const grey = await greyPatch();
+  await stubSaveDialog(inFolder('exported.png'));
+  await holdExport('it is being encoded');
+  await exportButton().click();
+  await expect(exportButton()).toHaveText('Exporting…');
+
+  await enter('Exposure', '3');
+  await finishExport();
+
+  await expect(exportStatus()).toHaveText('Exported exported.png');
+  expectClose(await (await readImage(inFolder('exported.png'))).pixel(100, 75), grey, 2);
+});
+
+test('the Export button is disabled without a Document and while an Export runs, then says what was exported', async () => {
+  await electronApp.evaluate(({ shell }) => {
+    globalThis.revealed = [];
+    shell.showItemInFolder = (filePath) => globalThis.revealed.push(filePath);
+  });
+  await expect(exportButton()).toBeDisabled();
+  await openPatches();
+  await expect(exportButton()).toBeEnabled();
+  await expect(revealButton()).toBeHidden();
+
+  await stubSaveDialog(inFolder('exported.png'));
+  await holdExport('it is being encoded');
+  await exportButton().click();
+
+  await expect(exportButton()).toHaveText('Exporting…');
+  await expect(exportButton()).toBeDisabled();
+  expect(await fileExportEnabled()).toBe(false);
+  await finishExport();
+  await expect(exportStatus()).toHaveText('Exported exported.png');
+  await expect(exportButton()).toHaveText('Export');
+  await expect(exportButton()).toBeEnabled();
+  expect(await fileExportEnabled()).toBe(true);
+
+  await expect(revealButton()).toHaveText(process.platform === 'darwin' ? 'Show in Finder' : 'Show in folder');
+  await revealButton().click();
+  await expect.poll(() => electronApp.evaluate(() => globalThis.revealed)).toEqual([inFolder('exported.png')]);
+
+  await page.reload();
+  await expect(exportButton()).toBeDisabled();
+  await expect(revealButton()).toBeHidden();
+});
+
+test('the exported line stays until the next Export starts or another photo opens', async () => {
+  await openPatches();
+  await exportTo(inFolder('exported.png'));
+  await enter('Exposure', '1');
+  await exportTo(null); // cancelled
+  await expect(exportStatus()).toHaveText('Exported exported.png');
+
+  await stubSaveDialog(inFolder('second.png'));
+  await holdExport('it is being encoded');
+  await exportButton().click();
+  await expect(exportButton()).toHaveText('Exporting…');
+  await expect(exportStatus()).toHaveText('');
+  await expect(revealButton()).toBeHidden();
+  await finishExport();
+  await expect(exportStatus()).toHaveText('Exported second.png');
+
+  await openFile(fixture('opaque.jpg'));
+  await expect(exportStatus()).toHaveText('');
+  await expect(revealButton()).toBeHidden();
+});
+
+test('in the smallest window the Adjustments scroll, and Export stays visible', async () => {
+  await openPatches();
+  await exportTo(inFolder(`${'a-very-long-name-'.repeat(10)}.png`));
+  await changeWindow({ size: [800, 500] }); // the minimum size set in src/main/main.js
+
+  await slider('Saturation').scrollIntoViewIfNeeded();
+
+  await expect(slider('Saturation')).toBeInViewport({ ratio: 1 });
+  await expect(exportButton()).toBeInViewport({ ratio: 1 });
+  await expect(revealButton()).toBeInViewport({ ratio: 1 }); // not pushed out by the long name
+  expect(await page.evaluate(() => document.documentElement.scrollHeight - innerHeight)).toBe(0);
+});
+
+// Both are stored as 400×300 and turned a quarter clockwise by their EXIF, like a photo taken in portrait.
+async function writeRotated(name) {
+  const [source, withExif] = name.endsWith('.png') ? ['patches.png', pngWithExif] : ['opaque.jpg', jpegWithExif];
+  await fs.mkdir(test.info().outputDir, { recursive: true });
+  await fs.writeFile(inFolder(name), withExif(await fs.readFile(fixture(source)), buildExif({ width: 400, height: 300 })));
+  return inFolder(name);
+}
+
+for (const original of ['portrait.jpg', 'portrait.png']) {
+  for (const exportedName of ['exported.jpg', 'exported.png']) {
+    test(`${original} exported to ${exportedName} is upright and keeps its EXIF`, async () => {
+      await openFile(await writeRotated(original));
+      const upright = await readImage(inFolder(original));
+      await fs.rm(inFolder(original)); // its EXIF was read along with it
+
+      await exportTo(inFolder(exportedName));
+
+      const exported = await readImage(inFolder(exportedName));
+      expect(exported.size).toEqual([300, 400]);
+      for (const [x, y] of [[75, 100], [225, 100], [75, 300], [225, 300]]) {
+        expectClose(await exported.pixel(x, y), await upright.pixel(x, y), 4);
+      }
+      // The whole block, with its date, camera, lens and GPS, but describing the new file and without the thumbnail.
+      const exif = buildExif({ orientation: 1, width: 300, height: 400, colorSpace: 1, thumbnail: false });
+      expect((await fs.readFile(inFolder(exportedName))).includes(exif)).toBe(true);
+    });
+  }
+}
+
+test('a photo with malformed EXIF still exports, without it', async () => {
+  const malformed = buildExif({ orientation: 1 });
+  malformed.writeUInt32LE(5000, 4); // its first directory is outside the block
+  await fs.mkdir(test.info().outputDir, { recursive: true });
+  await fs.writeFile(inFolder('photo.jpg'), jpegWithExif(await fs.readFile(fixture('opaque.jpg')), malformed));
+  await openFile(inFolder('photo.jpg'));
+
+  await exportTo(inFolder('exported.jpg'));
+
+  expect((await readImage(inFolder('exported.jpg'))).size).toEqual([400, 300]);
+  expect((await fs.readFile(inFolder('exported.jpg'))).includes('Exif')).toBe(false);
 });
