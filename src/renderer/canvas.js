@@ -1,0 +1,67 @@
+import { fit } from './fit.js';
+
+/** Checkerboard square size in CSS px. */
+const CHECKER_SQUARE_SIZE = 8;
+
+/**
+ * Runs everything in `region`, the Canvas: the Document, the checkerboard behind it and the empty state.
+ * If `pipeline` is null, it says that this computer's graphics aren't supported, and returns null.
+ */
+export function createCanvas(region, pipeline) {
+  const emptyState = region.querySelector('.canvas-empty');
+  if (!pipeline) {
+    emptyState.hidden = true;
+    region.querySelector('#unsupported').hidden = false;
+    return null;
+  }
+
+  const surface = region.querySelector('canvas');
+  const context = pipeline.configure(surface);
+  const style = getComputedStyle(region);
+  const checkerColours = {
+    light: style.getPropertyValue('--checker-light'),
+    dark: style.getPropertyValue('--checker-dark'),
+  };
+
+  /** The photo on show and its Develop settings, or null in the empty state. */
+  let shown = null;
+
+  /** The surface's exact on-screen size in device pixels, as the ResizeObserver last reported it. */
+  let surfaceSize = { width: 0, height: 0 };
+
+  // Redraw whenever the surface's size in device pixels changes: window resizes, and moves to a screen
+  // with a different pixel ratio. Using the reported size keeps the backing pixels 1:1 with the screen.
+  // It already runs at most once per frame, and waiting for the next one would show the Document stretched.
+  new ResizeObserver(([entry]) => {
+    const { inlineSize, blockSize } = entry.devicePixelContentBoxSize[0];
+    surfaceSize = { width: inlineSize, height: blockSize };
+    if (shown) draw();
+  }).observe(surface, { box: 'device-pixel-content-box' });
+
+  function draw() {
+    const { width, height } = surfaceSize;
+    surface.width = width;
+    surface.height = height;
+
+    const { photo, developSettings } = shown;
+    const { x, y, w, h } = fit(photo.width, photo.height, width, height, devicePixelRatio);
+    const size = Math.round(CHECKER_SQUARE_SIZE * devicePixelRatio);
+    pipeline.draw(context, photo, developSettings, [x, y, w, h], { ...checkerColours, size });
+  }
+
+  let frameRequest = null;
+  return {
+    /**
+     * Shows `photo` through `developSettings` from the next animation frame, drawing once however many calls come
+     * before it. The photo is only borrowed: destroy it yourself, after showing the one that replaces it.
+     */
+    show(photo, developSettings) {
+      shown = { photo, developSettings };
+      emptyState.hidden = true;
+      frameRequest ??= requestAnimationFrame(() => {
+        frameRequest = null;
+        draw();
+      });
+    },
+  };
+}

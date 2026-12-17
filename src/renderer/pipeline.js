@@ -1,26 +1,18 @@
-// Draws the Document on the GPU. The shaders are in develop.wgsl.
+// Loads photos onto the GPU and draws them through their Develop settings. The shaders are in develop.wgsl.
 import { ADJUSTMENTS } from './adjustments.js';
 
 const PHOTO_FORMAT = 'rgba8unorm-srgb';
 const CANVAS_FORMAT = 'bgra8unorm';
 const CANVAS_VIEW_FORMAT = 'bgra8unorm-srgb'; // makes the hardware encode linear values as sRGB
 
-/** Starts WebGPU on `surface` (a <canvas>). Resolves to null if this computer doesn't support it. */
-export async function createPipeline(surface) {
+/** Starts WebGPU. Resolves to null if this computer doesn't support it. */
+export async function createPipeline() {
   const adapter = await navigator.gpu?.requestAdapter();
   // Devices get a low default texture limit unless the adapter's real one is asked for.
   const maxTextureDimension2D = adapter?.limits.maxTextureDimension2D;
   const device = await adapter?.requestDevice({ requiredLimits: { maxTextureDimension2D } }).catch(() => null);
   if (!device) return null;
   // shortcut: a lost device (e.g. a GPU driver reset) stops drawing until restart, upgrade if users hit it.
-
-  const context = surface.getContext('webgpu');
-  context.configure({
-    device,
-    format: CANVAS_FORMAT,
-    viewFormats: [CANVAS_VIEW_FORMAT],
-    alphaMode: 'premultiplied',
-  });
 
   const code = await (await fetch('develop.wgsl')).text();
   const module = device.createShaderModule({ code });
@@ -58,11 +50,25 @@ export async function createPipeline(surface) {
   }
 
   return {
+    /** Prepares `surface` (a <canvas>) for drawing. Returns the context that draw() takes. */
+    configure(surface) {
+      const context = surface.getContext('webgpu');
+      context.configure({
+        device,
+        format: CANVAS_FORMAT,
+        viewFormats: [CANVAS_VIEW_FORMAT],
+        alphaMode: 'premultiplied',
+      });
+      return context;
+    },
+
     /**
-     * Copies a non-premultiplied `bitmap` into a new texture with mips, and closes it. If the GPU can't hold it,
-     * throws an error whose `cause` is { reason: 'too-large', limit } or { reason: 'out-of-memory' }.
+     * Decodes an image file's `bytes` into a photo: a texture with mips, which the caller must destroy(). Throws if
+     * they can't be decoded. If the GPU can't hold the photo, the error's `cause` is { reason: 'too-large', limit } or
+     * { reason: 'out-of-memory' }.
      */
-    async upload(bitmap) {
+    async load(bytes) {
+      const bitmap = await createImageBitmap(new Blob([bytes]), { premultiplyAlpha: 'none' });
       const { width, height } = bitmap;
       // shortcut: no tiling for huge images, upgrade when RAW or panoramas need it.
       if (Math.max(width, height) > maxTextureDimension2D) {
@@ -93,17 +99,17 @@ export async function createPipeline(surface) {
     },
 
     /**
-     * Draws `texture` through `developSettings` at `viewport` ([x, y, w, h] in device px), over a checkerboard of
-     * `checker.size`-px squares.
+     * Draws `photo` into `context` through `developSettings` at `viewport` ([x, y, w, h] in device px), over a
+     * checkerboard of `checker.size`-px squares.
      */
-    draw(texture, developSettings, viewport, checker) {
+    draw(context, photo, developSettings, viewport, checker) {
       const [x, y] = viewport;
       const adjustments = ADJUSTMENTS.map(({ key }) => developSettings[key]);
       const values = [...linear(checker.light), 1, ...linear(checker.dark), 1, x, y, checker.size, ...adjustments];
       device.queue.writeBuffer(uniforms, 0, new Float32Array(values));
       const encoder = device.createCommandEncoder();
       const target = context.getCurrentTexture().createView({ format: CANVAS_VIEW_FORMAT });
-      renderPass(encoder, develop, texture.createView(), target, {
+      renderPass(encoder, develop, photo.createView(), target, {
         viewport,
         extraEntries: [{ binding: 2, resource: { buffer: uniforms } }],
       });

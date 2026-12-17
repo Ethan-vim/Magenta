@@ -366,6 +366,72 @@ test('a file that cannot be read shows the same error and the app keeps working'
   await expect(page).toHaveTitle('opaque.jpg — OpenLR');
 });
 
+// Opens `name` but holds its decoding until finishLoading(), so another photo can be opened meanwhile.
+async function openSlowly(name) {
+  await page.evaluate(() => {
+    const decode = globalThis.createImageBitmap;
+    globalThis.createImageBitmap = async (...args) => {
+      globalThis.createImageBitmap = decode;
+      await new Promise((resolve) => (globalThis.finishDecoding = resolve));
+      return decode(...args);
+    };
+  });
+  await stubOpenDialog(fixture(name));
+  await clickFileOpen();
+  await page.waitForFunction(() => globalThis.finishDecoding);
+}
+
+async function finishLoading() {
+  await page.evaluate(() => globalThis.finishDecoding());
+  await page.waitForTimeout(500); // long enough for the photo to be shown, or an error reported
+}
+
+for (const first of ['large.jpg', 'corrupt.png']) {
+  test(`opening a second photo while ${first} is still loading keeps the second`, async () => {
+    await recordErrorBoxes();
+    await openSlowly(first);
+    await stubOpenDialog(fixture('opaque.jpg'));
+    await clickFileOpen();
+    await expect(page).toHaveTitle('opaque.jpg — OpenLR');
+
+    await finishLoading();
+
+    await expect(page).toHaveTitle('opaque.jpg — OpenLR');
+    const [r, , b] = await canvasPixel(-100, 0); // opaque.jpg's orange half
+    expect(r).toBeGreaterThan(200);
+    expect(b).toBeLessThan(80);
+    expect(await errorBoxes()).toEqual([]);
+  });
+}
+
+test('a damaged second photo does not bring back the first, which was still loading', async () => {
+  await recordErrorBoxes();
+  await stubOpenDialog(fixture('opaque.jpg'));
+  await clickFileOpen();
+  await expect(page).toHaveTitle('opaque.jpg — OpenLR');
+  await openSlowly('large.jpg');
+  await stubOpenDialog(fixture('corrupt.png'));
+  await clickFileOpen();
+  await expect.poll(errorBoxes).toEqual([openFailedError('corrupt.png')]);
+
+  await finishLoading();
+
+  await expect(page).toHaveTitle('opaque.jpg — OpenLR');
+  expect(await errorBoxes()).toHaveLength(1);
+});
+
+test('a second photo that cannot be read lets the first finish loading', async () => {
+  await recordErrorBoxes();
+  await openSlowly('opaque.jpg');
+  await stubOpenDialog(fixture('missing.png'));
+  await clickFileOpen();
+  await expect.poll(errorBoxes).toEqual([openFailedError('missing.png')]);
+
+  await finishLoading();
+
+  await expect(page).toHaveTitle('opaque.jpg — OpenLR');
+});
+
 test('a photo larger than the GPU allows shows the size limit and keeps the current Document', async () => {
   await recordErrorBoxes();
   await stubOpenDialog(fixture('opaque.jpg'));
