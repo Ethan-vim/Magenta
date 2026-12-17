@@ -53,11 +53,15 @@ new ResizeObserver(([entry]) => {
   if (currentDocument) draw();
 }).observe(surface, { box: 'device-pixel-content-box' });
 
+/** The ID of the newest file received, so a photo that finishes loading after a newer one arrived is dropped. */
+let newestId = null;
+
 async function openDocument() {
   await pipelineReady;
   if (!pipeline) return;
   const file = await window.openlr.openDocument();
   if (!file) return;
+  newestId = file.id;
 
   // Decode and upload before touching the current Document, so a failed open leaves it as it was.
   let texture;
@@ -65,9 +69,14 @@ async function openDocument() {
     const bitmap = await createImageBitmap(new Blob([file.bytes]), { premultiplyAlpha: 'none' });
     texture = await pipeline.upload(bitmap);
   } catch (error) {
-    window.openlr.reportDocumentOpenFailed(error.cause);
+    if (file.id === newestId) window.openlr.reportDocumentOpenFailed(file.id, error.cause);
     return;
   }
+  if (file.id !== newestId) {
+    texture.destroy();
+    return;
+  }
+  window.openlr.reportDocumentOpened(file.id);
   currentDocument?.texture.destroy();
   currentDocument = { name: file.name, texture, developSettings: defaultDevelopSettings() };
   inspector.open(currentDocument.developSettings);

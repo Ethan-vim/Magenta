@@ -1,6 +1,6 @@
 const { app, BrowserWindow, Menu, dialog, ipcMain } = require('electron');
-const fs = require('node:fs/promises');
 const path = require('node:path');
+const { createDocumentFile } = require('./document.js');
 
 // Set by .claude/settings.json, so runs started by Claude don't take focus from what the user is doing.
 const inBackground = process.env.OPENLR_BACKGROUND === '1';
@@ -16,6 +16,12 @@ if (staysBehind) {
 function putBehind(win) {
   win.setAlwaysOnTop(true, 'normal', -1);
 }
+
+// Looked up on each call, because the end-to-end tests replace the dialogs while the app runs.
+const documentFile = createDocumentFile({
+  showOpenDialog: (...args) => dialog.showOpenDialog(...args),
+  showErrorBox: (...args) => dialog.showErrorBox(...args),
+});
 
 function createWindow() {
   const win = new BrowserWindow({
@@ -35,6 +41,11 @@ function createWindow() {
 
   if (staysBehind) putBehind(win);
   win.once('ready-to-show', () => (inBackground ? win.showInactive() : win.show()));
+  // A reloaded page starts empty, and on a Mac the app outlives its window.
+  win.webContents.on('did-start-navigation', ({ isMainFrame, isSameDocument }) => {
+    if (isMainFrame && !isSameDocument) documentFile.forget();
+  });
+  win.on('closed', () => documentFile.forget());
   win.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
 }
 
@@ -63,47 +74,9 @@ function buildMenu() {
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
-function showOpenError(name, reason = 'the file is damaged or not a supported image.') {
-  dialog.showErrorBox("Couldn't open file", `Couldn't open ${name}: ${reason}`);
-}
-
-// The name of the file last handed to the renderer, so a failed open can be reported
-// without trusting a name sent back by the page.
-let lastOpenedName = null;
-
-// What to tell the user for the cause the renderer gave, or undefined if it's missing or not one we know.
-function openFailedReason(cause) {
-  if (cause?.reason === 'out-of-memory') return "there isn't enough graphics memory (VRAM) to show this photo.";
-  if (cause?.reason === 'too-large' && Number.isInteger(cause.limit)) {
-    return `the photo is larger than this computer's graphics card (GPU) can show. The limit is ${cause.limit} pixels per side.`;
-  }
-}
-
-// The renderer couldn't show the file it was last given.
-ipcMain.on('document:open-failed', (_event, cause) => {
-  if (lastOpenedName) showOpenError(lastOpenedName, openFailedReason(cause));
-});
-
-// Shows the file dialog and returns the chosen file's name and bytes, or null if cancelled or unreadable.
-ipcMain.handle('document:open', async (event) => {
-  const win = BrowserWindow.fromWebContents(event.sender);
-  const { canceled, filePaths } = await dialog.showOpenDialog(win, {
-    properties: ['openFile'],
-    filters: [{ name: 'Images', extensions: ['jpg', 'jpeg', 'png'] }],
-  });
-  if (canceled || filePaths.length === 0) return null;
-  const filePath = filePaths[0];
-  const name = path.basename(filePath);
-  try {
-    const bytes = await fs.readFile(filePath);
-    lastOpenedName = name;
-    return { name, bytes };
-  } catch {
-    // Unreadable (no permission, deleted after it was picked): same as a damaged file for the user.
-    showOpenError(name);
-    return null;
-  }
-});
+ipcMain.handle('document:open', (event) => documentFile.choose(BrowserWindow.fromWebContents(event.sender)));
+ipcMain.on('document:opened', (_event, id) => documentFile.opened(id));
+ipcMain.on('document:open-failed', (_event, id, cause) => documentFile.openFailed(id, cause));
 
 app.whenReady().then(() => {
   buildMenu();
