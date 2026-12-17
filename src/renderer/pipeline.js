@@ -4,6 +4,7 @@ import { ADJUSTMENTS } from './adjustments.js';
 const PHOTO_FORMAT = 'rgba8unorm-srgb';
 const CANVAS_FORMAT = 'bgra8unorm';
 const CANVAS_VIEW_FORMAT = 'bgra8unorm-srgb'; // makes the hardware encode linear values as sRGB
+const JPEG_QUALITY = 0.92;
 
 /** Starts WebGPU. Resolves to null if this computer doesn't support it. */
 export async function createPipeline() {
@@ -25,10 +26,17 @@ export async function createPipeline() {
   const premultiply = renderPipeline('premultiply', PHOTO_FORMAT);
   const downsample = renderPipeline('downsample', PHOTO_FORMAT);
   const develop = renderPipeline('develop', CANVAS_VIEW_FORMAT);
+  // JPEG has no transparency, so there the photo goes on white.
+  const exportPipelines = {
+    'image/jpeg': renderPipeline('exportOnWhite', CANVAS_FORMAT),
+    'image/png': renderPipeline('exportTransparent', CANVAS_FORMAT),
+  };
 
   const sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear' });
-  // The Uniforms struct in develop.wgsl: 11 numbers, then one per Adjustment, padded to a multiple of 16 bytes.
-  const uniformsSize = Math.ceil((11 + ADJUSTMENTS.length) / 4) * 16;
+  // The Uniforms struct in develop.wgsl: the Canvas's 11 numbers (checker colours, origin, square size), then one per
+  // Adjustment, padded to a multiple of 16 bytes.
+  const canvasUniformCount = 11;
+  const uniformsSize = Math.ceil((canvasUniformCount + ADJUSTMENTS.length) / 4) * 16;
   const uniforms = device.createBuffer({ size: uniformsSize, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
 
   // Runs `pipeline` from the `source` view into the `target` view, clearing the target outside `viewport`.
@@ -49,18 +57,32 @@ export async function createPipeline() {
     pass.end();
   }
 
+  // Runs `pipeline`, which uses the Uniforms: `canvasValues` for the Canvas's numbers before the Develop settings.
+  function renderDocument(pipeline, photo, developSettings, canvasValues, target, viewport) {
+    const adjustments = ADJUSTMENTS.map(({ key }) => developSettings[key]);
+    device.queue.writeBuffer(uniforms, 0, new Float32Array([...canvasValues, ...adjustments]));
+    const encoder = device.createCommandEncoder();
+    renderPass(encoder, pipeline, photo.createView(), target, {
+      viewport,
+      extraEntries: [{ binding: 2, resource: { buffer: uniforms } }],
+    });
+    device.queue.submit([encoder.finish()]);
+  }
+
+  function configure(surface) {
+    const context = surface.getContext('webgpu');
+    context.configure({
+      device,
+      format: CANVAS_FORMAT,
+      viewFormats: [CANVAS_VIEW_FORMAT],
+      alphaMode: 'premultiplied',
+    });
+    return context;
+  }
+
   return {
     /** Prepares `surface` (a <canvas>) for drawing. Returns the context that draw() takes. */
-    configure(surface) {
-      const context = surface.getContext('webgpu');
-      context.configure({
-        device,
-        format: CANVAS_FORMAT,
-        viewFormats: [CANVAS_VIEW_FORMAT],
-        alphaMode: 'premultiplied',
-      });
-      return context;
-    },
+    configure,
 
     /**
      * Decodes an image file's `bytes` into a photo: a texture with mips, which the caller must destroy(). Throws if
@@ -104,16 +126,31 @@ export async function createPipeline() {
      */
     draw(context, photo, developSettings, viewport, checker) {
       const [x, y] = viewport;
-      const adjustments = ADJUSTMENTS.map(({ key }) => developSettings[key]);
-      const values = [...linear(checker.light), 1, ...linear(checker.dark), 1, x, y, checker.size, ...adjustments];
-      device.queue.writeBuffer(uniforms, 0, new Float32Array(values));
-      const encoder = device.createCommandEncoder();
+      const values = [...linear(checker.light), 1, ...linear(checker.dark), 1, x, y, checker.size];
       const target = context.getCurrentTexture().createView({ format: CANVAS_VIEW_FORMAT });
-      renderPass(encoder, develop, photo.createView(), target, {
-        viewport,
-        extraEntries: [{ binding: 2, resource: { buffer: uniforms } }],
-      });
-      device.queue.submit([encoder.finish()]);
+      renderDocument(develop, photo, developSettings, values, target, viewport);
+    },
+
+    /**
+     * Renders `photo` through `developSettings` at full resolution. Resolves to the bytes of an image file of `type`,
+     * 'image/jpeg' or 'image/png'. If the GPU runs out of memory, the error's `cause` is { reason: 'out-of-memory' }.
+     */
+    async export(photo, developSettings, type) {
+      const surface = new OffscreenCanvas(photo.width, photo.height);
+      device.pushErrorScope('out-of-memory');
+      const context = configure(surface);
+      const target = context.getCurrentTexture().createView();
+      const noCheckerboard = new Array(canvasUniformCount).fill(0);
+      renderDocument(exportPipelines[type], photo, developSettings, noCheckerboard, target);
+      // Both start before anything is awaited, while the canvas still holds what was drawn.
+      const [memoryError, file] = await Promise.allSettled([
+        device.popErrorScope(),
+        surface.convertToBlob({ type, quality: JPEG_QUALITY }),
+      ]);
+      context.unconfigure(); // frees the canvas's GPU memory now, not when it's garbage collected
+      if (memoryError.value) throw new Error('Out of graphics memory', { cause: { reason: 'out-of-memory' } });
+      if (file.status === 'rejected') throw file.reason;
+      return new Uint8Array(await file.value.arrayBuffer());
     },
   };
 }

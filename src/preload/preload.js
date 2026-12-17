@@ -12,4 +12,18 @@ contextBridge.exposeInMainWorld('openlr', {
   reportDocumentOpenFailed: (id, cause) => ipcRenderer.send('document:open-failed', id, cause),
   // Calls `callback` when the user picks File → Open… or presses Cmd/Ctrl+O.
   onMenuOpen: (callback) => ipcRenderer.on('menu:open', () => callback()),
+
+  // Asks the user where to Export the open Document. Resolves to { type }, the MIME type to encode it as, or null if
+  // they cancelled. After that, main waits for exactly one of writeExport and reportExportFailed.
+  chooseExport: () => ipcRenderer.invoke('document:choose-export'),
+  // Writes the encoded file's `bytes` where the user chose. Resolves to { name }, or null if it failed, which the main
+  // process tells the user.
+  writeExport: (bytes) => ipcRenderer.invoke('document:write-export', bytes),
+  // Reports that the Document couldn't be rendered; the main process tells the user.
+  // `cause` is { reason: 'out-of-memory' }, or undefined for anything else.
+  reportExportFailed: (cause) => ipcRenderer.send('document:export-failed', cause),
+  // Shows the last exported file in Finder, or the system's file manager.
+  revealExport: () => ipcRenderer.send('document:reveal-export'),
+  // Calls `callback` when the user picks File → Export… or presses Cmd/Ctrl+Shift+E.
+  onMenuExport: (callback) => ipcRenderer.on('menu:export', () => callback()),
 });

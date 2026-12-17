@@ -80,17 +80,35 @@ body {
   transition: background 120ms ease, border-color 120ms ease;
 }
 
-.button-primary:hover {
+.button-primary:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.button-primary:enabled:hover {
   background: var(--border);
   border-color: var(--text-muted);
 }
 
+.button-link {
+  padding: 0;
+  border: 0;
+  border-radius: 2px; /* rounds the focus ring */
+  background: none;
+  color: var(--text);
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
 .button-primary:focus,
+.button-link:focus,
 .adjustment input:focus {
   outline: none;
 }
 
 .button-primary:focus-visible,
+.button-link:focus-visible,
 .adjustment input:focus-visible {
   outline: 2px solid var(--text);
   outline-offset: 2px;
@@ -113,9 +131,18 @@ kbd {
 
 .inspector {
   flex: 0 0 var(--inspector-width);
-  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
   border-left: 1px solid var(--border);
   background: var(--inspector-bg);
+}
+
+.inspector-scroll {
+  flex: 1;
+  min-height: 0;
+  padding: 16px;
+  overflow-y: auto;
 }
 
 .inspector-title {
@@ -211,4 +238,33 @@ kbd {
   appearance: none;
   border-radius: 50%;
   background: var(--text);
+}
+
+/* Export */
+
+.export {
+  padding: 16px;
+  border-top: 1px solid var(--border);
+}
+
+.export .button-primary {
+  width: 100%;
+}
+
+.export-result {
+  display: flex;
+  gap: 8px;
+  color: var(--text-muted);
+}
+
+#export-status {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#reveal-export {
+  flex: none;
+  margin-bottom: 8px; /* here, so there's no gap above the Export button while this is hidden */
 }

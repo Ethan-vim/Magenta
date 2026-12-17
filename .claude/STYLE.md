@@ -16,8 +16,8 @@ Greys only until the prototype grows a real accent colour. The one exception: co
 | `--canvas-bg`    | `#252525` | Canvas area behind the Document; number boxes    |
 | `--inspector-bg` | `#2e2e2e` | Inspector panel; resting button background       |
 | `--border`       | `#3a3a3a` | Dividers, button, key-cap and number box borders; slider tracks; button hover background |
-| `--text`         | `#e6e6e6` | Primary text; focus ring; slider thumbs          |
-| `--text-muted`   | `#8a8a8a` | Hints, placeholders, section headings; button hover border |
+| `--text`         | `#e6e6e6` | Primary text; link buttons; focus ring; slider thumbs |
+| `--text-muted`   | `#8a8a8a` | Hints, placeholders, section headings, the exported line; button hover border |
 | `--checker-light` | `= --border` | Light squares of the transparency checkerboard |
 | `--checker-dark`  | `= --inspector-bg` | Dark squares of the transparency checkerboard |
 | `--track-temp`    | `#4a6a94` → `#a08c48` | Temp slider track, blue to yellow |
@@ -41,7 +41,9 @@ Greys only until the prototype grows a real accent colour. The one exception: co
 
 ## Components
 
-- **Button** (`.button-primary`): 8px × 20px padding, `--radius` (6px) corners, 1px `--border` outline on `--inspector-bg`, weight 500. On hover the background becomes `--border` and the outline `--text-muted`, with a 120ms ease.
+- **Button** (`.button-primary`): 8px × 20px padding, `--radius` (6px) corners, 1px `--border` outline on `--inspector-bg`, weight 500. On hover the background becomes `--border` and the outline `--text-muted`, with a 120ms ease. Disabled, it fades to 40% opacity with no hover effect.
+- **Link button** (`.button-link`): a `<button>` that reads as a link: underlined `--text` with no background, outline or padding. For a small action that belongs to a line of text.
+- **Export area** (`.export`): fixed to the bottom of the Inspector under a 1px `--border` line, with 16px padding, so it stays visible while the Adjustments scroll. A full-width button that reads "Export", or "Exporting…" while it works. Once done, a line 8px above it says what was exported in `--text-muted` (`role="status"`), with a link button on its right. A long name is shortened with an ellipsis, never the link.
 - **Adjustment row** (`.adjustment`): the label on the left, the number box on the right, and a full-width slider below. Rows are 8px apart and groups 16px apart, each group under a section heading. Built from the definitions in `src/renderer/adjustments.js`; don't write rows by hand.
   - Slider: a 4px rounded track with a 12px round `--text` thumb. The track is `--border`, or a `--track-*` gradient where the Adjustment has a colour direction to hint at.
   - Number box: 56px wide, right-aligned, `--canvas-bg` with a 1px `--border` outline and 4px radius. Values are signed (`+1.25`, `0.00`, `-1.25`, or whole numbers such as `+12`) in equal-width digits so they don't jitter while dragging.
