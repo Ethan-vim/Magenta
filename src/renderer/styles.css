@@ -270,6 +270,12 @@ kbd {
   cursor: pointer;
 }
 
+.histogram-tabs #histogram-red,
+.histogram-tabs #histogram-green,
+.histogram-tabs #histogram-blue {
+  flex: 0 0 24px;
+}
+
 .histogram-tabs [role='tab']:disabled {
   opacity: 0.4;
   cursor: default;
