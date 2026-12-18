@@ -146,7 +146,7 @@ test('app opens an empty OpenLR window with Canvas and Inspector', async () => {
   await expect(page).toHaveTitle('OpenLR');
   await expect(page.getByRole('button', { name: 'Open image' })).toBeVisible();
   await expect(page.getByText('or press')).toBeVisible();
-  await expect(page.getByRole('heading', { name: 'Adjustments' })).toBeVisible();
+  await expect(page.getByRole('combobox', { name: 'Panel' })).toHaveValue('Basic');
   await expect(page.getByText('Open an image to start editing')).toBeVisible();
 });
 
@@ -509,8 +509,16 @@ const defaults = {
 // What an Adjustment's slider holds by default.
 const defaultValue = (label) => String(Number(defaults[label]));
 
+// The Panel each Adjustment is in.
+const panelOf = (label) => (label.startsWith('Vignette') ? 'Effects' : 'Basic');
+const panelMenu = () => page.getByRole('combobox', { name: 'Panel' });
+async function showPanelOf(label) {
+  await panelMenu().selectOption(panelOf(label));
+}
+
 // Types `text` into an Adjustment's number box and applies it.
 async function enter(label, text) {
+  await showPanelOf(label);
   await box(label).fill(text);
   await box(label).press('Enter');
 }
@@ -528,21 +536,23 @@ async function openPatches() {
 }
 
 test('the Adjustments are disabled and skipped by Tab until a Document is open', async () => {
-  await expect(page.getByRole('heading', { level: 3 })).toHaveText(['White balance', 'Tone', 'Presence', 'Effects']);
   await expect(page.locator('.adjustment label')).toHaveText(Object.keys(defaults));
   for (const label of Object.keys(defaults)) {
+    await showPanelOf(label);
     await expect(slider(label)).toBeDisabled();
     await expect(box(label)).toBeDisabled();
   }
   for (let i = 0; i < 4; i++) {
     await page.keyboard.press('Tab');
-    // The Inspector's scrolling area itself can take focus when it overflows, so the keyboard can scroll it.
-    expect(await page.evaluate(() => document.activeElement.matches('.inspector :not(.inspector-scroll)'))).toBe(false);
+    // The Inspector's scrolling area itself can take focus when it overflows, so the keyboard can scroll it. The Panel
+    // menu works before a Document is open.
+    expect(await page.evaluate(() => document.activeElement.matches('.inspector :not(.inspector-scroll, #panel)'))).toBe(false);
   }
 
   await openPatches();
 
   for (const [label, text] of Object.entries(defaults)) {
+    await showPanelOf(label);
     await expect(slider(label)).toBeEnabled();
     await expect(slider(label)).toHaveValue(defaultValue(label));
     await expect(box(label)).toBeEnabled();
@@ -550,6 +560,30 @@ test('the Adjustments are disabled and skipped by Tab until a Document is open',
   }
   const [r, g, b] = await greyPatch();
   for (const channel of [r, g, b]) expect(Math.abs(channel - 119)).toBeLessThanOrEqual(3); // drawn as it is
+});
+
+test('the Panel menu shows Basic or Effects, one Panel of Adjustments at a time', async () => {
+  const headings = page.getByRole('heading', { level: 3 });
+  await expect(panelMenu().getByRole('option')).toHaveText(['Basic', 'Effects']);
+  await expect(headings).toHaveText(['White balance', 'Tone', 'Presence']);
+  await expect(slider('Vignette Amount')).toBeHidden();
+  const menuBox = await panelMenu().boundingBox();
+  await page.locator('.inspector-scroll').evaluate((scroll) => scroll.scrollTo(0, scroll.scrollHeight));
+  await expect(slider('Saturation')).toBeInViewport();
+  expect(await panelMenu().boundingBox()).toEqual(menuBox); // stays put while the sliders scroll
+
+  await panelMenu().selectOption('Effects'); // works before a Document is open
+  await expect(headings).toHaveText(['Vignette']);
+  await expect(slider('Exposure')).toBeHidden();
+  await expect(slider('Vignette Amount')).toBeVisible();
+
+  await panelMenu().selectOption('Basic');
+  await expect(headings).toHaveText(['White balance', 'Tone', 'Presence']);
+
+  await panelMenu().selectOption('Effects');
+  await openPatches(); // keeps the Panel
+  await expect(panelMenu()).toHaveValue('Effects');
+  await expect(slider('Vignette Amount')).toBeEnabled();
 });
 
 test('Exposure typed in the box brightens the Document and moves the slider', async () => {
@@ -600,6 +634,7 @@ test('opening another Document resets every Adjustment', async () => {
   await expect(page).toHaveTitle('opaque.jpg — OpenLR');
 
   for (const [label, text] of Object.entries(defaults)) {
+    await showPanelOf(label);
     await expect(slider(label)).toHaveValue(defaultValue(label));
     await expect(box(label)).toHaveValue(text);
   }
@@ -934,7 +969,7 @@ function peak(columns) {
 test('the Histogram is an empty frame until a photo opens, and the Inspector does not move when one does', async () => {
   await expect(histogram()).toBeVisible();
   expect((await histogramColumns()).every((height) => height === 0)).toBe(true);
-  const heading = page.getByRole('heading', { name: 'Adjustments' });
+  const heading = page.getByRole('combobox', { name: 'Panel' });
   const before = await heading.boundingBox();
 
   await openPatches();
@@ -1068,6 +1103,7 @@ test('Arrow Up and Down step every Adjustment by 1, or by 10 with Shift', async 
     // Steps up from the default; the 0…100 Adjustments start at 50 and show no sign.
     const start = Number(defaultValue(label));
     const shown = (step) => (label === 'Exposure' ? `+0.${step}` : `${start ? '' : '+'}${start + step}`);
+    await showPanelOf(label);
     await box(label).press('Shift+ArrowUp');
     await expect(box(label)).toHaveValue(shown(10));
     await box(label).press('ArrowUp');
@@ -1082,6 +1118,7 @@ test('Arrow Up and Down step every Adjustment by 1, or by 10 with Shift', async 
     await expect(box(label)).toHaveValue(defaults[label]);
   }
 
+  await showPanelOf('Exposure');
   for (let i = 0; i < 10; i++) await box('Exposure').press('Shift+ArrowUp');
   await expect(box('Exposure')).toHaveValue('+1.00');
   const [after] = await greyPatch();
@@ -1126,6 +1163,7 @@ test('double-clicking the label or the slider resets an Adjustment', async () =>
   }
   for (const name of ['Highlights', 'Shadows', 'Whites', 'Blacks', 'Vignette Amount', 'Vignette Midpoint', 'Vignette Roundness', 'Vignette Feather']) {
     const nameLabel = page.locator('.adjustment label', { hasText: name });
+    await showPanelOf(name);
     for (const doubleClick of [() => nameLabel.dblclick(), () => slider(name).dblclick({ position: { x: 20, y: 8 } })]) {
       await enter(name, '20');
       // Clicking a label focuses its slider, which scrolls the Inspector between the two clicks if it's out of view.

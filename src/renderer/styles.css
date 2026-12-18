@@ -148,6 +148,7 @@ kbd {
   min-height: 0;
   padding: 16px;
   overflow-y: auto;
+  scrollbar-gutter: stable; /* so switching to a shorter Panel doesn't widen the tabs */
 }
 
 .inspector-title {
@@ -157,6 +158,36 @@ kbd {
   letter-spacing: 0.08em;
   text-transform: uppercase;
   color: var(--text-muted);
+}
+
+.panel-menu {
+  display: block;
+  width: fit-content;
+  margin: 12px 16px 0;
+  padding: 4px 26px 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  /* A chevron, as appearance: none removes the native one. */
+  background: var(--border) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23e6e6e6' stroke-width='1.5'/%3E%3C/svg%3E") no-repeat right 10px center;
+  color: var(--text);
+  font: inherit;
+  font-size: 15px;
+  font-weight: 600;
+  appearance: none;
+  cursor: pointer;
+}
+
+.panel-menu:hover {
+  border-color: var(--text-muted);
+}
+
+.panel-menu:focus {
+  outline: none;
+}
+
+.panel-menu:focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: 2px;
 }
 
 .inspector-placeholder {

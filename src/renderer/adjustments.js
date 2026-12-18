@@ -1,21 +1,21 @@
 // The Adjustments, in the order they are shown. To add one, add it here, in the Uniforms struct in develop.wgsl in the same
 // order, and as a step in developed() there, which applies them in its own order.
-// Values are whole numbers; `decimals` is how many of their digits are shown after the point.
+// `panel` is its Panel's name in the Panel menu in index.html, and `group` the heading it sits under there. Values are whole numbers; `decimals` is how many of their digits are shown after the point.
 export const ADJUSTMENTS = [
-  { key: 'temp', label: 'Temp', group: 'White balance', min: -100, max: 100, default: 0, step: 1, decimals: 0 },
-  { key: 'tint', label: 'Tint', group: 'White balance', min: -100, max: 100, default: 0, step: 1, decimals: 0 },
-  { key: 'exposure', label: 'Exposure', group: 'Tone', min: -500, max: 500, default: 0, step: 1, decimals: 2 },
-  { key: 'contrast', label: 'Contrast', group: 'Tone', min: -100, max: 100, default: 0, step: 1, decimals: 0 },
-  { key: 'highlights', label: 'Highlights', group: 'Tone', min: -100, max: 100, default: 0, step: 1, decimals: 0 },
-  { key: 'shadows', label: 'Shadows', group: 'Tone', min: -100, max: 100, default: 0, step: 1, decimals: 0 },
-  { key: 'whites', label: 'Whites', group: 'Tone', min: -100, max: 100, default: 0, step: 1, decimals: 0 },
-  { key: 'blacks', label: 'Blacks', group: 'Tone', min: -100, max: 100, default: 0, step: 1, decimals: 0 },
-  { key: 'vibrance', label: 'Vibrance', group: 'Presence', min: -100, max: 100, default: 0, step: 1, decimals: 0 },
-  { key: 'saturation', label: 'Saturation', group: 'Presence', min: -100, max: 100, default: 0, step: 1, decimals: 0 },
-  { key: 'vignetteAmount', label: 'Vignette Amount', group: 'Effects', min: -100, max: 100, default: 0, step: 1, decimals: 0 },
-  { key: 'vignetteMidpoint', label: 'Vignette Midpoint', group: 'Effects', min: 0, max: 100, default: 50, step: 1, decimals: 0 },
-  { key: 'vignetteRoundness', label: 'Vignette Roundness', group: 'Effects', min: -100, max: 100, default: 0, step: 1, decimals: 0 },
-  { key: 'vignetteFeather', label: 'Vignette Feather', group: 'Effects', min: 0, max: 100, default: 50, step: 1, decimals: 0 },
+  { key: 'temp', label: 'Temp', panel: 'Basic', group: 'White balance', min: -100, max: 100, default: 0, step: 1, decimals: 0 },
+  { key: 'tint', label: 'Tint', panel: 'Basic', group: 'White balance', min: -100, max: 100, default: 0, step: 1, decimals: 0 },
+  { key: 'exposure', label: 'Exposure', panel: 'Basic', group: 'Tone', min: -500, max: 500, default: 0, step: 1, decimals: 2 },
+  { key: 'contrast', label: 'Contrast', panel: 'Basic', group: 'Tone', min: -100, max: 100, default: 0, step: 1, decimals: 0 },
+  { key: 'highlights', label: 'Highlights', panel: 'Basic', group: 'Tone', min: -100, max: 100, default: 0, step: 1, decimals: 0 },
+  { key: 'shadows', label: 'Shadows', panel: 'Basic', group: 'Tone', min: -100, max: 100, default: 0, step: 1, decimals: 0 },
+  { key: 'whites', label: 'Whites', panel: 'Basic', group: 'Tone', min: -100, max: 100, default: 0, step: 1, decimals: 0 },
+  { key: 'blacks', label: 'Blacks', panel: 'Basic', group: 'Tone', min: -100, max: 100, default: 0, step: 1, decimals: 0 },
+  { key: 'vibrance', label: 'Vibrance', panel: 'Basic', group: 'Presence', min: -100, max: 100, default: 0, step: 1, decimals: 0 },
+  { key: 'saturation', label: 'Saturation', panel: 'Basic', group: 'Presence', min: -100, max: 100, default: 0, step: 1, decimals: 0 },
+  { key: 'vignetteAmount', label: 'Vignette Amount', panel: 'Effects', group: 'Vignette', min: -100, max: 100, default: 0, step: 1, decimals: 0 },
+  { key: 'vignetteMidpoint', label: 'Vignette Midpoint', panel: 'Effects', group: 'Vignette', min: 0, max: 100, default: 50, step: 1, decimals: 0 },
+  { key: 'vignetteRoundness', label: 'Vignette Roundness', panel: 'Effects', group: 'Vignette', min: -100, max: 100, default: 0, step: 1, decimals: 0 },
+  { key: 'vignetteFeather', label: 'Vignette Feather', panel: 'Effects', group: 'Vignette', min: 0, max: 100, default: 50, step: 1, decimals: 0 },
 ];
 
 export function defaultDevelopSettings() {
