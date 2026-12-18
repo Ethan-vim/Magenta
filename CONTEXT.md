@@ -33,3 +33,13 @@ _Avoid_: Settings file, metadata file, project file
 **Export**:
 Writing a new image file of the Document as it currently looks, at full resolution. The original photo is never overwritten.
 _Avoid_: Save, render, output
+
+### Viewing
+
+**Histogram**:
+The graph at the top of the Inspector of how many of the Document's pixels sit at each brightness, from black on the left to white on the right, as it currently looks. Tabs choose what it graphs: all colour channels at once, luminance, or a single channel.
+_Avoid_: Levels, graph, chart
+
+**Clipping**:
+Pixels of the Document that, as it currently looks, are pure black or pure white in at least one colour channel, so any detail in them is lost. The Histogram reports it, and the Canvas can mark it.
+_Avoid_: Blown out, crushed, overexposed
