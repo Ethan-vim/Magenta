@@ -1,7 +1,14 @@
-// The Histogram at the top of the Inspector: red, green and blue drawn over each other, counted on the GPU.
+// The Histogram at the top of the Inspector, counted on the GPU. Its tabs pick the graph: red, green and blue drawn
+// over each other (All), or one of luminance, red, green or blue alone.
 
-/** CSS custom properties for the channels' colours, in the order of their counts. */
-const CHANNEL_COLOURS = ['--histogram-red', '--histogram-green', '--histogram-blue'];
+/** The counts each tab draws, by the tab's id after `histogram-`. */
+const TAB_CHANNELS = {
+  all: ['red', 'green', 'blue'],
+  luminance: ['luminance'],
+  red: ['red'],
+  green: ['green'],
+  blue: ['blue'],
+};
 
 /**
  * Runs everything in `surface`, the Histogram's <canvas>. It starts as an empty frame.
@@ -11,7 +18,34 @@ const CHANNEL_COLOURS = ['--histogram-red', '--histogram-green', '--histogram-bl
 export function createHistogram(surface, pipeline) {
   const context = surface.getContext('2d');
   const style = getComputedStyle(surface);
-  const colours = CHANNEL_COLOURS.map((name) => style.getPropertyValue(name));
+  const colours = Object.fromEntries(
+    TAB_CHANNELS.all.concat('luminance').map((channel) => [channel, style.getPropertyValue(`--histogram-${channel}`)]),
+  );
+  const tabs = [...surface.closest('.histogram').querySelectorAll('[role="tab"]')];
+  /** The channels the selected tab draws. Not saved, so a restart is back on All. */
+  let channels = TAB_CHANNELS.all;
+
+  function select(tab) {
+    for (const each of tabs) {
+      each.setAttribute('aria-selected', String(each === tab));
+      each.tabIndex = each === tab ? 0 : -1;
+    }
+    channels = TAB_CHANNELS[tab.id.replace('histogram-', '')];
+    draw(); // from the counts already made
+  }
+
+  for (const tab of tabs) {
+    tab.addEventListener('click', () => select(tab));
+    tab.addEventListener('keydown', (event) => {
+      const i = tabs.indexOf(tab);
+      const to = { ArrowLeft: i - 1, ArrowRight: i + 1, Home: 0, End: tabs.length - 1 }[event.key];
+      if (to === undefined) return;
+      event.preventDefault();
+      const next = tabs[(to + tabs.length) % tabs.length];
+      next.focus();
+      select(next);
+    });
+  }
 
   /** The photo being graphed, or null. */
   let shownPhoto = null;
@@ -38,8 +72,8 @@ export function createHistogram(surface, pipeline) {
     if (!counts) return;
     // Added together, overlaps show as yellow, cyan, magenta and grey.
     context.globalCompositeOperation = 'lighter';
-    barHeights([counts.red, counts.green, counts.blue]).forEach((heights, i) => {
-      context.fillStyle = colours[i];
+    barHeights(channels.map((channel) => counts[channel])).forEach((heights, i) => {
+      context.fillStyle = colours[channels[i]];
       context.beginPath();
       context.moveTo(0, height);
       heights.forEach((barHeight, bin) => {
@@ -56,6 +90,7 @@ export function createHistogram(surface, pipeline) {
     /** Graphs `photo` through `developSettings`, as soon as the count already running has finished. */
     show(photo, developSettings) {
       if (photo !== shownPhoto) {
+        for (const tab of tabs) tab.disabled = false;
         shownPhoto = photo;
         counts = null;
         draw();

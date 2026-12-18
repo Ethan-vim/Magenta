@@ -1511,6 +1511,89 @@ test('the exported line stays until the next Export starts or another photo open
   await expect(revealButton()).toBeHidden();
 });
 
+const histogramTab = (name) => page.getByRole('tab', { name });
+const histogramTabs = ['All channels', 'Luminance', 'Red', 'Green', 'Blue'];
+
+// The colour the Histogram is drawn in at its bottom row, in the column of its tallest bar.
+function peakColour() {
+  return page.evaluate(() => {
+    const surface = document.getElementById('histogram');
+    const context = surface.getContext('2d');
+    const { data, width, height } = context.getImageData(0, 0, surface.width, surface.height);
+    let best = 0;
+    let bestTop = height;
+    for (let x = 0; x < width; x++) {
+      let y = 0;
+      while (y < height && data[(y * width + x) * 4 + 3] === 0) y++;
+      if (y < bestTop) [best, bestTop] = [x, y];
+    }
+    return Array.from(context.getImageData(best, height - 1, 1, 1).data.slice(0, 3));
+  });
+}
+
+test('the Histogram tabs are disabled until a photo opens, start on All, and move with the arrow keys', async () => {
+  for (const name of histogramTabs) await expect(histogramTab(name)).toBeDisabled();
+  await expect(histogramTab('All channels')).toHaveAttribute('aria-selected', 'true');
+
+  await openPatches();
+  for (const name of histogramTabs) await expect(histogramTab(name)).toBeEnabled();
+
+  await histogramTab('All channels').focus();
+  await page.keyboard.press('ArrowRight');
+  await expect(histogramTab('Luminance')).toBeFocused();
+  await expect(histogramTab('Luminance')).toHaveAttribute('aria-selected', 'true');
+  await expect(histogramTab('All channels')).toHaveAttribute('aria-selected', 'false');
+  await page.keyboard.press('ArrowLeft');
+  await page.keyboard.press('ArrowLeft'); // wraps round to the last
+  await expect(histogramTab('Blue')).toBeFocused();
+  await expect(histogramTab('Blue')).toHaveAttribute('aria-selected', 'true');
+});
+
+for (const [colour, fill] of [['Red', '#ff0000'], ['Green', '#00ff00'], ['Blue', '#0000ff']]) {
+  test(`for a pure ${colour.toLowerCase()} photo, the ${colour} tab shows a bar at the white end and the others at the black end`, async () => {
+    await openDrawn(`${colour}.png`, [[0, 0, 400, 300, fill]]);
+    await countedColumns();
+    for (const channel of ['Red', 'Green', 'Blue']) {
+      await histogramTab(channel).click();
+      const expected = channel === colour ? { black: 0, white: 1, between: false } : { black: 1, white: 0, between: false };
+      expect(ends(await histogramColumns())).toEqual(expected);
+    }
+  });
+}
+
+test('the Lum tab shows one grey graph of the luminance', async () => {
+  await openDrawn('grey.png', [[0, 0, 400, 300, '#404040']]);
+  await countedColumns();
+  await histogramTab('Luminance').click();
+
+  expect(peak(await histogramColumns())).toBeCloseTo(0x40 / 255, 1);
+  const [r, g, b] = await peakColour();
+  expect(r).toBeGreaterThan(0);
+  expect([g, b]).toEqual([r, r]);
+});
+
+test('an Adjustment updates the selected tab, and another tab then shows its up-to-date graph', async () => {
+  await openDrawn('grey.png', [[0, 0, 400, 300, '#404040']]);
+  await countedColumns();
+  await histogramTab('Red').click();
+  const before = peak(await histogramColumns());
+
+  await enter('Exposure', '+1.00');
+  await expect.poll(async () => peak(await histogramColumns())).toBeGreaterThan(before + 0.1);
+  const red = await histogramColumns();
+
+  await histogramTab('Green').click();
+  expect(await histogramColumns()).toEqual(red); // a grey photo's channels are all the same
+});
+
+test('the chosen Histogram tab stays after opening another photo', async () => {
+  await openPatches();
+  await histogramTab('Luminance').click();
+  await openFile(fixture('opaque.jpg'));
+
+  await expect(histogramTab('Luminance')).toHaveAttribute('aria-selected', 'true');
+});
+
 test('in the smallest window the Histogram fits, the Adjustments scroll, and Export stays visible', async () => {
   await openPatches();
   await exportTo(inFolder(`${'a-very-long-name-'.repeat(10)}.png`));
@@ -1519,6 +1602,7 @@ test('in the smallest window the Histogram fits, the Adjustments scroll, and Exp
   await slider('Saturation').scrollIntoViewIfNeeded();
 
   await expect(histogram()).toBeInViewport({ ratio: 1 });
+  for (const name of histogramTabs) await expect(histogramTab(name)).toBeInViewport({ ratio: 1 });
   await expect(slider('Saturation')).toBeInViewport({ ratio: 1 });
   await expect(exportButton()).toBeInViewport({ ratio: 1 });
   await expect(revealButton()).toBeInViewport({ ratio: 1 }); // not pushed out by the long name
