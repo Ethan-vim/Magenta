@@ -64,18 +64,15 @@ fn developed(photo: vec4f) -> vec3f {
 
   colour *= exp2(uniforms.exposure / 100);
 
-  // Whites and Blacks move the white and black points, like Levels, on luminance so the hue stays. The curve works on a
-  // roughly perceptual value so each reaches only its own end of the tones, and is capped past white so it stays
-  // monotonic. Skipped at 0 so an untouched photo isn't rounded through it.
+  // Whites and Blacks move the white and black points per channel, like Levels. Not on luminance: that multiplies dark
+  // blues and shadow noise hugely. The curves work on a roughly perceptual value so each reaches only its own end of the
+  // tones, and are capped past white so they stay monotonic. Skipped at 0 so an untouched photo isn't rounded through it.
   if (uniforms.whites != 0 || uniforms.blacks != 0) {
-    let before = luminance(colour);
-    let perceptual = pow(max(before, 0), 1 / 2.2);
-    let towardsWhite = pow(min(perceptual, 1), 4);
-    let towardsBlack = pow(max(1 - perceptual, 0), 4);
+    let perceptual = pow(max(colour, vec3f(0)), vec3f(1 / 2.2));
+    let towardsWhite = pow(min(perceptual, vec3f(1)), vec3f(4));
+    let towardsBlack = pow(max(1 - perceptual, vec3f(0)), vec3f(4));
     let leveled = perceptual + 0.25 * (uniforms.whites / 100 * towardsWhite + uniforms.blacks / 100 * towardsBlack);
-    let after = pow(max(leveled, 0), 2.2);
-    // Pure black has no hue to keep, so +Blacks lifts it to grey.
-    colour = select(colour * after / max(before, 0.00000001), vec3f(after), before <= 0);
+    colour = pow(max(leveled, vec3f(0)), vec3f(2.2));
   }
 
   // A power curve on luminance, scaling all three channels alike to keep the hue. max() avoids infinity at black.

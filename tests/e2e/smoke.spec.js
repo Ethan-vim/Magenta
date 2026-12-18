@@ -514,6 +514,7 @@ async function enter(label, text) {
 const greyPatch = () => canvasPixel(-100, -75);
 const whitePatch = () => canvasPixel(100, -75);
 const redPatch = () => canvasPixel(-100, 75);
+const bluePatch = () => canvasPixel(100, 75);
 
 async function openPatches() {
   await stubOpenDialog(fixture('patches.png'));
@@ -657,7 +658,6 @@ test('Blacks pushes a dark grey towards black, or lifts it', async () => {
   await openPatches();
   await enter('Exposure', '-1.5'); // makes the grey patch a dark grey
   const [grey] = await greyPatch();
-  const [red, green] = await redPatch();
 
   await enter('Blacks', '-100');
   await expect(box('Blacks')).toHaveValue('-100');
@@ -667,8 +667,18 @@ test('Blacks pushes a dark grey towards black, or lifts it', async () => {
   await enter('Blacks', '+100');
   const [lifted] = await greyPatch();
   expect(lifted).toBeGreaterThan(grey + 10);
-  const [liftedRed, liftedGreen] = await redPatch();
-  expect(liftedRed - liftedGreen).toBeGreaterThanOrEqual(red - green); // red keeps its hue, not washed out to pink
+});
+
+test('Blacks lifts a dark colour without turning it bright', async () => {
+  await openPatches();
+  await enter('Exposure', '-3'); // makes the blue patch a dark navy
+  const [, , blue] = await bluePatch();
+
+  await enter('Blacks', '+100');
+
+  const [, , liftedBlue] = await bluePatch();
+  expect(liftedBlue).toBeGreaterThan(blue);
+  expect(liftedBlue).toBeLessThan(blue + 30); // not turned bright because blue has low luminance
 });
 
 test('Saturation makes colours more vivid, or turns the Document black and white', async () => {
