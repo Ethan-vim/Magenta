@@ -4,3 +4,4 @@ test-results/
 playwright-report/
 docs/agents/
 docs/plans
+.claude/worktrees
