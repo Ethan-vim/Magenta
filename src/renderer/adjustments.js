@@ -16,6 +16,9 @@ export const ADJUSTMENTS = [
   { key: 'vignetteMidpoint', label: 'Vignette Midpoint', panel: 'Effects', group: 'Vignette', min: 0, max: 100, default: 50, step: 1, decimals: 0 },
   { key: 'vignetteRoundness', label: 'Vignette Roundness', panel: 'Effects', group: 'Vignette', min: -100, max: 100, default: 0, step: 1, decimals: 0 },
   { key: 'vignetteFeather', label: 'Vignette Feather', panel: 'Effects', group: 'Vignette', min: 0, max: 100, default: 50, step: 1, decimals: 0 },
+  { key: 'grainAmount', label: 'Grain Amount', panel: 'Effects', group: 'Grain', min: 0, max: 100, default: 0, step: 1, decimals: 0 },
+  { key: 'grainSize', label: 'Grain Size', panel: 'Effects', group: 'Grain', min: 0, max: 100, default: 25, step: 1, decimals: 0 },
+  { key: 'grainRoughness', label: 'Grain Roughness', panel: 'Effects', group: 'Grain', min: 0, max: 100, default: 50, step: 1, decimals: 0 },
 ];
 
 export function defaultDevelopSettings() {
