@@ -207,3 +207,47 @@ fn exportTransparent(in: Varyings) -> @location(0) vec4f {
   // The browser divides the encoded values by alpha, so multiply after converting, or the colours come out too bright.
   return vec4f(encodeSrgb(developed(photo, in.uv)) * photo.a, photo.a);
 }
+
+// The Histogram: how many of the photo's pixels, through the Develop settings and encoded as sRGB like an Export, sit
+// at each of 256 levels, in red, green, blue and luminance. Each pixel counts by its alpha, in 255ths. Each workgroup
+// counts a square of HISTOGRAM_TILE pixels into its own counters, then adds them to `histogram`: per channel and bin,
+// a 64-bit count as two words, low then high, since a big photo can pass 2³² 255ths.
+
+override HISTOGRAM_TILE: u32; // set by pipeline.js
+const WORKGROUP_SIDE = 16u;
+const CHANNELS_BINS = 1024u; // 4 channels of 256 bins
+
+@group(0) @binding(4) var<storage, read_write> histogram: array<atomic<u32>>;
+var<workgroup> tileCounts: array<atomic<u32>, CHANNELS_BINS>; // at most 64 × 64 × 255, so no overflow here
+
+@compute @workgroup_size(WORKGROUP_SIDE, WORKGROUP_SIDE)
+fn countHistogram(
+  @builtin(workgroup_id) tile: vec3u,
+  @builtin(local_invocation_id) local: vec3u,
+  @builtin(local_invocation_index) index: u32,
+) {
+  let size = textureDimensions(source);
+  for (var dy = 0u; dy < HISTOGRAM_TILE; dy += WORKGROUP_SIDE) {
+    for (var dx = 0u; dx < HISTOGRAM_TILE; dx += WORKGROUP_SIDE) {
+      let at = tile.xy * HISTOGRAM_TILE + local.xy + vec2u(dx, dy);
+      if (any(at >= size)) { continue; }
+      let photo = textureLoad(source, at, 0);
+      let weight = u32(round(photo.a * 255));
+      if (weight == 0) { continue; }
+      // The uv Export's fragments get, at the pixel's centre.
+      let colour = developed(photo, (vec2f(at) + 0.5) / vec2f(size));
+      // Luminance as an exported file's pixels have it: Rec.709 weights on the encoded values.
+      let encoded = encodeSrgb(colour);
+      let levels = vec4f(encoded, luminance(encoded));
+      let bins = vec4u(round(clamp(levels, vec4f(0), vec4f(1)) * 255)) + vec4u(0, 256, 512, 768);
+      for (var channel = 0; channel < 4; channel++) { atomicAdd(&tileCounts[bins[channel]], weight); }
+    }
+  }
+  workgroupBarrier();
+  for (var i = index; i < CHANNELS_BINS; i += WORKGROUP_SIDE * WORKGROUP_SIDE) {
+    let count = atomicLoad(&tileCounts[i]);
+    if (count == 0) { continue; }
+    let low = atomicAdd(&histogram[2 * i], count);
+    if (low > 0xffffffffu - count) { atomicAdd(&histogram[2 * i + 1], 1u); } // the low word wrapped: carry
+  }
+}

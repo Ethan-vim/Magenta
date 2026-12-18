@@ -533,7 +533,8 @@ test('the Adjustments are disabled and skipped by Tab until a Document is open',
   }
   for (let i = 0; i < 4; i++) {
     await page.keyboard.press('Tab');
-    expect(await page.evaluate(() => document.activeElement.closest('.inspector'))).toBeNull();
+    // The Inspector's scrolling area itself can take focus when it overflows, so the keyboard can scroll it.
+    expect(await page.evaluate(() => document.activeElement.matches('.inspector :not(.inspector-scroll)'))).toBe(false);
   }
 
   await openPatches();
@@ -818,6 +819,132 @@ test('Tint shifts the Document towards magenta or green', async () => {
   await enter('Tint', '-100');
   const [greenR, greenG, greenB] = await greyPatch();
   expect(greenG).toBeGreaterThan(Math.max(greenR, greenB) + 10);
+});
+
+const histogram = () => page.getByRole('img', { name: 'Histogram' });
+
+// The Histogram's bars: for each column of its device pixels, how tall they are, from 0 to 1 (the full height).
+function histogramColumns() {
+  return page.evaluate(() => {
+    const surface = document.getElementById('histogram');
+    const { data, width, height } = surface.getContext('2d').getImageData(0, 0, surface.width, surface.height);
+    return Array.from({ length: width }, (_, x) => {
+      let y = 0;
+      while (y < height && data[(y * width + x) * 4 + 3] === 0) y++;
+      return (height - y) / height;
+    });
+  });
+}
+
+// Waits for the Histogram to show bars, and returns them.
+async function countedColumns() {
+  await expect.poll(async () => (await histogramColumns()).some((height) => height > 0)).toBe(true);
+  return histogramColumns();
+}
+
+// The bars at the black and white ends, and whether any show in between.
+function ends(columns) {
+  const between = columns.slice(Math.ceil(columns.length / 128), -Math.ceil(columns.length / 128));
+  return { black: columns[0], white: columns.at(-1), between: between.some((height) => height > 0) };
+}
+
+// Where the tallest bar is, from 0 (black) to 1 (white).
+function peak(columns) {
+  return columns.indexOf(Math.max(...columns)) / columns.length;
+}
+
+test('the Histogram is an empty frame until a photo opens, and the Inspector does not move when one does', async () => {
+  await expect(histogram()).toBeVisible();
+  expect((await histogramColumns()).every((height) => height === 0)).toBe(true);
+  const heading = page.getByRole('heading', { name: 'Adjustments' });
+  const before = await heading.boundingBox();
+
+  await openPatches();
+  await countedColumns();
+
+  expect(await heading.boundingBox()).toEqual(before);
+});
+
+test('a half-black, half-white photo shows bars only at the two ends', async () => {
+  await openDrawn('black-and-white.png', [[0, 0, 200, 300, '#000000'], [200, 0, 200, 300, '#ffffff']]);
+
+  expect(ends(await countedColumns())).toEqual({ black: 1, white: 1, between: false });
+});
+
+test('fully transparent pixels are not counted in the Histogram', async () => {
+  // The rest is transparent black, which would show at the black end.
+  await openDrawn('white-half.png', [[200, 0, 200, 300, '#ffffff']]);
+
+  expect(ends(await countedColumns())).toEqual({ black: 0, white: 1, between: false });
+});
+
+test('+Exposure moves the Histogram bars to the right', async () => {
+  await openDrawn('grey.png', [[0, 0, 400, 300, '#404040']]);
+  const before = peak(await countedColumns());
+  expect(before).toBeCloseTo(0x40 / 255, 1);
+
+  await enter('Exposure', '+1.00');
+
+  await expect.poll(async () => peak(await histogramColumns())).toBeGreaterThan(before + 0.1);
+});
+
+test('after a fast series of slider changes the Histogram matches a fresh open with the same settings', async () => {
+  await openPatches();
+  const atDefaults = await countedColumns();
+  await enter('Exposure', '+0.20');
+  await expect.poll(histogramColumns).not.toEqual(atDefaults);
+  const expected = await histogramColumns();
+
+  // Back to the defaults. Under another name, so the new title shows when the open has finished.
+  await fs.mkdir(test.info().outputDir, { recursive: true });
+  await fs.copyFile(fixture('patches.png'), inFolder('patches-again.png'));
+  await openFile(inFolder('patches-again.png'));
+  await exposureBox().focus();
+  for (let i = 0; i < 20; i++) await exposureBox().press('ArrowUp', { delay: 0 });
+  await expect(exposureBox()).toHaveValue('+0.20');
+
+  await expect.poll(histogramColumns).toEqual(expected);
+});
+
+// The empty columns between the Histogram's first and last bars, away from the two ends.
+function gaps(columns) {
+  const inside = columns.slice(Math.ceil(columns.length / 128), -Math.ceil(columns.length / 128));
+  const first = inside.findIndex((height) => height > 0);
+  const last = inside.findLastIndex((height) => height > 0);
+  return inside.slice(first, last + 1).filter((height) => height === 0).length;
+}
+
+test('a strong Exposure on an 8-bit photo leaves no gaps between the Histogram bars', async () => {
+  // A smooth ramp of every grey level from 40 to 119, 5 px each.
+  const ramp = Array.from({ length: 80 }, (_, i) => [i * 5, 0, 5, 300, `rgb(${40 + i}, ${40 + i}, ${40 + i})`]);
+  await openDrawn('ramp.png', ramp);
+  expect(gaps(await countedColumns())).toBe(0);
+  const before = await histogramColumns();
+
+  await enter('Exposure', '+2.17');
+  await expect.poll(histogramColumns).not.toEqual(before);
+
+  expect(gaps(await histogramColumns())).toBe(0);
+});
+
+test("opening another photo never shows the previous photo's Histogram", async () => {
+  // Every count's result arrives a second late, so the first photo's lands after the second has opened.
+  await page.evaluate(() => {
+    const mapAsync = GPUBuffer.prototype.mapAsync;
+    GPUBuffer.prototype.mapAsync = function (...args) {
+      return mapAsync.apply(this, args).then(() => new Promise((resolve) => setTimeout(resolve, 1000)));
+    };
+  });
+  await openDrawn('black-and-white.png', [[0, 0, 200, 300, '#000000'], [200, 0, 200, 300, '#ffffff']]);
+  await openDrawn('mid-grey.png', [[0, 0, 400, 300, '#808080']]);
+
+  // Empty until the grey photo's own count lands, and never the first photo's bars at the ends.
+  for (let i = 0; i < 30; i++) {
+    const { black, white } = ends(await histogramColumns());
+    expect([black, white]).toEqual([0, 0]);
+    await page.waitForTimeout(50);
+  }
+  expect(peak(await countedColumns())).toBeCloseTo(0.5, 1);
 });
 
 test('a typed value outside the range is clamped to the nearest limit', async () => {
@@ -1384,13 +1511,14 @@ test('the exported line stays until the next Export starts or another photo open
   await expect(revealButton()).toBeHidden();
 });
 
-test('in the smallest window the Adjustments scroll, and Export stays visible', async () => {
+test('in the smallest window the Histogram fits, the Adjustments scroll, and Export stays visible', async () => {
   await openPatches();
   await exportTo(inFolder(`${'a-very-long-name-'.repeat(10)}.png`));
   await changeWindow({ size: [800, 500] }); // the minimum size set in src/main/main.js
 
   await slider('Saturation').scrollIntoViewIfNeeded();
 
+  await expect(histogram()).toBeInViewport({ ratio: 1 });
   await expect(slider('Saturation')).toBeInViewport({ ratio: 1 });
   await expect(exportButton()).toBeInViewport({ ratio: 1 });
   await expect(revealButton()).toBeInViewport({ ratio: 1 }); // not pushed out by the long name
