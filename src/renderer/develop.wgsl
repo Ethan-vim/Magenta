@@ -14,6 +14,7 @@ struct Uniforms {
   shadows: f32, // -100…100
   whites: f32, // -100…100
   blacks: f32, // -100…100
+  vibrance: f32, // -100…100
   saturation: f32, // -100…100
   vignetteAmount: f32, // -100…100, darker to lighter edges
   vignetteMidpoint: f32, // 0…100, lower reaches further into the middle
@@ -174,6 +175,14 @@ fn developed(photo: vec4f, uv: vec2f) -> vec3f {
 
   // A power curve on luminance, scaling all three channels alike to keep the hue. max() avoids infinity at black.
   colour *= pow(max(luminance(colour), 0.00000001) / MID_GREY, exp2(uniforms.contrast / 100) - 1);
+
+  // Vibrance scales saturation by how muted the pixel is: + strengthens weak colours most, − mutes strong ones most.
+  // Greys have no saturation to scale, so they stay grey.
+  // shortcut: no skin-tone protection, add a hue weight around orange if users notice orange skin.
+  let peak = max(colour.r, max(colour.g, colour.b));
+  let pixelSaturation = select(0.0, (peak - min(colour.r, min(colour.g, colour.b))) / peak, peak > 0);
+  let vibrance = uniforms.vibrance / 100;
+  colour = mix(vec3f(luminance(colour)), colour, 1 + vibrance * select(1 - pixelSaturation, pixelSaturation, vibrance < 0));
 
   colour = mix(vec3f(luminance(colour)), colour, 1 + uniforms.saturation / 100);
 
