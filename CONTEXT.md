@@ -19,7 +19,7 @@ _Avoid_: Adjustments panel, sidebar, properties panel
 ### Editing
 
 **Adjustment**:
-One setting that changes how the Document looks, such as Exposure or Contrast, with a value the user chooses.
+One setting that changes how the Document looks, such as Exposure, Contrast or Vignette Midpoint, with a value the user chooses. Each slider in the Inspector is one Adjustment. The Inspector shows them under headings such as Tone and Effects; a heading is only a label, not a thing the user works with.
 _Avoid_: Filter, effect, edit, tool
 
 **Develop settings**:
