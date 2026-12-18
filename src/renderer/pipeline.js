@@ -5,6 +5,20 @@ const PHOTO_FORMAT = 'rgba8unorm-srgb';
 const CANVAS_FORMAT = 'bgra8unorm';
 const CANVAS_VIEW_FORMAT = 'bgra8unorm-srgb'; // makes the hardware encode linear values as sRGB
 const JPEG_QUALITY = 0.92;
+// The guided filter's working size: the smallest mip level whose short side is at least this, or the photo itself.
+const SURROUNDINGS_SHORT_SIDE = 256;
+// Its sums of squares need more precision than ADR 0001's half floats have. Only kept while the photo opens.
+const SUMS_FORMAT = 'rgba32float';
+const SURROUNDINGS_FORMAT = 'rgba16float';
+
+/**
+ * @typedef {object} Photo A photo on the GPU, in pixels as big as its file's.
+ * @property {number} width
+ * @property {number} height
+ * @property {GPUTexture} texture its premultiplied pixels, with mips
+ * @property {GPUTexture} surroundings what Highlights and Shadows compare each pixel with (see develop.wgsl)
+ * @property {() => void} destroy frees both
+ */
 
 /** Starts WebGPU. Resolves to null if this computer doesn't support it. */
 export async function createPipeline() {
@@ -25,6 +39,12 @@ export async function createPipeline() {
     });
   const premultiply = renderPipeline('premultiply', PHOTO_FORMAT);
   const downsample = renderPipeline('downsample', PHOTO_FORMAT);
+  const surroundingsPasses = [
+    renderPipeline('surroundingsAcross', SUMS_FORMAT),
+    renderPipeline('surroundingsDown', SUMS_FORMAT),
+    renderPipeline('coefficientsAcross', SUMS_FORMAT),
+    renderPipeline('coefficientsDown', SURROUNDINGS_FORMAT),
+  ];
   const develop = renderPipeline('develop', CANVAS_VIEW_FORMAT);
   // JPEG has no transparency, so there the photo goes on white.
   const exportPipelines = {
@@ -62,9 +82,12 @@ export async function createPipeline() {
     const adjustments = ADJUSTMENTS.map(({ key }) => developSettings[key]);
     device.queue.writeBuffer(uniforms, 0, new Float32Array([...canvasValues, ...adjustments]));
     const encoder = device.createCommandEncoder();
-    renderPass(encoder, pipeline, photo.createView(), target, {
+    renderPass(encoder, pipeline, photo.texture.createView(), target, {
       viewport,
-      extraEntries: [{ binding: 2, resource: { buffer: uniforms } }],
+      extraEntries: [
+        { binding: 2, resource: { buffer: uniforms } },
+        { binding: 3, resource: photo.surroundings.createView() },
+      ],
     });
     device.queue.submit([encoder.finish()]);
   }
@@ -85,9 +108,10 @@ export async function createPipeline() {
     configure,
 
     /**
-     * Decodes an image file's `bytes` into a photo: a texture with mips, which the caller must destroy(). Throws if
-     * they can't be decoded. If the GPU can't hold the photo, the error's `cause` is { reason: 'too-large', limit } or
+     * Decodes an image file's `bytes` into a Photo, which the caller must destroy(). Throws if they can't be decoded.
+     * If the GPU can't hold the photo, the error's `cause` is { reason: 'too-large', limit } or
      * { reason: 'out-of-memory' }.
+     * @returns {Promise<Photo>}
      */
     async load(bytes) {
       const bitmap = await createImageBitmap(new Blob([bytes]), { premultiplyAlpha: 'none' });
@@ -111,13 +135,34 @@ export async function createPipeline() {
       const encoder = device.createCommandEncoder();
       renderPass(encoder, premultiply, original.createView(), level(0));
       for (let i = 1; i < mipLevelCount; i++) renderPass(encoder, downsample, level(i - 1), level(i));
+
+      const surroundingsLevel = Math.max(0, Math.floor(Math.log2(Math.min(width, height) / SURROUNDINGS_SHORT_SIDE)));
+      const reduced = [Math.max(1, width >> surroundingsLevel), Math.max(1, height >> surroundingsLevel)];
+      const [sums, otherSums] = [0, 1].map(() => device.createTexture({ size: reduced, format: SUMS_FORMAT, usage }));
+      const surroundings = device.createTexture({ size: reduced, format: SURROUNDINGS_FORMAT, usage });
+      // Each pass reads what the one before it wrote.
+      const chain = [level(surroundingsLevel), ...[sums, otherSums, sums, surroundings].map((t) => t.createView())];
+      surroundingsPasses.forEach((pass, i) => renderPass(encoder, pass, chain[i], chain[i + 1]));
       device.queue.submit([encoder.finish()]);
       original.destroy();
+      sums.destroy();
+      otherSums.destroy();
+
+      const photo = {
+        width,
+        height,
+        texture,
+        surroundings,
+        destroy() {
+          texture.destroy();
+          surroundings.destroy();
+        },
+      };
       if (await device.popErrorScope()) {
-        texture.destroy();
+        photo.destroy();
         throw new Error('Out of graphics memory', { cause: { reason: 'out-of-memory' } });
       }
-      return texture;
+      return photo;
     },
 
     /**

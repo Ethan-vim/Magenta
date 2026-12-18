@@ -8,7 +8,7 @@ const exportButton = document.getElementById('export');
 const exportStatus = document.getElementById('export-status');
 const revealButton = document.getElementById('reveal-export');
 
-/** @type {{ name: string, photo: GPUTexture, developSettings: Record<string, number> } | null} */
+/** @type {{ name: string, photo: import('./pipeline.js').Photo, developSettings: Record<string, number> } | null} */
 let currentDocument = null;
 
 const inspector = createInspector(document.querySelector('.adjustments'), (developSettings) => {
