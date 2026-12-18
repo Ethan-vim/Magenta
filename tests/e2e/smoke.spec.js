@@ -657,6 +657,7 @@ test('Blacks pushes a dark grey towards black, or lifts it', async () => {
   await openPatches();
   await enter('Exposure', '-1.5'); // makes the grey patch a dark grey
   const [grey] = await greyPatch();
+  const [red, green] = await redPatch();
 
   await enter('Blacks', '-100');
   await expect(box('Blacks')).toHaveValue('-100');
@@ -666,6 +667,8 @@ test('Blacks pushes a dark grey towards black, or lifts it', async () => {
   await enter('Blacks', '+100');
   const [lifted] = await greyPatch();
   expect(lifted).toBeGreaterThan(grey + 10);
+  const [liftedRed, liftedGreen] = await redPatch();
+  expect(liftedRed - liftedGreen).toBeGreaterThanOrEqual(red - green); // red keeps its hue, not washed out to pink
 });
 
 test('Saturation makes colours more vivid, or turns the Document black and white', async () => {
@@ -798,6 +801,15 @@ test('double-clicking the label or the slider resets an Adjustment', async () =>
     await expect(box('Exposure')).toHaveValue('0.00');
     await expect(slider('Exposure')).toHaveValue('0');
     expect(await greyPatch()).toEqual(before);
+  }
+  for (const name of ['Whites', 'Blacks']) {
+    const nameLabel = page.locator('.adjustment label', { hasText: name });
+    for (const doubleClick of [() => nameLabel.dblclick(), () => slider(name).dblclick({ position: { x: 20, y: 8 } })]) {
+      await enter(name, '50');
+      await doubleClick();
+      await expect(box(name)).toHaveValue('0');
+      await expect(slider(name)).toHaveValue('0');
+    }
   }
   expect(pageErrors).toEqual([]); // checked last because page errors arrive a moment late
 });
