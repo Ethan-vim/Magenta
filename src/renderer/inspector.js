@@ -1,19 +1,32 @@
 import { ADJUSTMENTS, clamp, defaultDevelopSettings, format, parse } from './adjustments.js';
 
 /**
- * Fills `fieldset` with a slider and a number box for every Adjustment.
+ * Fills `fieldset` with a slider and a number box for every Adjustment, one Panel at a time as the Panel menu picks.
  * Calls `onChange` with the new Develop settings whenever the user changes one.
  */
 export function createInspector(fieldset, onChange) {
   let developSettings = defaultDevelopSettings();
 
+  // Not saved, so a restart is back on Basic.
+  const menu = fieldset.closest('.inspector').querySelector('.panel-menu');
+  const panels = new Map(
+    [...menu.options].map(({ value }) => {
+      const panel = element('div', { hidden: value !== menu.value });
+      fieldset.append(panel);
+      return [value, panel];
+    }),
+  );
+  menu.addEventListener('change', () => {
+    for (const [value, panel] of panels) panel.hidden = value !== menu.value;
+  });
+
   const groups = new Map();
   const showRows = ADJUSTMENTS.map((adjustment) => {
-    const { key, label, group, min, max, step } = adjustment;
+    const { key, label, panel, group, min, max, step } = adjustment;
     if (!groups.has(group)) {
       const section = element('section', { className: 'adjustment-group' });
       section.append(element('h3', { className: 'inspector-title', textContent: group }));
-      fieldset.append(section);
+      panels.get(panel).append(section);
       groups.set(group, section);
     }
 
