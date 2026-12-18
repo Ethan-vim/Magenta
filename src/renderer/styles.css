@@ -231,6 +231,7 @@ kbd {
   background: var(--track-tint);
 }
 
+#adjustment-vibrance::-webkit-slider-runnable-track,
 #adjustment-saturation::-webkit-slider-runnable-track {
   background: var(--track-saturation);
 }

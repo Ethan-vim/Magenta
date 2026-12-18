@@ -503,7 +503,7 @@ const exposureBox = () => box('Exposure');
 
 // Every Adjustment, top to bottom, with what its number box shows by default.
 const defaults = {
-  Temp: '0', Tint: '0', Exposure: '0.00', Contrast: '0', Highlights: '0', Shadows: '0', Whites: '0', Blacks: '0', Saturation: '0',
+  Temp: '0', Tint: '0', Exposure: '0.00', Contrast: '0', Highlights: '0', Shadows: '0', Whites: '0', Blacks: '0', Vibrance: '0', Saturation: '0',
 };
 
 // Types `text` into an Adjustment's number box and applies it.
@@ -612,7 +612,7 @@ test('the Adjustments leave the checkerboard behind transparent pixels alone', a
 
   // Contrast is lowered because that's what brightens darks, and transparent pixels are black to the Adjustments.
   // +Blacks and +Shadows too, as they lift black.
-  for (const [label, text] of [['Temp', '100'], ['Tint', '100'], ['Exposure', '5'], ['Contrast', '-100'], ['Highlights', '-100'], ['Shadows', '100'], ['Whites', '100'], ['Blacks', '100'], ['Saturation', '100']]) {
+  for (const [label, text] of [['Temp', '100'], ['Tint', '100'], ['Exposure', '5'], ['Contrast', '-100'], ['Highlights', '-100'], ['Shadows', '100'], ['Whites', '100'], ['Blacks', '100'], ['Vibrance', '100'], ['Saturation', '100']]) {
     await enter(label, text);
     await expect(slider(label)).not.toHaveValue('0');
   }
@@ -795,6 +795,29 @@ test('Saturation makes colours more vivid, or turns the Document black and white
   await enter('Saturation', '+100');
   const [, vividGreen] = await redPatch();
   expect(vividGreen).toBeLessThan(green - 10);
+});
+
+test('Vibrance strengthens muted colours more than strong ones, and leaves greys grey', async () => {
+  await openPatches();
+  const spread = ([r, g, b]) => Math.max(r, g, b) - Math.min(r, g, b);
+
+  for (const text of ['+100', '-100']) {
+    await enter('Vibrance', text);
+    expect(spread(await greyPatch())).toBeLessThanOrEqual(2);
+  }
+
+  // Temp turns the grey patch a muted orange, while the red patch stays a strong colour.
+  await enter('Vibrance', '0');
+  await enter('Temp', '+50');
+  const muted = spread(await greyPatch());
+  const strong = spread(await redPatch());
+
+  await enter('Vibrance', '+100');
+  // Relative to how colourful each already was: the muted one about +80%, the strong one a few percent.
+  const mutedGain = spread(await greyPatch()) / muted - 1;
+  const strongGain = spread(await redPatch()) / strong - 1;
+  expect(mutedGain).toBeGreaterThan(0.4);
+  expect(mutedGain).toBeGreaterThan(5 * strongGain);
 });
 
 test('Temp makes the Document warmer or cooler', async () => {
@@ -1158,7 +1181,7 @@ test('a photo bigger than the Canvas exports at full resolution', async () => {
 
 test('the exported file matches the Canvas, with every Adjustment changed', async () => {
   await openPatches();
-  const changes = [['Temp', '40'], ['Tint', '-30'], ['Exposure', '-0.7'], ['Contrast', '25'], ['Highlights', '-30'], ['Shadows', '40'], ['Whites', '30'], ['Blacks', '-20'], ['Saturation', '-40']];
+  const changes = [['Temp', '40'], ['Tint', '-30'], ['Exposure', '-0.7'], ['Contrast', '25'], ['Highlights', '-30'], ['Shadows', '40'], ['Whites', '30'], ['Blacks', '-20'], ['Vibrance', '50'], ['Saturation', '-40']];
   for (const [label, text] of changes) {
     await enter(label, text);
   }

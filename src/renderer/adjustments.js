@@ -10,6 +10,7 @@ export const ADJUSTMENTS = [
   { key: 'shadows', label: 'Shadows', group: 'Tone', min: -100, max: 100, default: 0, step: 1, decimals: 0 },
   { key: 'whites', label: 'Whites', group: 'Tone', min: -100, max: 100, default: 0, step: 1, decimals: 0 },
   { key: 'blacks', label: 'Blacks', group: 'Tone', min: -100, max: 100, default: 0, step: 1, decimals: 0 },
+  { key: 'vibrance', label: 'Vibrance', group: 'Presence', min: -100, max: 100, default: 0, step: 1, decimals: 0 },
   { key: 'saturation', label: 'Saturation', group: 'Presence', min: -100, max: 100, default: 0, step: 1, decimals: 0 },
 ];
 
