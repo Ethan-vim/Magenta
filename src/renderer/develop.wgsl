@@ -10,6 +10,8 @@ struct Uniforms {
   tint: f32, // -100…100, green to magenta
   exposure: f32, // hundredths of a stop
   contrast: f32, // -100…100
+  highlights: f32, // -100…100
+  shadows: f32, // -100…100
   whites: f32, // -100…100
   blacks: f32, // -100…100
   saturation: f32, // -100…100
@@ -18,6 +20,7 @@ struct Uniforms {
 @group(0) @binding(0) var source: texture_2d<f32>;
 @group(0) @binding(1) var sourceSampler: sampler;
 @group(0) @binding(2) var<uniform> uniforms: Uniforms;
+@group(0) @binding(3) var surroundings: texture_2d<f32>; // made by the guided filter below, when the photo opens
 
 struct Varyings {
   @builtin(position) position: vec4f,
@@ -50,10 +53,89 @@ fn luminance(colour: vec3f) -> f32 {
   return dot(colour, vec3f(0.2126, 0.7152, 0.0722));
 }
 
+// The surroundings: an edge-aware blur of the photo's log2 luminance, for Highlights and Shadows. It is a guided filter
+// (He, Sun and Tang), made once when the photo opens, from a reduced mip level, in four passes that each blur one way.
+// It stores the filter's coefficients rather than the blur, so the blur is finished at the size it is drawn, along
+// the full-size pixels' edges (He and Sun's fast guided filter). Weighted by alpha, so transparent pixels don't count.
+// shortcut: shaped only for Highlights and Shadows, reshape it when Clarity, Texture or Dehaze need one.
+
+const DARKEST = 1.0 / 4096; // log2 is -12 here; luminance below this counts as this
+const BLUR_RADIUS = 1.0 / 40; // of the short side
+// The variance, in stops², above which the blur keeps an edge instead of smoothing it: about 0.3 stops either way.
+const EDGE_VARIANCE = 0.1;
+
+fn logLuminance(colour: vec3f) -> f32 {
+  return log2(max(luminance(colour), DARKEST));
+}
+
+// The mean of the `source` pixels within the blur's radius of `position`, one way (`step`). Pixels past the edge count
+// as transparent. `fromPhoto` reads `source` as premultiplied photo pixels, for the first pass.
+fn boxMean(position: vec4f, step: vec2i, fromPhoto: bool) -> vec4f {
+  let size = vec2i(textureDimensions(source));
+  let radius = max(1, i32(round(f32(min(size.x, size.y)) * BLUR_RADIUS)));
+  var sum = vec4f(0);
+  for (var i = -radius; i <= radius; i++) {
+    let at = vec2i(position.xy) + step * i;
+    if (any(at < vec2i(0)) || any(at >= size)) { continue; }
+    let pixel = textureLoad(source, at, 0);
+    if (fromPhoto) {
+      // From a premultiplied photo pixel to its alpha, and its log luminance and that squared, weighted by alpha.
+      let guide = logLuminance(pixel.rgb / max(pixel.a, 0.00001));
+      sum += pixel.a * vec4f(1, guide, guide * guide, 0);
+    } else {
+      sum += pixel;
+    }
+  }
+  return sum / f32(2 * radius + 1);
+}
+
+@fragment
+fn surroundingsAcross(in: Varyings) -> @location(0) vec4f {
+  _ = sourceSampler; // keeps the sampler in the automatic bind group layout, like the other entry points
+  return boxMean(in.position, vec2i(1, 0), true);
+}
+
+// Fits luminance ≈ a × guide + b around each pixel: a is near 1 across an edge, and 0 where it's flat.
+@fragment
+fn surroundingsDown(in: Varyings) -> @location(0) vec4f {
+  _ = sourceSampler;
+  let sums = boxMean(in.position, vec2i(0, 1), false);
+  if (sums.x == 0) { return vec4f(0); } // nothing opaque nearby
+  let mean = sums.y / sums.x;
+  let variance = max(sums.z / sums.x - mean * mean, 0);
+  let a = variance / (variance + EDGE_VARIANCE);
+  return sums.x * vec4f(a, mean * (1 - a), 1, 0); // weighted by alpha for the next two passes
+}
+
+@fragment
+fn coefficientsAcross(in: Varyings) -> @location(0) vec4f {
+  _ = sourceSampler;
+  return boxMean(in.position, vec2i(1, 0), false);
+}
+
+@fragment
+fn coefficientsDown(in: Varyings) -> @location(0) vec4f {
+  _ = sourceSampler;
+  return boxMean(in.position, vec2i(0, 1), false);
+}
+
+// The log2 luminance of the surroundings of the pixel at `uv`, once `colour` (the original pixel `original` as it is
+// now) has been through the steps so far.
+fn surroundingLogLuminance(uv: vec2f, original: vec3f, colour: vec3f) -> f32 {
+  let sums = textureSampleLevel(surroundings, sourceSampler, uv, 0);
+  let coefficients = sums.xy / max(sums.z, 0.00001);
+  let blurred = coefficients.x * logLuminance(original) + coefficients.y;
+  // White balance and Exposure scale the luminance, which moves its log, and so the blur, by as much. This takes this
+  // pixel's own amount, which is the surroundings' too unless White balance meets colours that differ nearby.
+  // shortcut: White balance moves the blur a little wrongly across colour edges, blur its effect too if that shows.
+  return blurred + log2(max(luminance(colour), 1e-8) / max(luminance(original), 1e-8));
+}
+
 // One of the photo's pixels through the Develop settings, without its alpha. The Canvas and Export share this,
 // so they can't look different.
-fn developed(photo: vec4f) -> vec3f {
-  var colour = photo.rgb / max(photo.a, 0.00001); // undo premultiply; fully transparent pixels stay black
+fn developed(photo: vec4f, uv: vec2f) -> vec3f {
+  let original = photo.rgb / max(photo.a, 0.00001); // undo premultiply; fully transparent pixels stay black
+  var colour = original;
 
   // White balance, divided by the gains' own luminance so that greys keep their brightness.
   // shortcut: approximate gains, upgrade to a chromatic-adaptation transform with real Kelvin values when RAW lands.
@@ -63,6 +145,17 @@ fn developed(photo: vec4f) -> vec3f {
   colour *= gains / luminance(gains);
 
   colour *= exp2(uniforms.exposure / 100);
+
+  // Highlights and Shadows brighten or darken each pixel by up to 1.5 stops, by how light its surroundings are, so the
+  // texture inside an area keeps its contrast. Shadows reaches from mid grey to 3 stops below it, Highlights from mid
+  // grey to 4 stops above, past white, where Exposure may have pushed it. Skipped at 0 so an untouched photo isn't
+  // rounded through it.
+  if (uniforms.highlights != 0 || uniforms.shadows != 0) {
+    let surrounding = surroundingLogLuminance(uv, original, colour) - log2(MID_GREY);
+    let stops = 1.5 * (uniforms.highlights / 100 * smoothstep(0, 4, surrounding)
+      + uniforms.shadows / 100 * (1 - smoothstep(-3, 0, surrounding)));
+    colour *= exp2(stops);
+  }
 
   // Whites and Blacks move the white and black points per channel, like Levels. Not on luminance: that multiplies dark
   // blues and shadow noise hugely. The curves work on a roughly perceptual value so each reaches only its own end of the
@@ -88,7 +181,7 @@ fn develop(in: Varyings) -> @location(0) vec4f {
   let photo = textureSample(source, sourceSampler, in.uv);
   let square = vec2u((in.position.xy - uniforms.origin) / uniforms.checkerSize);
   let checker = select(uniforms.checkerLight, uniforms.checkerDark, (square.x + square.y) % 2 == 1);
-  return vec4f(mix(checker.rgb, developed(photo), photo.a), 1);
+  return vec4f(mix(checker.rgb, developed(photo, in.uv), photo.a), 1);
 }
 
 // Export draws one output pixel per photo pixel, so it reads that exact pixel, without a sampler's rounding.
@@ -105,12 +198,12 @@ fn encodeSrgb(colour: vec3f) -> vec3f {
 @fragment
 fn exportOnWhite(in: Varyings) -> @location(0) vec4f {
   let photo = photoPixel(in);
-  return vec4f(encodeSrgb(mix(vec3f(1), developed(photo), photo.a)), 1);
+  return vec4f(encodeSrgb(mix(vec3f(1), developed(photo, in.uv), photo.a)), 1);
 }
 
 @fragment
 fn exportTransparent(in: Varyings) -> @location(0) vec4f {
   let photo = photoPixel(in);
   // The browser divides the encoded values by alpha, so multiply after converting, or the colours come out too bright.
-  return vec4f(encodeSrgb(developed(photo)) * photo.a, photo.a);
+  return vec4f(encodeSrgb(developed(photo, in.uv)) * photo.a, photo.a);
 }

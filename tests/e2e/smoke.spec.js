@@ -502,7 +502,9 @@ const exposureSlider = () => slider('Exposure');
 const exposureBox = () => box('Exposure');
 
 // Every Adjustment, top to bottom, with what its number box shows by default.
-const defaults = { Temp: '0', Tint: '0', Exposure: '0.00', Contrast: '0', Whites: '0', Blacks: '0', Saturation: '0' };
+const defaults = {
+  Temp: '0', Tint: '0', Exposure: '0.00', Contrast: '0', Highlights: '0', Shadows: '0', Whites: '0', Blacks: '0', Saturation: '0',
+};
 
 // Types `text` into an Adjustment's number box and applies it.
 async function enter(label, text) {
@@ -608,8 +610,8 @@ test('the Adjustments leave the checkerboard behind transparent pixels alone', a
   const before = await rowRuns(-190, -10);
 
   // Contrast is lowered because that's what brightens darks, and transparent pixels are black to the Adjustments.
-  // +Blacks too, as it lifts black.
-  for (const [label, text] of [['Temp', '100'], ['Tint', '100'], ['Exposure', '5'], ['Contrast', '-100'], ['Whites', '100'], ['Blacks', '100'], ['Saturation', '100']]) {
+  // +Blacks and +Shadows too, as they lift black.
+  for (const [label, text] of [['Temp', '100'], ['Tint', '100'], ['Exposure', '5'], ['Contrast', '-100'], ['Highlights', '-100'], ['Shadows', '100'], ['Whites', '100'], ['Blacks', '100'], ['Saturation', '100']]) {
     await enter(label, text);
     await expect(slider(label)).not.toHaveValue('0');
   }
@@ -681,6 +683,103 @@ test('Blacks lifts a dark colour without turning it bright', async () => {
   expect(liftedBlue).toBeLessThan(blue + 30); // not turned bright because blue has low luminance
 });
 
+test('Shadows lifts a dark area and leaves a bright one nearly unchanged', async () => {
+  await openPatches();
+  await enter('Exposure', '-1.5'); // makes the grey patch dark, and the white one a light grey
+  const [grey] = await greyPatch();
+  const [white] = await whitePatch();
+
+  await enter('Shadows', '+100');
+  await expect(box('Shadows')).toHaveValue('+100');
+  const [liftedGrey] = await greyPatch();
+  const [liftedWhite] = await whitePatch();
+  expect(liftedGrey).toBeGreaterThan(grey + 10);
+  expect(Math.abs(liftedWhite - white)).toBeLessThanOrEqual(3);
+
+  await enter('Shadows', '-100');
+  const [darkerGrey] = await greyPatch();
+  expect(darkerGrey).toBeLessThan(grey - 10);
+});
+
+test('Highlights darkens a bright area and leaves a dark one nearly unchanged', async () => {
+  await openPatches();
+  await enter('Exposure', '-1'); // makes the grey patch dark, and the white one a light grey
+  const [grey] = await greyPatch();
+  const [white] = await whitePatch();
+
+  await enter('Highlights', '-100');
+  await expect(box('Highlights')).toHaveValue('-100');
+  const [duller] = await whitePatch();
+  expect(duller).toBeLessThan(white - 10);
+  expect(Math.abs((await greyPatch())[0] - grey)).toBeLessThanOrEqual(3);
+
+  await enter('Highlights', '+100');
+  const [brighter] = await whitePatch();
+  expect(brighter).toBeGreaterThan(white + 10);
+});
+
+// Writes a 400×300 PNG of `rects`, each [x, y, width, height, colour], into this test's folder and opens it.
+async function openDrawn(name, rects) {
+  const base64 = await page.evaluate(async (rects) => {
+    const context = new OffscreenCanvas(400, 300).getContext('2d');
+    for (const [x, y, width, height, colour] of rects) {
+      context.fillStyle = colour;
+      context.fillRect(x, y, width, height);
+    }
+    const bytes = new Uint8Array(await (await context.canvas.convertToBlob()).arrayBuffer());
+    return btoa(String.fromCharCode(...bytes));
+  }, rects);
+  await fs.mkdir(test.info().outputDir, { recursive: true });
+  await fs.writeFile(inFolder(name), Buffer.from(base64, 'base64'));
+  await openFile(inFolder(name));
+}
+
+test('Shadows brightens a dark square next to a bright one without a band along the edge', async () => {
+  await openDrawn('squares.png', [[0, 0, 200, 300, '#464646'], [200, 0, 200, 300, '#c8c8c8']]);
+  const [dark] = await canvasPixel(-100, 0);
+
+  await enter('Shadows', '+100');
+
+  const [darkFar] = await canvasPixel(-100, 0);
+  expect(darkFar).toBeGreaterThan(dark + 10);
+  // Right beside the edge, each side looks like the rest of its square.
+  expect(Math.abs((await canvasPixel(-3, 0))[0] - darkFar)).toBeLessThanOrEqual(3);
+  expect(Math.abs((await canvasPixel(3, 0))[0] - (await canvasPixel(100, 0))[0])).toBeLessThanOrEqual(3);
+});
+
+test('after Exposure clips a bright area, Highlights brings back its detail', async () => {
+  // Light grey columns 10 px wide in two shades, beside a dark area.
+  const columns = Array.from({ length: 20 }, (_, i) => [200 + i * 10, 0, 10, 300, i % 2 ? '#ebebeb' : '#c8c8c8']);
+  await openDrawn('columns.png', [[0, 0, 200, 300, '#202020'], ...columns]);
+  const shades = async () => [(await canvasPixel(105, 0))[0], (await canvasPixel(115, 0))[0]];
+
+  await enter('Exposure', '+1.5');
+  expect(await shades()).toEqual([255, 255]);
+
+  await enter('Highlights', '-100');
+
+  const [darker, lighter] = await shades();
+  expect(lighter).toBeLessThan(250);
+  expect(lighter - darker).toBeGreaterThan(20);
+});
+
+for (const name of ['transparent.png', 'hidden-white.png']) {
+  test(`Highlights and Shadows treat the opaque pixels beside the transparent ones of ${name} like the rest`, async () => {
+    await openFile(fixture(name)); // its left half is fully transparent
+    const nearEdgeAndFar = async () => [await canvasPixel(3, 0), await canvasPixel(150, 0)];
+
+    await enter('Shadows', '+100');
+    const [near, far] = await nearEdgeAndFar();
+    expectClose(near, far, 2);
+
+    await enter('Shadows', '0');
+    await enter('Exposure', '+3');
+    await enter('Highlights', '-100');
+    const [nearHighlight, farHighlight] = await nearEdgeAndFar();
+    expectClose(nearHighlight, farHighlight, 2);
+  });
+}
+
 test('Saturation makes colours more vivid, or turns the Document black and white', async () => {
   await openPatches();
   const [, green] = await redPatch();
@@ -730,6 +829,8 @@ test('a typed value outside the range is clamped to the nearest limit', async ()
     ['Exposure', '999', '+5.00', '500'],
     ['Whites', '999', '+100', '100'],
     ['Blacks', '-999', '-100', '-100'],
+    ['Highlights', '-999', '-100', '-100'],
+    ['Shadows', '999', '+100', '100'],
   ]) {
     await enter(label, text);
     await expect(box(label)).toHaveValue(shown);
@@ -812,7 +913,7 @@ test('double-clicking the label or the slider resets an Adjustment', async () =>
     await expect(slider('Exposure')).toHaveValue('0');
     expect(await greyPatch()).toEqual(before);
   }
-  for (const name of ['Whites', 'Blacks']) {
+  for (const name of ['Highlights', 'Shadows', 'Whites', 'Blacks']) {
     const nameLabel = page.locator('.adjustment label', { hasText: name });
     for (const doubleClick of [() => nameLabel.dblclick(), () => slider(name).dblclick({ position: { x: 20, y: 8 } })]) {
       await enter(name, '50');
@@ -930,7 +1031,7 @@ test('a photo bigger than the Canvas exports at full resolution', async () => {
 
 test('the exported file matches the Canvas, with every Adjustment changed', async () => {
   await openPatches();
-  const changes = [['Temp', '40'], ['Tint', '-30'], ['Exposure', '-0.7'], ['Contrast', '25'], ['Whites', '30'], ['Blacks', '-20'], ['Saturation', '-40']];
+  const changes = [['Temp', '40'], ['Tint', '-30'], ['Exposure', '-0.7'], ['Contrast', '25'], ['Highlights', '-30'], ['Shadows', '40'], ['Whites', '30'], ['Blacks', '-20'], ['Saturation', '-40']];
   for (const [label, text] of changes) {
     await enter(label, text);
   }
