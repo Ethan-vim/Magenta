@@ -2,7 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
 const path = require('node:path');
-const { extractExif, insertExif } = require('../../src/main/exif.js');
+const { extractExif, insertExif, readCameraInfo } = require('../../src/main/exif.js');
 const { buildExif, jpegWithExif, pngWithExif } = require('../exif-block.js');
 
 const fixture = (name) => readFileSync(path.join(__dirname, '..', 'fixtures', name));
@@ -108,4 +108,41 @@ test('an uncompressed thumbnail in several strips is removed too', () => {
 
   assert.equal(inserted.readUInt32BE(10), 0); // not linked any more
   assert.equal(inserted.toString('latin1', 0x34), '\0\0\0x\0\0x');
+});
+
+test('the camera info is read from EXIF in either byte order', () => {
+  for (const littleEndian of [true, false]) {
+    assert.deepEqual(readCameraInfo(buildExif({ littleEndian })), { iso: 100, focalLength: 35, aperture: 2.8, exposureTime: 1 / 250 });
+  }
+  // Some cameras store rationals unreduced.
+  const camera = { exposureTime: [10, 25000], fNumber: [80, 10], iso: 3200, focalLength: [5600, 100] };
+  assert.deepEqual(readCameraInfo(buildExif({ camera })), { iso: 3200, focalLength: 56, aperture: 8, exposureTime: 1 / 2500 });
+});
+
+test('camera info that is missing is left out', () => {
+  assert.deepEqual(readCameraInfo(buildExif({ camera: { iso: 400, fNumber: [4, 1] } })), { iso: 400, aperture: 4 });
+  assert.deepEqual(readCameraInfo(buildExif({ camera: {} })), {});
+  assert.deepEqual(readCameraInfo(extractExif(fixture('opaque.jpg'))), {}); // only orientation and size
+  assert.deepEqual(readCameraInfo(null), {});
+  // A zero denominator, or a zero the camera wrote for "unknown", isn't a value.
+  assert.deepEqual(readCameraInfo(buildExif({ camera: { exposureTime: [1, 0], iso: 0, focalLength: [0, 1] } })), {});
+});
+
+test('malformed EXIF has no camera info, and never throws', () => {
+  const changed = (change) => {
+    const exif = buildExif();
+    change(exif);
+    return exif;
+  };
+  const malformed = {
+    empty: Buffer.alloc(0),
+    'unknown byte order': changed((exif) => exif.write('XX', 0)),
+    'not TIFF': changed((exif) => exif.writeUInt16LE(43, 2)),
+    'cut off': buildExif().subarray(0, 120),
+    'first directory outside the block': changed((exif) => exif.writeUInt32LE(5000, 4)),
+    'details directory outside the block': changed((exif) => exif.writeUInt32LE(5000, 8 + 2 + 4 * 12 + 8)),
+    'exposure time outside the block': changed((exif) => exif.writeUInt32LE(5000, 100 + 2 + 8)),
+    'ISO that is text': changed((exif) => exif.writeUInt16LE(2, 100 + 2 + 2 * 12 + 2)),
+  };
+  for (const [problem, exif] of Object.entries(malformed)) assert.deepEqual(readCameraInfo(exif), {}, problem);
 });

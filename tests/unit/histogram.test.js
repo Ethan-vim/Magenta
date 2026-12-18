@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { barHeights, clipping, latestOnly } = require('../../src/renderer/histogram.js');
+const { barHeights, cameraInfoText, clipping, latestOnly } = require('../../src/renderer/histogram.js');
 
 // A channel of 256 bins, all 0 except `counts`, given as { bin: count }.
 const channel = (counts) => Float64Array.from({ length: 256 }, (_, bin) => counts[bin] ?? 0);
@@ -119,4 +119,32 @@ test('a failed job does not stop the next one', async () => {
   } finally {
     console.error = consoleError;
   }
+});
+
+test('the camera info line shows ISO, focal length, aperture and shutter speed, leaving out what is missing', () => {
+  assert.equal(cameraInfoText({ iso: 100, focalLength: 35, aperture: 2.8, exposureTime: 1 / 250 }), 'ISO 100   35 mm   ƒ/2.8   1/250 sec');
+  assert.equal(cameraInfoText({ aperture: 4, iso: 400 }), 'ISO 400   ƒ/4');
+  assert.equal(cameraInfoText({}), '');
+});
+
+test('shutter speeds under a second are 1/N sec, and longer ones seconds with at most one decimal', () => {
+  const shutter = (exposureTime) => cameraInfoText({ exposureTime });
+  assert.equal(shutter(1 / 250), '1/250 sec');
+  assert.equal(shutter(1 / 2), '1/2 sec');
+  assert.equal(shutter(10 / 25000), '1/2500 sec');
+  assert.equal(shutter(0.0031), '1/323 sec'); // N rounded to a whole number
+  assert.equal(shutter(1), '1 sec');
+  assert.equal(shutter(2), '2 sec');
+  assert.equal(shutter(1.3), '1.3 sec');
+  assert.equal(shutter(1.25), '1.3 sec');
+  assert.equal(shutter(30), '30 sec');
+});
+
+test('aperture shows one decimal without a trailing .0, and focal length whole millimetres', () => {
+  assert.equal(cameraInfoText({ aperture: 2.8 }), 'ƒ/2.8');
+  assert.equal(cameraInfoText({ aperture: 8 }), 'ƒ/8');
+  assert.equal(cameraInfoText({ aperture: 1.4142 }), 'ƒ/1.4');
+  assert.equal(cameraInfoText({ aperture: 5.95 }), 'ƒ/6');
+  assert.equal(cameraInfoText({ focalLength: 35 }), '35 mm');
+  assert.equal(cameraInfoText({ focalLength: 23.6 }), '24 mm');
 });

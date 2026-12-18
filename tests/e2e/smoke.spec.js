@@ -244,17 +244,17 @@ test('the Document re-fits the Canvas as the window is resized, maximised and re
   await expectFitted(large);
 });
 
-// Colour runs along the Canvas's centre row between two offsets (CSS px) from its centre:
+// Colour runs along the Canvas's centre row (or the row `dy` CSS px below it) between two offsets (CSS px) from its centre:
 // each run is a stretch of identical pixels, with its RGBA colour and length in device px.
-async function rowRuns(fromDx, toDx) {
+async function rowRuns(fromDx, toDx, dy = 0) {
   await shootCanvas();
   return page.evaluate(
-    ([fromDx, toDx]) => {
+    ([fromDx, toDx, dy]) => {
       const { width, height } = canvasShot.canvas;
       const dpr = window.devicePixelRatio;
       const x0 = Math.round(width / 2 + fromDx * dpr);
       const x1 = Math.round(width / 2 + toDx * dpr);
-      const y = Math.floor(height / 2);
+      const y = Math.floor(height / 2 + dy * dpr);
       const data = canvasShot.getImageData(x0, y, x1 - x0, 1).data;
       const runs = [];
       for (let i = 0; i < data.length; i += 4) {
@@ -265,7 +265,7 @@ async function rowRuns(fromDx, toDx) {
       }
       return { dpr, runs };
     },
-    [fromDx, toDx],
+    [fromDx, toDx, dy],
   );
 }
 
@@ -505,12 +505,13 @@ const exposureBox = () => box('Exposure');
 const defaults = {
   Temp: '0', Tint: '0', Exposure: '0.00', Contrast: '0', Highlights: '0', Shadows: '0', Whites: '0', Blacks: '0', Vibrance: '0', Saturation: '0',
   'Vignette Amount': '0', 'Vignette Midpoint': '50', 'Vignette Roundness': '0', 'Vignette Feather': '50',
+  'Grain Amount': '0', 'Grain Size': '25', 'Grain Roughness': '50',
 };
 // What an Adjustment's slider holds by default.
 const defaultValue = (label) => String(Number(defaults[label]));
 
 // The Panel each Adjustment is in.
-const panelOf = (label) => (label.startsWith('Vignette') ? 'Effects' : 'Basic');
+const panelOf = (label) => (label.startsWith('Vignette') || label.startsWith('Grain') ? 'Effects' : 'Basic');
 const panelMenu = () => page.getByRole('combobox', { name: 'Panel' });
 async function showPanelOf(label) {
   await panelMenu().selectOption(panelOf(label));
@@ -573,7 +574,7 @@ test('the Panel menu shows Basic or Effects, one Panel of Adjustments at a time'
   expect(await panelMenu().boundingBox()).toEqual(menuBox); // stays put while the sliders scroll
 
   await panelMenu().selectOption('Effects'); // works before a Document is open
-  await expect(headings).toHaveText(['Vignette']);
+  await expect(headings).toHaveText(['Vignette', 'Grain']);
   await expect(slider('Exposure')).toBeHidden();
   await expect(slider('Vignette Amount')).toBeVisible();
 
@@ -625,7 +626,7 @@ test('dragging the Exposure slider updates the box and the Document live', async
 test('opening another Document resets every Adjustment', async () => {
   await openPatches();
   for (const label of Object.keys(defaults)) {
-    await enter(label, '-3');
+    await enter(label, '3'); // not -3, which the 0…100 Adjustments would clamp to Grain Amount's default
     await expect(slider(label)).not.toHaveValue(defaultValue(label));
   }
 
@@ -650,7 +651,7 @@ test('the Adjustments leave the checkerboard behind transparent pixels alone', a
 
   // Contrast is lowered because that's what brightens darks, and transparent pixels are black to the Adjustments.
   // +Blacks and +Shadows too, as they lift black.
-  for (const [label, text] of [['Temp', '100'], ['Tint', '100'], ['Exposure', '5'], ['Contrast', '-100'], ['Highlights', '-100'], ['Shadows', '100'], ['Whites', '100'], ['Blacks', '100'], ['Vibrance', '100'], ['Saturation', '100'], ['Vignette Amount', '100'], ['Vignette Midpoint', '0'], ['Vignette Roundness', '-100'], ['Vignette Feather', '0']]) {
+  for (const [label, text] of [['Temp', '100'], ['Tint', '100'], ['Exposure', '5'], ['Contrast', '-100'], ['Highlights', '-100'], ['Shadows', '100'], ['Whites', '100'], ['Blacks', '100'], ['Vibrance', '100'], ['Saturation', '100'], ['Vignette Amount', '100'], ['Vignette Midpoint', '0'], ['Vignette Roundness', '-100'], ['Vignette Feather', '0'], ['Grain Amount', '100'], ['Grain Size', '0'], ['Grain Roughness', '100']]) {
     await enter(label, text);
     await expect(slider(label)).not.toHaveValue(defaultValue(label));
   }
@@ -869,6 +870,39 @@ test('the Vignette follows the photo, not the window', async () => {
   await waitForRedraw();
   expect((await nearCorner())[0]).toBe(corner);
   expect((await nearCentre())[0]).toBe(centre);
+});
+
+// A stretch of the grey patch's middle row, across 80 CSS px.
+const greyRow = () => rowRuns(-140, -60, -75);
+
+test('Grain makes neighbouring pixels of a flat grey differ, the same each time it is drawn', async () => {
+  await openPatches();
+  const flat = await greyRow();
+  expect(flat.runs).toHaveLength(1);
+
+  for (const [label, text] of [['Grain Size', '100'], ['Grain Roughness', '0']]) {
+    await enter(label, text);
+    await expect(slider(label)).toBeEnabled();
+    expect(await greyRow()).toEqual(flat); // nothing while Amount is 0
+  }
+
+  await enter('Grain Amount', '50');
+  await expect(box('Grain Amount')).toHaveValue('50');
+  const grainy = await greyRow();
+  expect(grainy.runs.length).toBeGreaterThan(10);
+  const reds = grainy.runs.map((run) => run.rgba[0]);
+  expect(Math.max(...reds) - Math.min(...reds)).toBeGreaterThan(10);
+  expect(await greyRow()).toEqual(grainy); // drawn again
+
+  await enter('Exposure', '1');
+  expect(await greyRow()).not.toEqual(grainy);
+  await enter('Exposure', '0');
+  expect(await greyRow()).toEqual(grainy); // a slider moved and back
+
+  for (const [label, text] of [['Grain Size', '0'], ['Grain Roughness', '100']]) {
+    await enter(label, text);
+    expect(await greyRow()).not.toEqual(grainy);
+  }
 });
 
 test('Saturation makes colours more vivid, or turns the Document black and white', async () => {
@@ -1169,6 +1203,9 @@ test('a typed value outside the range is clamped to the nearest limit', async ()
     ['Vignette Midpoint', '999', '100', '100'],
     ['Vignette Roundness', '999', '+100', '100'],
     ['Vignette Feather', '-999', '0', '0'],
+    ['Grain Amount', '999', '100', '100'],
+    ['Grain Size', '-999', '0', '0'],
+    ['Grain Roughness', '999', '100', '100'],
   ]) {
     await enter(label, text);
     await expect(box(label)).toHaveValue(shown);
@@ -1194,10 +1231,11 @@ test('Arrow Up and Down step every Adjustment by 1, or by 10 with Shift', async 
   const [before] = await greyPatch();
 
   for (const label of Object.keys(defaults)) {
-    // Steps up from the default; the 0…100 Adjustments start at 50 and show no sign.
-    const start = Number(defaultValue(label));
-    const shown = (step) => (label === 'Exposure' ? `+0.${step}` : `${start ? '' : '+'}${start + step}`);
+    // Steps up from the default; the 0…100 Adjustments show no sign.
     await showPanelOf(label);
+    const start = Number(defaultValue(label));
+    const sign = Number(await slider(label).getAttribute('min')) < 0 ? '+' : '';
+    const shown = (step) => (label === 'Exposure' ? `+0.${step}` : `${sign}${start + step}`);
     await box(label).press('Shift+ArrowUp');
     await expect(box(label)).toHaveValue(shown(10));
     await box(label).press('ArrowUp');
@@ -1255,7 +1293,7 @@ test('double-clicking the label or the slider resets an Adjustment', async () =>
     await expect(slider('Exposure')).toHaveValue('0');
     expect(await greyPatch()).toEqual(before);
   }
-  for (const name of ['Highlights', 'Shadows', 'Whites', 'Blacks', 'Vignette Amount', 'Vignette Midpoint', 'Vignette Roundness', 'Vignette Feather']) {
+  for (const name of ['Highlights', 'Shadows', 'Whites', 'Blacks', 'Vignette Amount', 'Vignette Midpoint', 'Vignette Roundness', 'Vignette Feather', 'Grain Amount', 'Grain Size', 'Grain Roughness']) {
     const nameLabel = page.locator('.adjustment label', { hasText: name });
     await showPanelOf(name);
     for (const doubleClick of [() => nameLabel.dblclick(), () => slider(name).dblclick({ position: { x: 20, y: 8 } })]) {
@@ -1376,7 +1414,7 @@ test('a photo bigger than the Canvas exports at full resolution', async () => {
 
 test('the exported file matches the Canvas, with every Adjustment changed', async () => {
   await openPatches();
-  const changes = [['Temp', '40'], ['Tint', '-30'], ['Exposure', '-0.7'], ['Contrast', '25'], ['Highlights', '-30'], ['Shadows', '40'], ['Whites', '30'], ['Blacks', '-20'], ['Vibrance', '50'], ['Saturation', '-40'], ['Vignette Amount', '-60'], ['Vignette Midpoint', '30'], ['Vignette Roundness', '40'], ['Vignette Feather', '70']];
+  const changes = [['Temp', '40'], ['Tint', '-30'], ['Exposure', '-0.7'], ['Contrast', '25'], ['Highlights', '-30'], ['Shadows', '40'], ['Whites', '30'], ['Blacks', '-20'], ['Vibrance', '50'], ['Saturation', '-40'], ['Vignette Amount', '-60'], ['Vignette Midpoint', '30'], ['Vignette Roundness', '40'], ['Vignette Feather', '70'], ['Grain Amount', '30'], ['Grain Size', '100'], ['Grain Roughness', '70']];
   for (const [label, text] of changes) {
     await enter(label, text);
   }
@@ -1867,4 +1905,27 @@ test('a photo with malformed EXIF still exports, without it', async () => {
 
   expect((await readImage(inFolder('exported.jpg'))).size).toEqual([400, 300]);
   expect((await fs.readFile(inFolder('exported.jpg'))).includes('Exif')).toBe(false);
+});
+
+const cameraInfo = () => page.locator('#camera-info');
+const photoSize = () => page.locator('#photo-size');
+
+test('the camera info and upright size show under the Histogram, and only the size without camera EXIF', async () => {
+  await expect(cameraInfo()).toHaveText('');
+  await expect(photoSize()).toHaveText('');
+
+  await openFile(await writeRotated('portrait.jpg'));
+  await expect(cameraInfo()).toHaveText('ISO 100   35 mm   ƒ/2.8   1/250 sec');
+  await expect(photoSize()).toHaveText('300\u202f×\u202f400 px'); // upright
+
+  await openFile(fixture('patches.png')); // a PNG
+  await expect(cameraInfo()).toHaveText('');
+  await expect(photoSize()).toHaveText('400\u202f×\u202f300 px');
+
+  const malformed = buildExif({ orientation: 1 });
+  malformed.writeUInt32LE(5000, 4); // its first directory is outside the block
+  await fs.writeFile(inFolder('malformed.jpg'), jpegWithExif(await fs.readFile(fixture('opaque.jpg')), malformed));
+  await openFile(inFolder('malformed.jpg'));
+  await expect(cameraInfo()).toHaveText('');
+  await expect(photoSize()).toHaveText('400\u202f×\u202f300 px');
 });

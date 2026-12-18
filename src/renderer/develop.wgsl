@@ -20,6 +20,9 @@ struct Uniforms {
   vignetteMidpoint: f32, // 0…100, lower reaches further into the middle
   vignetteRoundness: f32, // -100…100, rounded rectangle to circle
   vignetteFeather: f32, // 0…100, hard to soft edge
+  grainAmount: f32, // 0…100
+  grainSize: f32, // 0…100, fine to coarse
+  grainRoughness: f32, // 0…100, even to clumpy
 }
 
 @group(0) @binding(0) var source: texture_2d<f32>;
@@ -196,7 +199,55 @@ fn developed(photo: vec4f, uv: vec2f) -> vec3f {
     colour = select(colour * (1 + amount * edge), mix(colour, vec3f(1), amount * edge), amount > 0);
   }
 
+  // Grain lightens or darkens all three channels alike, on a roughly perceptual value so it shows as much in the
+  // shadows as in the lights. Skipped at 0 so an untouched photo isn't rounded through it.
+  if (uniforms.grainAmount != 0) {
+    let perceptual = pow(colour, vec3f(1 / 2.2)) + 0.3 * uniforms.grainAmount / 100 * grain(uv);
+    colour = pow(clamp(perceptual, vec3f(0), vec3f(1)), vec3f(2.2));
+  }
+
   return colour;
+}
+
+// The Grain at the pixel at `uv`, about -1…1. It comes from the photo pixel's place, so it doesn't move or flicker, and
+// the Canvas shows the same grain as Export wherever it shows a photo pixel at 100% or more.
+// shortcut: below 100% the Canvas picks one photo pixel's grain per screen pixel, so fine grain looks coarser than in a
+// shrunk Export; average it over the screen pixel if users notice.
+fn grain(uv: vec2f) -> f32 {
+  let size = vec2f(textureDimensions(source));
+  let pixel = floor(uv * size) + 0.5;
+  // The grain's cells are a fraction of the short side, so it looks the same at any photo size.
+  let cell = min(size.x, size.y) * mix(0.001, 0.01, uniforms.grainSize / 100);
+  let place = pixel / cell;
+  let roughness = uniforms.grainRoughness / 100;
+  // Rough grain mixes in cells twice as big, and varies in strength from place to place, so it clumps.
+  let even = valueNoise(place);
+  let uneven = (0.6 * even + 0.8 * valueNoise(place / 2 + 101)) * (0.4 + 1.2 * abs(valueNoise(place / 6 + 211)));
+  return mix(even, uneven, roughness);
+}
+
+// Smoothly blended random values, -1…1, one per whole-numbered corner of `place`.
+fn valueNoise(place: vec2f) -> f32 {
+  let corner = floor(place);
+  let t = smoothstep(vec2f(0), vec2f(1), place - corner);
+  let at = vec2u(vec2i(corner)); // negative corners wrap, which is fine for a hash
+  return mix(
+    mix(randomAt(at), randomAt(at + vec2u(1, 0)), t.x),
+    mix(randomAt(at + vec2u(0, 1)), randomAt(at + vec2u(1, 1)), t.x),
+    t.y,
+  );
+}
+
+// A random value, -1…1, the same every time for the same `at`.
+fn randomAt(at: vec2u) -> f32 {
+  return f32(pcgHash(at.x + pcgHash(at.y))) / 2147483647.5 - 1;
+}
+
+// Jarzynski and Olano's PCG hash.
+fn pcgHash(value: u32) -> u32 {
+  let state = value * 747796405u + 2891336453u;
+  let word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+  return (word >> 22u) ^ word;
 }
 
 // How much of the Vignette reaches the pixel at `uv` (its place in the photo, 0…1 across it), from 0 to 1.

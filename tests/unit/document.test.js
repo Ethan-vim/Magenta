@@ -98,7 +98,8 @@ test("the open Document keeps its photo's EXIF, which the window isn't given", a
   documentFile.opened(file.id);
 
   assert.deepEqual(documentFile.current().exif, buildExif());
-  assert.deepEqual(Object.keys(file), ['id', 'name', 'bytes']);
+  assert.deepEqual(Object.keys(file), ['id', 'name', 'bytes', 'cameraInfo']);
+  assert.deepEqual(file.cameraInfo, { iso: 100, focalLength: 35, aperture: 2.8, exposureTime: 1 / 250 });
 });
 
 test('a failed open shows an error and leaves the open Document as it was', async (t) => {
