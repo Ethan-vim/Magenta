@@ -16,6 +16,10 @@ struct Uniforms {
   blacks: f32, // -100…100
   vibrance: f32, // -100…100
   saturation: f32, // -100…100
+  vignetteAmount: f32, // -100…100, darker to lighter edges
+  vignetteMidpoint: f32, // 0…100, lower reaches further into the middle
+  vignetteRoundness: f32, // -100…100, rounded rectangle to circle
+  vignetteFeather: f32, // 0…100, hard to soft edge
 }
 
 @group(0) @binding(0) var source: texture_2d<f32>;
@@ -182,7 +186,33 @@ fn developed(photo: vec4f, uv: vec2f) -> vec3f {
 
   colour = mix(vec3f(luminance(colour)), colour, 1 + uniforms.saturation / 100);
 
-  return clamp(colour, vec3f(0), vec3f(1));
+  colour = clamp(colour, vec3f(0), vec3f(1));
+
+  // The Vignette sits on top of the finished photo: it multiplies towards black, or blends towards white. Skipped at 0
+  // so an untouched photo isn't rounded through it.
+  if (uniforms.vignetteAmount != 0) {
+    let amount = uniforms.vignetteAmount / 100;
+    let edge = vignette(uv);
+    colour = select(colour * (1 + amount * edge), mix(colour, vec3f(1), amount * edge), amount > 0);
+  }
+
+  return colour;
+}
+
+// How much of the Vignette reaches the pixel at `uv` (its place in the photo, 0…1 across it), from 0 to 1.
+// shortcut: measured on the whole photo, measure it on the crop once there is one.
+fn vignette(uv: vec2f) -> f32 {
+  let roundness = uniforms.vignetteRoundness / 100;
+  let size = vec2f(textureDimensions(source));
+  // From the centre, 1 at the middle of each side; towards +Roundness, squared up so the shape becomes a circle.
+  let place = abs(uv * 2 - 1) * mix(vec2f(1), size / min(size.x, size.y), max(roundness, 0));
+  // A superellipse: 2 is an ellipse, and a higher power squares it off into a rounded rectangle towards -Roundness.
+  let power = mix(2.0, 10.0, max(-roundness, 0));
+  let distance = pow(pow(place.x, power) + pow(place.y, power), 1 / power);
+  // At the Midpoint the Vignette is at half strength; Feather widens the edge around it from a hard line.
+  let midpoint = mix(0.2, 1.5, uniforms.vignetteMidpoint / 100);
+  let width = max(midpoint * uniforms.vignetteFeather / 100, 0.001);
+  return smoothstep(midpoint - width, midpoint + width, distance);
 }
 
 @fragment

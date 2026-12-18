@@ -14,6 +14,7 @@
   --histogram-red: #8c2828;
   --histogram-green: #288c28;
   --histogram-blue: #28288c;
+  --histogram-luminance: #8c8c8c;
 
   --inspector-width: 280px;
   --radius: 6px;
@@ -249,6 +250,47 @@ kbd {
 
 .histogram {
   border-bottom: 1px solid var(--border);
+}
+
+.histogram-tabs {
+  display: flex;
+  gap: 2px;
+  padding: 4px;
+}
+
+.histogram-tabs [role='tab'] {
+  flex: 1;
+  padding: 2px 0;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.histogram-tabs [role='tab']:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.histogram-tabs [role='tab']:enabled:hover {
+  color: var(--text);
+}
+
+.histogram-tabs [role='tab'][aria-selected='true'] {
+  background: var(--border);
+  color: var(--text);
+}
+
+.histogram-tabs [role='tab']:focus {
+  outline: none;
+}
+
+.histogram-tabs [role='tab']:focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: -2px;
 }
 
 #histogram {

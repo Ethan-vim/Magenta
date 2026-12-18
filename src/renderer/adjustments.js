@@ -12,6 +12,10 @@ export const ADJUSTMENTS = [
   { key: 'blacks', label: 'Blacks', group: 'Tone', min: -100, max: 100, default: 0, step: 1, decimals: 0 },
   { key: 'vibrance', label: 'Vibrance', group: 'Presence', min: -100, max: 100, default: 0, step: 1, decimals: 0 },
   { key: 'saturation', label: 'Saturation', group: 'Presence', min: -100, max: 100, default: 0, step: 1, decimals: 0 },
+  { key: 'vignetteAmount', label: 'Vignette Amount', group: 'Effects', min: -100, max: 100, default: 0, step: 1, decimals: 0 },
+  { key: 'vignetteMidpoint', label: 'Vignette Midpoint', group: 'Effects', min: 0, max: 100, default: 50, step: 1, decimals: 0 },
+  { key: 'vignetteRoundness', label: 'Vignette Roundness', group: 'Effects', min: -100, max: 100, default: 0, step: 1, decimals: 0 },
+  { key: 'vignetteFeather', label: 'Vignette Feather', group: 'Effects', min: 0, max: 100, default: 50, step: 1, decimals: 0 },
 ];
 
 export function defaultDevelopSettings() {
@@ -22,9 +26,9 @@ export function clamp({ min, max }, value) {
   return Math.min(Math.max(value, min), max);
 }
 
-/** The text shown for `value`: +1.25, 0.00 or -1.25 with two decimals. */
-export function format({ decimals }, value) {
-  return (value > 0 ? '+' : '') + (value / 10 ** decimals).toFixed(decimals);
+/** The text shown for `value`: +1.25, 0.00 or -1.25 with two decimals. Unsigned when the Adjustment can't go below 0. */
+export function format({ min, decimals }, value) {
+  return (value > 0 && min < 0 ? '+' : '') + (value / 10 ** decimals).toFixed(decimals);
 }
 
 /** The value (not clamped) that `text` stands for, or null if it isn't a number this Adjustment can show. */

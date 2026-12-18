@@ -504,7 +504,10 @@ const exposureBox = () => box('Exposure');
 // Every Adjustment, top to bottom, with what its number box shows by default.
 const defaults = {
   Temp: '0', Tint: '0', Exposure: '0.00', Contrast: '0', Highlights: '0', Shadows: '0', Whites: '0', Blacks: '0', Vibrance: '0', Saturation: '0',
+  'Vignette Amount': '0', 'Vignette Midpoint': '50', 'Vignette Roundness': '0', 'Vignette Feather': '50',
 };
+// What an Adjustment's slider holds by default.
+const defaultValue = (label) => String(Number(defaults[label]));
 
 // Types `text` into an Adjustment's number box and applies it.
 async function enter(label, text) {
@@ -525,7 +528,7 @@ async function openPatches() {
 }
 
 test('the Adjustments are disabled and skipped by Tab until a Document is open', async () => {
-  await expect(page.getByRole('heading', { level: 3 })).toHaveText(['White balance', 'Tone', 'Presence']);
+  await expect(page.getByRole('heading', { level: 3 })).toHaveText(['White balance', 'Tone', 'Presence', 'Effects']);
   await expect(page.locator('.adjustment label')).toHaveText(Object.keys(defaults));
   for (const label of Object.keys(defaults)) {
     await expect(slider(label)).toBeDisabled();
@@ -541,7 +544,7 @@ test('the Adjustments are disabled and skipped by Tab until a Document is open',
 
   for (const [label, text] of Object.entries(defaults)) {
     await expect(slider(label)).toBeEnabled();
-    await expect(slider(label)).toHaveValue('0');
+    await expect(slider(label)).toHaveValue(defaultValue(label));
     await expect(box(label)).toBeEnabled();
     await expect(box(label)).toHaveValue(text);
   }
@@ -589,7 +592,7 @@ test('opening another Document resets every Adjustment', async () => {
   await openPatches();
   for (const label of Object.keys(defaults)) {
     await enter(label, '-3');
-    await expect(slider(label)).not.toHaveValue('0');
+    await expect(slider(label)).not.toHaveValue(defaultValue(label));
   }
 
   await stubOpenDialog(fixture('opaque.jpg'));
@@ -597,7 +600,7 @@ test('opening another Document resets every Adjustment', async () => {
   await expect(page).toHaveTitle('opaque.jpg — OpenLR');
 
   for (const [label, text] of Object.entries(defaults)) {
-    await expect(slider(label)).toHaveValue('0');
+    await expect(slider(label)).toHaveValue(defaultValue(label));
     await expect(box(label)).toHaveValue(text);
   }
   const [r] = await canvasPixel(-100, 0); // opaque.jpg's orange half, not darkened
@@ -612,9 +615,9 @@ test('the Adjustments leave the checkerboard behind transparent pixels alone', a
 
   // Contrast is lowered because that's what brightens darks, and transparent pixels are black to the Adjustments.
   // +Blacks and +Shadows too, as they lift black.
-  for (const [label, text] of [['Temp', '100'], ['Tint', '100'], ['Exposure', '5'], ['Contrast', '-100'], ['Highlights', '-100'], ['Shadows', '100'], ['Whites', '100'], ['Blacks', '100'], ['Vibrance', '100'], ['Saturation', '100']]) {
+  for (const [label, text] of [['Temp', '100'], ['Tint', '100'], ['Exposure', '5'], ['Contrast', '-100'], ['Highlights', '-100'], ['Shadows', '100'], ['Whites', '100'], ['Blacks', '100'], ['Vibrance', '100'], ['Saturation', '100'], ['Vignette Amount', '100'], ['Vignette Midpoint', '0'], ['Vignette Roundness', '-100'], ['Vignette Feather', '0']]) {
     await enter(label, text);
-    await expect(slider(label)).not.toHaveValue('0');
+    await expect(slider(label)).not.toHaveValue(defaultValue(label));
   }
 
   expect(await rowRuns(-190, -10)).toEqual(before);
@@ -780,6 +783,58 @@ for (const name of ['transparent.png', 'hidden-white.png']) {
     expectClose(nearHighlight, farHighlight, 2);
   });
 }
+
+// The grey patch fills patches.png's top-left quarter, so it reaches from near the photo's centre to its corner.
+const nearCentre = () => canvasPixel(-10, -8);
+const nearCorner = () => canvasPixel(-196, -146);
+
+test('Vignette Amount darkens or lightens the corners but not the centre', async () => {
+  await openPatches();
+  const [centre] = await nearCentre();
+  const [corner] = await nearCorner();
+  expect(Math.abs(corner - centre)).toBeLessThanOrEqual(2);
+
+  await enter('Vignette Amount', '-100');
+  await expect(box('Vignette Amount')).toHaveValue('-100');
+  expect((await nearCentre())[0]).toBeGreaterThanOrEqual(centre - 2);
+  expect((await nearCorner())[0]).toBeLessThan(corner - 60);
+
+  await enter('Vignette Amount', '+100');
+  expect((await nearCentre())[0]).toBeLessThanOrEqual(centre + 2);
+  expect((await nearCorner())[0]).toBeGreaterThan(corner + 60);
+});
+
+test('Vignette Midpoint, Roundness and Feather change nothing while Amount is 0, and shape the vignette when it is not', async () => {
+  await openPatches();
+  const before = await greyPatch();
+  for (const [label, text] of [['Vignette Midpoint', '0'], ['Vignette Roundness', '100'], ['Vignette Feather', '0']]) {
+    await enter(label, text);
+    await expect(slider(label)).toBeEnabled();
+    expect(await greyPatch()).toEqual(before);
+  }
+
+  // The grey patch's centre is halfway to the side in each direction, inside the vignette's half-strength edge at the
+  // default Midpoint, and outside it at the lowest.
+  for (const label of ['Vignette Roundness', 'Vignette Feather']) await enter(label, '0');
+  await enter('Vignette Amount', '-100');
+  await enter('Vignette Midpoint', '100');
+  expectClose(await greyPatch(), before, 2);
+  await enter('Vignette Midpoint', '0');
+  expect((await greyPatch())[0]).toBeLessThan(10);
+});
+
+test('the Vignette follows the photo, not the window', async () => {
+  await openPatches();
+  await enter('Vignette Amount', '-100');
+  const [corner] = await nearCorner();
+  const [centre] = await nearCentre();
+
+  // patches.png still shows at 100% in the smallest window, so the same offsets are the same photo pixels.
+  await changeWindow({ size: [800, 500] });
+  await waitForRedraw();
+  expect((await nearCorner())[0]).toBe(corner);
+  expect((await nearCentre())[0]).toBe(centre);
+});
 
 test('Saturation makes colours more vivid, or turns the Document black and white', async () => {
   await openPatches();
@@ -981,6 +1036,10 @@ test('a typed value outside the range is clamped to the nearest limit', async ()
     ['Blacks', '-999', '-100', '-100'],
     ['Highlights', '-999', '-100', '-100'],
     ['Shadows', '999', '+100', '100'],
+    ['Vignette Amount', '-999', '-100', '-100'],
+    ['Vignette Midpoint', '999', '100', '100'],
+    ['Vignette Roundness', '999', '+100', '100'],
+    ['Vignette Feather', '-999', '0', '0'],
   ]) {
     await enter(label, text);
     await expect(box(label)).toHaveValue(shown);
@@ -1006,17 +1065,19 @@ test('Arrow Up and Down step every Adjustment by 1, or by 10 with Shift', async 
   const [before] = await greyPatch();
 
   for (const label of Object.keys(defaults)) {
-    const shown = (value) => (label === 'Exposure' ? `+0.${value}` : `+${value}`);
+    // Steps up from the default; the 0…100 Adjustments start at 50 and show no sign.
+    const start = Number(defaultValue(label));
+    const shown = (step) => (label === 'Exposure' ? `+0.${step}` : `${start ? '' : '+'}${start + step}`);
     await box(label).press('Shift+ArrowUp');
     await expect(box(label)).toHaveValue(shown(10));
     await box(label).press('ArrowUp');
     await box(label).press('ArrowUp');
     await expect(box(label)).toHaveValue(shown(12));
-    await expect(slider(label)).toHaveValue('12');
+    await expect(slider(label)).toHaveValue(String(start + 12));
     await box(label).press('ArrowDown');
     await expect(box(label)).toHaveValue(shown(11));
     await box(label).press('Shift+ArrowDown');
-    await expect(slider(label)).toHaveValue('1');
+    await expect(slider(label)).toHaveValue(String(start + 1));
     await box(label).press('ArrowDown');
     await expect(box(label)).toHaveValue(defaults[label]);
   }
@@ -1063,13 +1124,15 @@ test('double-clicking the label or the slider resets an Adjustment', async () =>
     await expect(slider('Exposure')).toHaveValue('0');
     expect(await greyPatch()).toEqual(before);
   }
-  for (const name of ['Highlights', 'Shadows', 'Whites', 'Blacks']) {
+  for (const name of ['Highlights', 'Shadows', 'Whites', 'Blacks', 'Vignette Amount', 'Vignette Midpoint', 'Vignette Roundness', 'Vignette Feather']) {
     const nameLabel = page.locator('.adjustment label', { hasText: name });
     for (const doubleClick of [() => nameLabel.dblclick(), () => slider(name).dblclick({ position: { x: 20, y: 8 } })]) {
-      await enter(name, '50');
+      await enter(name, '20');
+      // Clicking a label focuses its slider, which scrolls the Inspector between the two clicks if it's out of view.
+      await slider(name).scrollIntoViewIfNeeded();
       await doubleClick();
-      await expect(box(name)).toHaveValue('0');
-      await expect(slider(name)).toHaveValue('0');
+      await expect(box(name)).toHaveValue(defaults[name]);
+      await expect(slider(name)).toHaveValue(defaultValue(name));
     }
   }
   expect(pageErrors).toEqual([]); // checked last because page errors arrive a moment late
@@ -1181,7 +1244,7 @@ test('a photo bigger than the Canvas exports at full resolution', async () => {
 
 test('the exported file matches the Canvas, with every Adjustment changed', async () => {
   await openPatches();
-  const changes = [['Temp', '40'], ['Tint', '-30'], ['Exposure', '-0.7'], ['Contrast', '25'], ['Highlights', '-30'], ['Shadows', '40'], ['Whites', '30'], ['Blacks', '-20'], ['Vibrance', '50'], ['Saturation', '-40']];
+  const changes = [['Temp', '40'], ['Tint', '-30'], ['Exposure', '-0.7'], ['Contrast', '25'], ['Highlights', '-30'], ['Shadows', '40'], ['Whites', '30'], ['Blacks', '-20'], ['Vibrance', '50'], ['Saturation', '-40'], ['Vignette Amount', '-60'], ['Vignette Midpoint', '30'], ['Vignette Roundness', '40'], ['Vignette Feather', '70']];
   for (const [label, text] of changes) {
     await enter(label, text);
   }
@@ -1534,6 +1597,89 @@ test('the exported line stays until the next Export starts or another photo open
   await expect(revealButton()).toBeHidden();
 });
 
+const histogramTab = (name) => page.getByRole('tab', { name });
+const histogramTabs = ['All channels', 'Luminance', 'Red', 'Green', 'Blue'];
+
+// The colour the Histogram is drawn in at its bottom row, in the column of its tallest bar.
+function peakColour() {
+  return page.evaluate(() => {
+    const surface = document.getElementById('histogram');
+    const context = surface.getContext('2d');
+    const { data, width, height } = context.getImageData(0, 0, surface.width, surface.height);
+    let best = 0;
+    let bestTop = height;
+    for (let x = 0; x < width; x++) {
+      let y = 0;
+      while (y < height && data[(y * width + x) * 4 + 3] === 0) y++;
+      if (y < bestTop) [best, bestTop] = [x, y];
+    }
+    return Array.from(context.getImageData(best, height - 1, 1, 1).data.slice(0, 3));
+  });
+}
+
+test('the Histogram tabs are disabled until a photo opens, start on All, and move with the arrow keys', async () => {
+  for (const name of histogramTabs) await expect(histogramTab(name)).toBeDisabled();
+  await expect(histogramTab('All channels')).toHaveAttribute('aria-selected', 'true');
+
+  await openPatches();
+  for (const name of histogramTabs) await expect(histogramTab(name)).toBeEnabled();
+
+  await histogramTab('All channels').focus();
+  await page.keyboard.press('ArrowRight');
+  await expect(histogramTab('Luminance')).toBeFocused();
+  await expect(histogramTab('Luminance')).toHaveAttribute('aria-selected', 'true');
+  await expect(histogramTab('All channels')).toHaveAttribute('aria-selected', 'false');
+  await page.keyboard.press('ArrowLeft');
+  await page.keyboard.press('ArrowLeft'); // wraps round to the last
+  await expect(histogramTab('Blue')).toBeFocused();
+  await expect(histogramTab('Blue')).toHaveAttribute('aria-selected', 'true');
+});
+
+for (const [colour, fill] of [['Red', '#ff0000'], ['Green', '#00ff00'], ['Blue', '#0000ff']]) {
+  test(`for a pure ${colour.toLowerCase()} photo, the ${colour} tab shows a bar at the white end and the others at the black end`, async () => {
+    await openDrawn(`${colour}.png`, [[0, 0, 400, 300, fill]]);
+    await countedColumns();
+    for (const channel of ['Red', 'Green', 'Blue']) {
+      await histogramTab(channel).click();
+      const expected = channel === colour ? { black: 0, white: 1, between: false } : { black: 1, white: 0, between: false };
+      expect(ends(await histogramColumns())).toEqual(expected);
+    }
+  });
+}
+
+test('the Lum tab shows one grey graph of the luminance', async () => {
+  await openDrawn('grey.png', [[0, 0, 400, 300, '#404040']]);
+  await countedColumns();
+  await histogramTab('Luminance').click();
+
+  expect(peak(await histogramColumns())).toBeCloseTo(0x40 / 255, 1);
+  const [r, g, b] = await peakColour();
+  expect(r).toBeGreaterThan(0);
+  expect([g, b]).toEqual([r, r]);
+});
+
+test('an Adjustment updates the selected tab, and another tab then shows its up-to-date graph', async () => {
+  await openDrawn('grey.png', [[0, 0, 400, 300, '#404040']]);
+  await countedColumns();
+  await histogramTab('Red').click();
+  const before = peak(await histogramColumns());
+
+  await enter('Exposure', '+1.00');
+  await expect.poll(async () => peak(await histogramColumns())).toBeGreaterThan(before + 0.1);
+  const red = await histogramColumns();
+
+  await histogramTab('Green').click();
+  expect(await histogramColumns()).toEqual(red); // a grey photo's channels are all the same
+});
+
+test('the chosen Histogram tab stays after opening another photo', async () => {
+  await openPatches();
+  await histogramTab('Luminance').click();
+  await openFile(fixture('opaque.jpg'));
+
+  await expect(histogramTab('Luminance')).toHaveAttribute('aria-selected', 'true');
+});
+
 test('in the smallest window the Histogram fits, the Adjustments scroll, and Export stays visible', async () => {
   await openPatches();
   await exportTo(inFolder(`${'a-very-long-name-'.repeat(10)}.png`));
@@ -1542,6 +1688,7 @@ test('in the smallest window the Histogram fits, the Adjustments scroll, and Exp
   await slider('Saturation').scrollIntoViewIfNeeded();
 
   await expect(histogram()).toBeInViewport({ ratio: 1 });
+  for (const name of histogramTabs) await expect(histogramTab(name)).toBeInViewport({ ratio: 1 });
   await expect(slider('Saturation')).toBeInViewport({ ratio: 1 });
   await expect(exportButton()).toBeInViewport({ ratio: 1 });
   await expect(revealButton()).toBeInViewport({ ratio: 1 }); // not pushed out by the long name
