@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { barHeights, cameraInfoText, latestOnly } = require('../../src/renderer/histogram.js');
+const { barHeights, cameraInfoText, clipping, latestOnly } = require('../../src/renderer/histogram.js');
 
 // A channel of 256 bins, all 0 except `counts`, given as { bin: count }.
 const channel = (counts) => Float64Array.from({ length: 256 }, (_, bin) => counts[bin] ?? 0);
@@ -38,6 +38,37 @@ test('with nothing between the ends, the ends still show at full height', () => 
   assert.equal(grey[255], 1);
   assert.equal(grey.slice(1, 255).every((height) => height === 0), true);
   assert.equal(barHeights([channel({})])[0].every((height) => height === 0), true);
+});
+
+// Counts as pipeline.histogram() gives them, from { channel: { bin: count } }.
+const counts = (channels) =>
+  Object.fromEntries(['red', 'green', 'blue', 'luminance'].map((name) => [name, channel(channels[name] ?? {})]));
+
+const RGB = ['red', 'green', 'blue'];
+
+test('Clipping lists the channels given with more than 0.01% of their pixels at the black or white end', () => {
+  // 10 000 pixels each: 1 pixel is exactly 0.01%, 2 are more.
+  const grey = { 0: 2, 128: 9996, 255: 2 };
+  assert.deepEqual(clipping(counts({ red: grey, green: grey, blue: grey }), RGB), {
+    shadows: RGB,
+    highlights: RGB,
+  });
+  const mixed = counts({ red: { 128: 9998, 255: 2 }, green: { 0: 1, 128: 9999 }, blue: { 0: 5000, 128: 5000 } });
+  assert.deepEqual(clipping(mixed, RGB), { shadows: ['blue'], highlights: ['red'] });
+});
+
+test('Clipping of 0.01% or less, or none at all, does not count', () => {
+  const none = { shadows: [], highlights: [] };
+  assert.deepEqual(clipping(counts({ red: { 0: 1, 128: 9998, 255: 1 } }), RGB), none);
+  assert.deepEqual(clipping(counts({ red: { 1: 5, 254: 5 }, green: { 128: 1 } }), RGB), none);
+  assert.deepEqual(clipping(counts({}), RGB), none); // nothing counted at all
+});
+
+test('Clipping looks only at the channels given, so it follows the Histogram tab', () => {
+  const clipped = counts({ red: { 128: 90, 255: 10 }, blue: { 0: 10, 128: 90 }, luminance: { 0: 10, 128: 90 } });
+  assert.deepEqual(clipping(clipped, ['red']), { shadows: [], highlights: ['red'] });
+  assert.deepEqual(clipping(clipped, ['green']), { shadows: [], highlights: [] });
+  assert.deepEqual(clipping(clipped, ['luminance']), { shadows: ['luminance'], highlights: [] });
 });
 
 // A run() whose calls are recorded and finish when the test says.

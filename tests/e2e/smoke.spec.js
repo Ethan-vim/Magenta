@@ -1094,6 +1094,100 @@ test("opening another photo never shows the previous photo's Histogram", async (
   expect(peak(await countedColumns())).toBeCloseTo(0.5, 1);
 });
 
+const triangle = (end) => page.getByRole('button', { name: `${end} clipping` });
+// The colour a Clipping triangle shows.
+function triangleColour(end) {
+  return triangle(end).evaluate((button) => getComputedStyle(button).color);
+}
+// Both triangles' colours, once the Histogram has counted.
+async function triangleColours() {
+  await countedColumns();
+  return { shadow: await triangleColour('Shadow'), highlight: await triangleColour('Highlight') };
+}
+const WHITE = 'rgb(255, 255, 255)';
+const RED = 'rgb(255, 0, 0)';
+
+test('the Clipping triangles are disabled and dim until a photo opens', async () => {
+  await expect(triangle('Shadow')).toBeDisabled();
+  await expect(triangle('Highlight')).toBeDisabled();
+  await expect(triangle('Highlight')).toHaveAccessibleDescription('No clipping');
+  const dim = await triangleColour('Shadow');
+  expect(await triangleColour('Highlight')).toBe(dim);
+
+  await openDrawn('grey.png', [[0, 0, 400, 300, '#808080']]);
+
+  await expect(triangle('Shadow')).toBeEnabled();
+  await expect(triangle('Highlight')).toBeEnabled();
+  // No pure black or white, so both stay dim.
+  expect(await triangleColours()).toEqual({ shadow: dim, highlight: dim });
+});
+
+test('a half-black, half-white photo lights both Clipping triangles white', async () => {
+  await openDrawn('black-and-white.png', [[0, 0, 200, 300, '#000000'], [200, 0, 200, 300, '#ffffff']]);
+
+  expect(await triangleColours()).toEqual({ shadow: WHITE, highlight: WHITE });
+  await expect(triangle('Shadow')).toHaveAccessibleDescription('Clipping in red, green and blue');
+});
+
+test('a photo clipping only in red lights the highlight triangle red', async () => {
+  await openDrawn('red.png', [[0, 0, 400, 300, '#ff4040']]);
+
+  const colours = await triangleColours();
+  expect(colours.highlight).toBe(RED);
+  expect(colours.shadow).not.toBe(RED);
+  await expect(triangle('Highlight')).toHaveAccessibleDescription('Clipping in red');
+  await expect(triangle('Shadow')).toHaveAccessibleDescription('No clipping');
+});
+
+test('+Exposure until a bright area clips lights the highlight triangle, and resetting dims it again', async () => {
+  await openDrawn('light-grey.png', [[0, 0, 400, 300, '#c0c0c0']]);
+  const { highlight: dim } = await triangleColours();
+  expect(dim).not.toBe(WHITE);
+
+  await enter('Exposure', '+1.00');
+  await expect.poll(() => triangleColour('Highlight')).toBe(WHITE);
+
+  await enter('Exposure', '0');
+  await expect.poll(() => triangleColour('Highlight')).toBe(dim);
+});
+
+test('a Clipping triangle lights only for what the selected Histogram tab graphs', async () => {
+  await openDrawn('red.png', [[0, 0, 400, 300, '#ff4040']]);
+  const { shadow: dim } = await triangleColours();
+
+  await page.getByRole('tab', { name: 'Red' }).click();
+  await expect.poll(() => triangleColour('Highlight')).toBe(RED);
+  for (const tab of ['Green', 'Blue', 'Luminance']) {
+    await page.getByRole('tab', { name: tab }).click();
+    await expect.poll(() => triangleColour('Highlight')).toBe(dim);
+  }
+  await expect(triangle('Highlight')).toHaveAccessibleDescription('No clipping');
+
+  // Luminance itself at pure black and white lights both, in white.
+  await openDrawn('black-and-white.png', [[0, 0, 200, 300, '#000000'], [200, 0, 200, 300, '#ffffff']]);
+  await expect(page.getByRole('tab', { name: 'Luminance' })).toHaveAttribute('aria-selected', 'true');
+  expect(await triangleColours()).toEqual({ shadow: WHITE, highlight: WHITE });
+  await expect(triangle('Shadow')).toHaveAccessibleDescription('Clipping in luminance');
+});
+
+test('Clipping on 0.01% of the photo or less leaves a triangle dim', async () => {
+  // 400 × 300 is 120 000 pixels, so 0.01% is 12.
+  await openDrawn('twelve-white.png', [[0, 0, 400, 300, '#808080'], [0, 0, 3, 4, '#ffffff']]);
+  const { highlight } = await triangleColours();
+  expect(highlight).not.toBe(WHITE);
+
+  await openDrawn('sixteen-white.png', [[0, 0, 400, 300, '#808080'], [0, 0, 4, 4, '#ffffff']]);
+  await expect.poll(() => triangleColour('Highlight')).toBe(WHITE);
+});
+
+test('fully transparent pixels never light a Clipping triangle', async () => {
+  // The rest is transparent black, which would clip at the black end.
+  await openDrawn('white-half.png', [[200, 0, 200, 300, '#ffffff']]);
+
+  expect((await triangleColours()).highlight).toBe(WHITE);
+  await expect(triangle('Shadow')).toHaveAccessibleDescription('No clipping');
+});
+
 test('a typed value outside the range is clamped to the nearest limit', async () => {
   await openPatches();
 
