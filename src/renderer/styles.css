@@ -337,6 +337,52 @@ kbd {
   background: var(--canvas-bg);
 }
 
+.histogram-graph {
+  position: relative;
+}
+
+/* Small, so they hide little of the bars at the ends. Lit in the colour of the channels that clip. */
+.clipping {
+  position: absolute;
+  top: 4px;
+  width: 12px;
+  height: 9px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: #4a4a4a;
+}
+
+/* Drawn inside, so the button's focus ring isn't clipped too. */
+.clipping::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: currentColor;
+  clip-path: polygon(50% 0, 100% 100%, 0 100%);
+}
+
+.clipping:focus {
+  outline: none;
+}
+
+.clipping:focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: 2px;
+}
+
+#clipping-shadows {
+  left: 4px;
+}
+
+#clipping-highlights {
+  right: 4px;
+}
+
+.clipping:disabled {
+  opacity: 0.4;
+}
+
 /* Export */
 
 .export {

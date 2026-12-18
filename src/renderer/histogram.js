@@ -1,5 +1,6 @@
 // The Histogram at the top of the Inspector, counted on the GPU. Its tabs pick the graph: red, green and blue drawn
-// over each other (All), or one of luminance, red, green or blue alone.
+// over each other (All), or one of luminance, red, green or blue alone. Its Clipping triangles light up for the
+// channels the tab graphs that clip at the black end (shadows) or white end (highlights), in their colour.
 
 /** The counts each tab draws, by the tab's id after `histogram-`. */
 const TAB_CHANNELS = {
@@ -22,6 +23,7 @@ export function createHistogram(surface, pipeline) {
     TAB_CHANNELS.all.concat('luminance').map((channel) => [channel, style.getPropertyValue(`--histogram-${channel}`)]),
   );
   const tabs = [...surface.closest('.histogram').querySelectorAll('[role="tab"]')];
+  const triangles = { shadows: document.getElementById('clipping-shadows'), highlights: document.getElementById('clipping-highlights') };
   /** The channels the selected tab draws. Not saved, so a restart is back on All. */
   let channels = TAB_CHANNELS.all;
 
@@ -66,7 +68,21 @@ export function createHistogram(surface, pipeline) {
     draw();
   }).observe(surface, { box: 'device-pixel-content-box' });
 
+  /** Lights each triangle in the colour of the selected tab's channels clipping at its end (white for luminance), or dims it. */
+  function showClipping() {
+    const ends = counts ? clipping(counts, channels) : { shadows: [], highlights: [] };
+    for (const [end, clipped] of Object.entries(ends)) {
+      const lit = RGB.map((channel) => (clipped.includes(channel) || clipped.includes('luminance') ? 255 : 0));
+      triangles[end].style.color = clipped.length ? `rgb(${lit})` : '';
+      triangles[end].setAttribute(
+        'aria-description',
+        clipped.length ? `Clipping in ${new Intl.ListFormat('en-GB').format(clipped)}` : 'No clipping',
+      );
+    }
+  }
+
   function draw() {
+    showClipping();
     const { width, height } = surface;
     context.clearRect(0, 0, width, height);
     if (!counts) return;
@@ -90,7 +106,7 @@ export function createHistogram(surface, pipeline) {
     /** Graphs `photo` through `developSettings`, as soon as the count already running has finished. */
     show(photo, developSettings) {
       if (photo !== shownPhoto) {
-        for (const tab of tabs) tab.disabled = false;
+        for (const button of [...tabs, ...Object.values(triangles)]) button.disabled = false;
         shownPhoto = photo;
         counts = null;
         draw();
@@ -98,6 +114,26 @@ export function createHistogram(surface, pipeline) {
       count({ photo, developSettings });
     },
   };
+}
+
+const RGB = ['red', 'green', 'blue'];
+
+/** More than this share of a channel's pixels must sit at an end for it to clip there, so a few stray ones don't. */
+const CLIPPING_SHARE = 0.0001;
+
+/**
+ * Which of `channels` clip at the black end (shadows) and at the white end (highlights) of `counts`.
+ * @param {Record<string, ArrayLike<number>>} counts
+ * @param {string[]} channels
+ */
+export function clipping(counts, channels) {
+  const at = (end) =>
+    channels.filter((channel) => {
+      const bins = counts[channel];
+      const total = Array.prototype.reduce.call(bins, (sum, n) => sum + n, 0);
+      return total > 0 && bins[end === 'shadows' ? 0 : bins.length - 1] / total > CLIPPING_SHARE;
+    });
+  return { shadows: at('shadows'), highlights: at('highlights') };
 }
 
 /** How much each level within 2 of a bin counts towards its bar. */
