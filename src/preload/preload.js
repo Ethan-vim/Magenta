@@ -2,8 +2,9 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('openlr', {
-  // Resolves to { id, name, bytes } for the chosen file, or null if there's nothing to open: the user cancelled,
-  // it couldn't be read, or a file picked later was ready first.
+  // Resolves to { id, name, bytes, cameraInfo } for the chosen file, or null if there's nothing to open: the user
+  // cancelled, it couldn't be read, or a file picked later was ready first. `cameraInfo` is { iso, focalLength,
+  // aperture, exposureTime }, each left out if the photo's EXIF doesn't have it.
   openDocument: () => ipcRenderer.invoke('document:open'),
   // Reports that the file with this `id` is now the open Document.
   reportDocumentOpened: (id) => ipcRenderer.send('document:opened', id),

@@ -337,6 +337,28 @@ kbd {
   background: var(--canvas-bg);
 }
 
+.histogram-info {
+  /* Two lines tall even with one or none, so the Inspector doesn't move between photos; one line sits in the middle. */
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  height: calc(2lh + 8px);
+  padding: 4px 8px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.histogram-line {
+  margin: 0;
+  overflow: hidden;
+  white-space: pre; /* keeps the wide gaps in the camera info */
+  text-overflow: ellipsis;
+}
+
+.histogram-line:empty {
+  display: none;
+}
+
 /* Export */
 
 .export {

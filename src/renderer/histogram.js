@@ -1,5 +1,5 @@
 // The Histogram at the top of the Inspector, counted on the GPU. Its tabs pick the graph: red, green and blue drawn
-// over each other (All), or one of luminance, red, green or blue alone.
+// over each other (All), or one of luminance, red, green or blue alone. Under it, the photo's camera info and size.
 
 /** The counts each tab draws, by the tab's id after `histogram-`. */
 const TAB_CHANNELS = {
@@ -21,7 +21,10 @@ export function createHistogram(surface, pipeline) {
   const colours = Object.fromEntries(
     TAB_CHANNELS.all.concat('luminance').map((channel) => [channel, style.getPropertyValue(`--histogram-${channel}`)]),
   );
-  const tabs = [...surface.closest('.histogram').querySelectorAll('[role="tab"]')];
+  const container = surface.closest('.histogram');
+  const tabs = [...container.querySelectorAll('[role="tab"]')];
+  const cameraInfoLine = container.querySelector('#camera-info');
+  const sizeLine = container.querySelector('#photo-size');
   /** The channels the selected tab draws. Not saved, so a restart is back on All. */
   let channels = TAB_CHANNELS.all;
 
@@ -87,17 +90,39 @@ export function createHistogram(surface, pipeline) {
   }
 
   return {
-    /** Graphs `photo` through `developSettings`, as soon as the count already running has finished. */
-    show(photo, developSettings) {
+    /**
+     * Graphs `photo` through `developSettings`, as soon as the count already running has finished, and shows its
+     * `cameraInfo` (see cameraInfoText()) and size.
+     */
+    show(photo, developSettings, cameraInfo) {
       if (photo !== shownPhoto) {
         for (const tab of tabs) tab.disabled = false;
         shownPhoto = photo;
         counts = null;
         draw();
+        // The title shows all of a line that's too long for the Inspector.
+        cameraInfoLine.textContent = cameraInfoLine.title = cameraInfoText(cameraInfo);
+        sizeLine.textContent = `${photo.width}\u202f×\u202f${photo.height} px`; // narrow spaces, so the × sits close
       }
       count({ photo, developSettings });
     },
   };
+}
+
+/**
+ * The camera info line, such as `ISO 100   35 mm   ƒ/2.8   1/250 sec`, leaving out what's missing.
+ * @param {{ iso?: number, focalLength?: number, aperture?: number, exposureTime?: number }} cameraInfo
+ */
+export function cameraInfoText({ iso, focalLength, aperture, exposureTime }) {
+  const oneDecimal = (n) => Math.round(n * 10) / 10; // and no trailing .0
+  return [
+    iso && `ISO ${iso}`,
+    focalLength && `${Math.round(focalLength)} mm`,
+    aperture && `ƒ/${oneDecimal(aperture)}`,
+    exposureTime && (exposureTime < 1 ? `1/${Math.round(1 / exposureTime)} sec` : `${oneDecimal(exposureTime)} sec`),
+  ]
+    .filter(Boolean)
+    .join('   ');
 }
 
 /** How much each level within 2 of a bin counts towards its bar. */
