@@ -102,19 +102,20 @@ function jpegSegment(exif) {
 
 const SHORT = 3;
 const LONG = 4;
+const RATIONAL = 5;
 
 /**
- * A copy of `original` that's right for an upright sRGB file of this size, or null if it's malformed. Only changes bytes
- * in place, because moving any would break camera makers' private data, which relies on fixed offsets.
+ * Reads the TIFF structure of an EXIF block: its numbers, directories and entries. Throws if it isn't TIFF, and any of
+ * these throws on reading outside the block.
  */
-function correctExif(original, { width, height }) {
-  const exif = Buffer.from(original);
+function readTiff(exif) {
   const view = new DataView(exif.buffer, exif.byteOffset, exif.length);
   const byteOrder = exif.toString('latin1', 0, 2);
-  if (byteOrder !== 'II' && byteOrder !== 'MM') return null;
+  if (byteOrder !== 'II' && byteOrder !== 'MM') throw new RangeError('Unknown byte order');
   const littleEndian = byteOrder === 'II';
   const short = (at) => view.getUint16(at, littleEndian);
   const long = (at) => view.getUint32(at, littleEndian);
+  if (short(2) !== 42) throw new RangeError('Not TIFF');
 
   // Where each entry of the directory at `start` is, by its tag, and where the directory ends.
   function readDirectory(start) {
@@ -124,25 +125,61 @@ function correctExif(original, { width, height }) {
     return { entries, end };
   }
 
-  // The numbers in an entry, which holds them itself if they fit in 4 bytes, or else says where they are.
-  function readNumbers(entry) {
+  // The numbers in an entry of one of `types`, which holds them itself if they fit in 4 bytes, or else says where they are.
+  function readNumbers(entry, types = [SHORT, LONG]) {
     if (entry === undefined) return [];
-    const size = { [SHORT]: 2, [LONG]: 4 }[short(entry + 2)];
-    if (!size) throw new RangeError('Not a whole number');
+    const type = short(entry + 2);
+    if (!types.includes(type)) throw new RangeError('Not the right kind of number');
+    const size = { [SHORT]: 2, [LONG]: 4, [RATIONAL]: 8 }[type];
+    const read = { [SHORT]: short, [LONG]: long, [RATIONAL]: (at) => long(at) / long(at + 4) }[type];
     const count = long(entry + 4);
     const start = count * size <= 4 ? entry + 8 : long(entry + 8);
-    return Array.from({ length: count }, (_, i) => (size === 2 ? short : long)(start + i * size));
+    return Array.from({ length: count }, (_, i) => read(start + i * size));
   }
 
-  function correct(entry, value) {
-    if (entry === undefined) return;
-    if (readNumbers(entry).length !== 1) throw new RangeError('Not a single number');
-    if (short(entry + 2) === SHORT) view.setUint16(entry + 8, value, littleEndian);
-    else view.setUint32(entry + 8, value, littleEndian);
-  }
+  return { view, littleEndian, short, long, readDirectory, readNumbers };
+}
 
+/**
+ * What the camera recorded, from an EXIF block: { iso, focalLength (mm), aperture (the f-number), exposureTime (sec) }.
+ * Each is left out if it's missing or isn't a positive number; all are if the block is null or malformed.
+ */
+function readCameraInfo(exif) {
+  if (!exif) return {};
   try {
-    if (short(2) !== 42) return null;
+    const { long, readDirectory, readNumbers } = readTiff(exif);
+    const [detailsDirectory] = readNumbers(readDirectory(long(4)).entries.get(0x8769));
+    if (detailsDirectory === undefined) return {};
+    const { entries } = readDirectory(detailsDirectory);
+    const read = (tag, types) => readNumbers(entries.get(tag), types)[0];
+    const values = {
+      // shortcut: above ISO 65535 cameras write 65535 here and the real value in ISOSpeed (0x8833), read that if users shoot that high.
+      iso: read(0x8827), // ISOSpeedRatings
+      focalLength: read(0x920a, [RATIONAL]),
+      aperture: read(0x829d, [RATIONAL]), // FNumber
+      exposureTime: read(0x829a, [RATIONAL]),
+    };
+    return Object.fromEntries(Object.entries(values).filter(([, value]) => value > 0 && Number.isFinite(value)));
+  } catch {
+    return {}; // an offset outside the block, or an entry that isn't the number it should be
+  }
+}
+
+/**
+ * A copy of `original` that's right for an upright sRGB file of this size, or null if it's malformed. Only changes bytes
+ * in place, because moving any would break camera makers' private data, which relies on fixed offsets.
+ */
+function correctExif(original, { width, height }) {
+  const exif = Buffer.from(original);
+  try {
+    const { view, littleEndian, short, long, readDirectory, readNumbers } = readTiff(exif);
+    const correct = (entry, value) => {
+      if (entry === undefined) return;
+      if (readNumbers(entry).length !== 1) throw new RangeError('Not a single number');
+      if (short(entry + 2) === SHORT) view.setUint16(entry + 8, value, littleEndian);
+      else view.setUint32(entry + 8, value, littleEndian);
+    };
+
     const main = readDirectory(long(4));
 
     // The thumbnail still shows the unedited photo. It's a JPEG, or strips of pixels.
@@ -169,8 +206,8 @@ function correctExif(original, { width, height }) {
     }
     return exif;
   } catch {
-    return null; // an offset outside the block, or an entry that isn't the number it should be
+    return null; // not TIFF, an offset outside the block, or an entry that isn't the number it should be
   }
 }
 
-module.exports = { extractExif, insertExif };
+module.exports = { extractExif, insertExif, readCameraInfo };

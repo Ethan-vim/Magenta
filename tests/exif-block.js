@@ -5,11 +5,15 @@ const zlib = require('node:zlib');
 const ASCII = 2, SHORT = 3, LONG = 4, RATIONAL = 5, UNDEFINED = 7;
 const THUMBNAIL = Buffer.from('\xff\xd8 the unedited photo, small \xff\xd9', 'latin1');
 
+/** What the camera recorded, as stored: rationals as [numerator, denominator]. */
+const CAMERA = { exposureTime: [1, 250], fNumber: [28, 10], iso: 100, focalLength: [35, 1] };
+
 /**
  * An EXIF block as a camera would write it: camera, lens, date, GPS, a maker note and a thumbnail. Each option is
- * stored as it's given. Without `thumbnail`, its directory isn't linked and its bytes are zero.
+ * stored as it's given; a `camera` value left out isn't written. Without `thumbnail`, its directory isn't linked and its
+ * bytes are zero.
  */
-function buildExif({ littleEndian = true, orientation = 6, width = 4000, height = 3000, colorSpace = 0xffff, thumbnail = true } = {}) {
+function buildExif({ littleEndian = true, orientation = 6, width = 4000, height = 3000, colorSpace = 0xffff, thumbnail = true, camera = CAMERA } = {}) {
   const exif = Buffer.alloc(600);
   const u16 = (value, at) => (littleEndian ? exif.writeUInt16LE(value, at) : exif.writeUInt16BE(value, at));
   const u32 = (value, at) => (littleEndian ? exif.writeUInt32LE(value, at) : exif.writeUInt32BE(value, at));
@@ -35,6 +39,13 @@ function buildExif({ littleEndian = true, orientation = 6, width = 4000, height 
     u32(next, at + 2 + entries.length * 12);
   };
   const text = (string) => Buffer.from(`${string}\0`, 'latin1');
+  const rational = ([numerator, denominator]) => {
+    const bytes = Buffer.alloc(8);
+    bytes[littleEndian ? 'writeUInt32LE' : 'writeUInt32BE'](numerator, 0);
+    bytes[littleEndian ? 'writeUInt32LE' : 'writeUInt32BE'](denominator, 4);
+    return bytes;
+  };
+  const cameraEntry = (tag, type, value) => (value === undefined ? [] : [[tag, type, type === RATIONAL ? rational(value) : value]]);
 
   exif.write(littleEndian ? 'II' : 'MM', 0, 'latin1');
   u16(42, 2);
@@ -45,17 +56,21 @@ function buildExif({ littleEndian = true, orientation = 6, width = 4000, height 
     [0x010f, ASCII, text('OpenLR Cameras')],
     [0x0112, SHORT, orientation],
     [0x8769, LONG, 100], // where the next directory is
-    [0x8825, LONG, 200], // and the GPS one
+    [0x8825, LONG, 230], // and the GPS one
   ], thumbnail ? 250 : 0);
   directory(100, [
+    ...cameraEntry(0x829a, RATIONAL, camera.exposureTime),
+    ...cameraEntry(0x829d, RATIONAL, camera.fNumber),
+    ...cameraEntry(0x8827, SHORT, camera.iso), // ISOSpeedRatings
     [0x9003, ASCII, text('2026:05:17 08:30:00')], // DateTimeOriginal
+    ...cameraEntry(0x920a, RATIONAL, camera.focalLength),
     [0x927c, UNDEFINED, Buffer.from('maker note with offsets of its own', 'latin1')],
     [0xa001, SHORT, colorSpace],
     [0xa002, SHORT, width], // PixelXDimension, which can be either type
     [0xa003, LONG, height],
     [0xa434, ASCII, text('Nifty Fifty')], // LensModel
   ]);
-  directory(200, [
+  directory(230, [
     [0x0002, RATIONAL, Buffer.from('37 degrees, 46 minutes..', 'latin1')], // GPSLatitude, 3 × 8 bytes
   ]);
   directory(250, [

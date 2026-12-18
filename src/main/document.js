@@ -2,7 +2,7 @@
 // The renderer decides whether a photo could be shown and reports back by ID, so the two can't disagree.
 const fs = require('node:fs/promises');
 const path = require('node:path');
-const { extractExif } = require('./exif.js');
+const { extractExif, readCameraInfo } = require('./exif.js');
 
 /** Takes the two native dialogs it needs, with the same arguments as Electron's. */
 function createDocumentFile({ showOpenDialog, showErrorBox }) {
@@ -29,8 +29,8 @@ function createDocumentFile({ showOpenDialog, showErrorBox }) {
 
   return {
     /**
-     * Shows the open dialog on `win`. Resolves to { id, name, bytes }, or null if cancelled, unreadable or
-     * dropped (see dropBelow).
+     * Shows the open dialog on `win`. Resolves to { id, name, bytes, cameraInfo }, or null if cancelled, unreadable or
+     * dropped (see dropBelow). `cameraInfo` is what readCameraInfo() gives.
      */
     async choose(win) {
       const { canceled, filePaths } = await showOpenDialog(win, {
@@ -50,7 +50,7 @@ function createDocumentFile({ showOpenDialog, showErrorBox }) {
       file.exif = extractExif(bytes); // kept for Export, because the file can be moved or deleted meanwhile
       dropBelow = id;
       waiting.set(id, file);
-      return { id, name: file.name, bytes };
+      return { id, name: file.name, bytes, cameraInfo: readCameraInfo(file.exif) };
     },
 
     /** The renderer is now showing the Document from this file. */

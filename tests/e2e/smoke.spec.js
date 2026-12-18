@@ -1812,3 +1812,26 @@ test('a photo with malformed EXIF still exports, without it', async () => {
   expect((await readImage(inFolder('exported.jpg'))).size).toEqual([400, 300]);
   expect((await fs.readFile(inFolder('exported.jpg'))).includes('Exif')).toBe(false);
 });
+
+const cameraInfo = () => page.locator('#camera-info');
+const photoSize = () => page.locator('#photo-size');
+
+test('the camera info and upright size show under the Histogram, and only the size without camera EXIF', async () => {
+  await expect(cameraInfo()).toHaveText('');
+  await expect(photoSize()).toHaveText('');
+
+  await openFile(await writeRotated('portrait.jpg'));
+  await expect(cameraInfo()).toHaveText('ISO 100   35 mm   ƒ/2.8   1/250 sec');
+  await expect(photoSize()).toHaveText('300\u202f×\u202f400 px'); // upright
+
+  await openFile(fixture('patches.png')); // a PNG
+  await expect(cameraInfo()).toHaveText('');
+  await expect(photoSize()).toHaveText('400\u202f×\u202f300 px');
+
+  const malformed = buildExif({ orientation: 1 });
+  malformed.writeUInt32LE(5000, 4); // its first directory is outside the block
+  await fs.writeFile(inFolder('malformed.jpg'), jpegWithExif(await fs.readFile(fixture('opaque.jpg')), malformed));
+  await openFile(inFolder('malformed.jpg'));
+  await expect(cameraInfo()).toHaveText('');
+  await expect(photoSize()).toHaveText('400\u202f×\u202f300 px');
+});

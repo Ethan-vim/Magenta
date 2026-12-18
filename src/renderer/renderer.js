@@ -9,7 +9,7 @@ const exportButton = document.getElementById('export');
 const exportStatus = document.getElementById('export-status');
 const revealButton = document.getElementById('reveal-export');
 
-/** @type {{ name: string, photo: import('./pipeline.js').Photo, developSettings: Record<string, number> } | null} */
+/** @type {{ name: string, photo: import('./pipeline.js').Photo, developSettings: Record<string, number>, cameraInfo: object } | null} */
 let currentDocument = null;
 
 const inspector = createInspector(document.querySelector('.adjustments'), (developSettings) => {
@@ -30,9 +30,9 @@ const canvasReady = createPipeline().then((created) => {
 
 /** Shows the current Document as it now looks, on the Canvas and in the Histogram. */
 function showDocument() {
-  const { photo, developSettings } = currentDocument;
+  const { photo, developSettings, cameraInfo } = currentDocument;
   canvas.show(photo, developSettings);
-  histogram.show(photo, developSettings);
+  histogram.show(photo, developSettings, cameraInfo);
 }
 
 // Say things the way the user's platform does.
@@ -71,7 +71,7 @@ async function openDocument() {
   }
   window.openlr.reportDocumentOpened(file.id);
   const replaced = currentDocument;
-  currentDocument = { name: file.name, photo, developSettings: defaultDevelopSettings() };
+  currentDocument = { name: file.name, photo, developSettings: defaultDevelopSettings(), cameraInfo: file.cameraInfo };
   showDocument();
   // Only now that the Canvas can't draw it any more. exportDocument() frees the one it's exporting.
   if (replaced !== exportingDocument) replaced?.photo.destroy();
