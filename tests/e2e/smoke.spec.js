@@ -502,7 +502,7 @@ const exposureSlider = () => slider('Exposure');
 const exposureBox = () => box('Exposure');
 
 // Every Adjustment, top to bottom, with what its number box shows by default.
-const defaults = { Temp: '0', Tint: '0', Exposure: '0.00', Contrast: '0', Saturation: '0' };
+const defaults = { Temp: '0', Tint: '0', Exposure: '0.00', Contrast: '0', Whites: '0', Blacks: '0', Saturation: '0' };
 
 // Types `text` into an Adjustment's number box and applies it.
 async function enter(label, text) {
@@ -607,7 +607,8 @@ test('the Adjustments leave the checkerboard behind transparent pixels alone', a
   const before = await rowRuns(-190, -10);
 
   // Contrast is lowered because that's what brightens darks, and transparent pixels are black to the Adjustments.
-  for (const [label, text] of [['Temp', '100'], ['Tint', '100'], ['Exposure', '5'], ['Contrast', '-100'], ['Saturation', '100']]) {
+  // +Blacks too, as it lifts black.
+  for (const [label, text] of [['Temp', '100'], ['Tint', '100'], ['Exposure', '5'], ['Contrast', '-100'], ['Whites', '100'], ['Blacks', '100'], ['Saturation', '100']]) {
     await enter(label, text);
     await expect(slider(label)).not.toHaveValue('0');
   }
@@ -635,6 +636,36 @@ test('Contrast pushes lights and darks apart, or flattens them', async () => {
   const [flatGrey] = await greyPatch();
   const [flatWhite] = await whitePatch();
   expect(flatWhite - flatGrey).toBeLessThan(white - grey - 20);
+});
+
+test('Whites pushes a light grey towards white, or pulls it down', async () => {
+  await openPatches();
+  await enter('Exposure', '+1.5'); // makes the grey patch a light grey
+  const [grey] = await greyPatch();
+
+  await enter('Whites', '+100');
+  await expect(box('Whites')).toHaveValue('+100');
+  const [brighter] = await greyPatch();
+  expect(brighter).toBeGreaterThan(grey + 10);
+
+  await enter('Whites', '-100');
+  const [duller] = await greyPatch();
+  expect(duller).toBeLessThan(grey - 10);
+});
+
+test('Blacks pushes a dark grey towards black, or lifts it', async () => {
+  await openPatches();
+  await enter('Exposure', '-1.5'); // makes the grey patch a dark grey
+  const [grey] = await greyPatch();
+
+  await enter('Blacks', '-100');
+  await expect(box('Blacks')).toHaveValue('-100');
+  const [darker] = await greyPatch();
+  expect(darker).toBeLessThan(grey - 10);
+
+  await enter('Blacks', '+100');
+  const [lifted] = await greyPatch();
+  expect(lifted).toBeGreaterThan(grey + 10);
 });
 
 test('Saturation makes colours more vivid, or turns the Document black and white', async () => {
@@ -684,6 +715,8 @@ test('a typed value outside the range is clamped to the nearest limit', async ()
     ['Contrast', '999', '+100', '100'],
     ['Contrast', '-999', '-100', '-100'],
     ['Exposure', '999', '+5.00', '500'],
+    ['Whites', '999', '+100', '100'],
+    ['Blacks', '-999', '-100', '-100'],
   ]) {
     await enter(label, text);
     await expect(box(label)).toHaveValue(shown);
@@ -875,7 +908,8 @@ test('a photo bigger than the Canvas exports at full resolution', async () => {
 
 test('the exported file matches the Canvas, with every Adjustment changed', async () => {
   await openPatches();
-  for (const [label, text] of [['Temp', '40'], ['Tint', '-30'], ['Exposure', '-0.7'], ['Contrast', '25'], ['Saturation', '-40']]) {
+  const changes = [['Temp', '40'], ['Tint', '-30'], ['Exposure', '-0.7'], ['Contrast', '25'], ['Whites', '30'], ['Blacks', '-20'], ['Saturation', '-40']];
+  for (const [label, text] of changes) {
     await enter(label, text);
   }
 

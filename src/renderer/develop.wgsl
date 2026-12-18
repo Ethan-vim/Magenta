@@ -10,6 +10,8 @@ struct Uniforms {
   tint: f32, // -100…100, green to magenta
   exposure: f32, // hundredths of a stop
   contrast: f32, // -100…100
+  whites: f32, // -100…100
+  blacks: f32, // -100…100
   saturation: f32, // -100…100
 }
 
@@ -61,6 +63,14 @@ fn developed(photo: vec4f) -> vec3f {
   colour *= gains / luminance(gains);
 
   colour *= exp2(uniforms.exposure / 100);
+
+  // Whites and Blacks move the white and black points per channel, like Levels. The curves work on a roughly perceptual
+  // value so each reaches only its own end of the tones, and are capped past white so they stay monotonic.
+  let perceptual = pow(max(colour, vec3f(0)), vec3f(1 / 2.2));
+  let towardsWhite = pow(min(perceptual, vec3f(1)), vec3f(4));
+  let towardsBlack = pow(max(1 - perceptual, vec3f(0)), vec3f(4));
+  let leveled = perceptual + 0.25 * (uniforms.whites / 100 * towardsWhite + uniforms.blacks / 100 * towardsBlack);
+  colour = pow(max(leveled, vec3f(0)), vec3f(2.2));
 
   // A power curve on luminance, scaling all three channels alike to keep the hue. max() avoids infinity at black.
   colour *= pow(max(luminance(colour), 0.00000001) / MID_GREY, exp2(uniforms.contrast / 100) - 1);

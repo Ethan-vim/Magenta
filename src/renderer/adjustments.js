@@ -1,10 +1,13 @@
-// The Adjustments, in the order they are applied and shown. To add one, add it here and as a step in develop.wgsl.
+// The Adjustments, in the order they are shown. To add one, add it here, in the Uniforms struct in develop.wgsl in the same
+// order, and as a step in developed() there, which applies them in its own order.
 // Values are whole numbers; `decimals` is how many of their digits are shown after the point.
 export const ADJUSTMENTS = [
   { key: 'temp', label: 'Temp', group: 'White balance', min: -100, max: 100, default: 0, step: 1, decimals: 0 },
   { key: 'tint', label: 'Tint', group: 'White balance', min: -100, max: 100, default: 0, step: 1, decimals: 0 },
   { key: 'exposure', label: 'Exposure', group: 'Tone', min: -500, max: 500, default: 0, step: 1, decimals: 2 },
   { key: 'contrast', label: 'Contrast', group: 'Tone', min: -100, max: 100, default: 0, step: 1, decimals: 0 },
+  { key: 'whites', label: 'Whites', group: 'Tone', min: -100, max: 100, default: 0, step: 1, decimals: 0 },
+  { key: 'blacks', label: 'Blacks', group: 'Tone', min: -100, max: 100, default: 0, step: 1, decimals: 0 },
   { key: 'saturation', label: 'Saturation', group: 'Presence', min: -100, max: 100, default: 0, step: 1, decimals: 0 },
 ];
 

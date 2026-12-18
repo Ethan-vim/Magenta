@@ -5,10 +5,10 @@ const { ADJUSTMENTS, defaultDevelopSettings, clamp, format, parse } = require('.
 const adjustment = (key) => ADJUSTMENTS.find((candidate) => candidate.key === key);
 const exposure = adjustment('exposure');
 // The Adjustments that run from -100 to +100 and are shown as whole numbers.
-const wholeNumberKeys = ['temp', 'tint', 'contrast', 'saturation'];
+const wholeNumberKeys = ['temp', 'tint', 'contrast', 'whites', 'blacks', 'saturation'];
 
 test('Develop settings start with every Adjustment at its default', () => {
-  assert.deepEqual(defaultDevelopSettings(), { temp: 0, tint: 0, exposure: 0, contrast: 0, saturation: 0 });
+  assert.deepEqual(defaultDevelopSettings(), { temp: 0, tint: 0, exposure: 0, contrast: 0, whites: 0, blacks: 0, saturation: 0 });
   assert.notEqual(defaultDevelopSettings(), defaultDevelopSettings());
 });
 
