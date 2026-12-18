@@ -8,7 +8,7 @@ The look is quiet and dark, so the user's photo is the most colourful thing on s
 
 ## Palette
 
-Greys only until the prototype grows a real accent colour. The one exception: colour is allowed only as a muted functional hint on Adjustment slider tracks.
+Greys only until the prototype grows a real accent colour. The exceptions: colour is allowed as a muted functional hint on Adjustment slider tracks, and for the Histogram's channels.
 
 | Token            | Value     | Used for                                         |
 | ---------------- | --------- | ------------------------------------------------ |
@@ -23,6 +23,7 @@ Greys only until the prototype grows a real accent colour. The one exception: co
 | `--track-temp`    | `#4a6a94` → `#a08c48` | Temp slider track, blue to yellow |
 | `--track-tint`    | `#4f8554` → `#8f5590` | Tint slider track, green to magenta |
 | `--track-saturation` | `#5a5a5a` → `#a85a50` | Saturation slider track, grey to colour |
+| `--histogram-red`, `-green`, `-blue` | `#8c2828`, `#288c28`, `#28288c` | Histogram channels, added together where they overlap so all three make a grey |
 
 `color-scheme: dark` is set so native controls and scrollbars match.
 
@@ -43,6 +44,7 @@ Greys only until the prototype grows a real accent colour. The one exception: co
 
 - **Button** (`.button-primary`): 8px × 20px padding, `--radius` (6px) corners, 1px `--border` outline on `--inspector-bg`, weight 500. On hover the background becomes `--border` and the outline `--text-muted`, with a 120ms ease. Disabled, it fades to 40% opacity with no hover effect.
 - **Link button** (`.button-link`): a `<button>` that reads as a link: underlined `--text` with no background, outline or padding. For a small action that belongs to a line of text.
+- **Histogram** (`.histogram`): fixed to the top of the Inspector over a 1px `--border` line, so it stays visible while the Adjustments scroll. A 128px-tall `--canvas-bg` band edge to edge, with square corners and no padding, empty until a photo's first count lands. Red, green and blue are drawn as steps, one per level, added together.
 - **Export area** (`.export`): fixed to the bottom of the Inspector under a 1px `--border` line, with 16px padding, so it stays visible while the Adjustments scroll. A full-width button that reads "Export", or "Exporting…" while it works. Once done, a line 8px above it says what was exported in `--text-muted` (`role="status"`), with a link button on its right. A long name is shortened with an ellipsis, never the link.
 - **Adjustment row** (`.adjustment`): the label on the left, the number box on the right, and a full-width slider below. Rows are 8px apart and groups 16px apart, each group under a section heading. Built from the definitions in `src/renderer/adjustments.js`; don't write rows by hand.
   - Slider: a 4px rounded track with a 12px round `--text` thumb. The track is `--border`, or a `--track-*` gradient where the Adjustment has a colour direction to hint at.

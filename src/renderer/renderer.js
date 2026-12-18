@@ -1,5 +1,6 @@
 import { defaultDevelopSettings } from './adjustments.js';
 import { createCanvas } from './canvas.js';
+import { createHistogram } from './histogram.js';
 import { createInspector } from './inspector.js';
 import { createPipeline } from './pipeline.js';
 
@@ -13,17 +14,26 @@ let currentDocument = null;
 
 const inspector = createInspector(document.querySelector('.adjustments'), (developSettings) => {
   currentDocument.developSettings = developSettings;
-  canvas.show(currentDocument.photo, developSettings);
+  showDocument();
 });
 
-/** Both null until WebGPU has started, and for good if this computer can't run it. */
+/** All null until WebGPU has started, and for good if this computer can't run it. */
 let pipeline = null;
 let canvas = null;
+let histogram = null;
 const canvasReady = createPipeline().then((created) => {
   pipeline = created;
   canvas = createCanvas(document.querySelector('.canvas'), pipeline);
-  if (!pipeline) inspectorPlaceholder.hidden = true;
+  if (pipeline) histogram = createHistogram(document.getElementById('histogram'), pipeline);
+  else inspectorPlaceholder.hidden = true;
 });
+
+/** Shows the current Document as it now looks, on the Canvas and in the Histogram. */
+function showDocument() {
+  const { photo, developSettings } = currentDocument;
+  canvas.show(photo, developSettings);
+  histogram.show(photo, developSettings);
+}
 
 // Say things the way the user's platform does.
 if (navigator.userAgent.includes('Mac')) {
@@ -62,7 +72,7 @@ async function openDocument() {
   window.openlr.reportDocumentOpened(file.id);
   const replaced = currentDocument;
   currentDocument = { name: file.name, photo, developSettings: defaultDevelopSettings() };
-  canvas.show(photo, currentDocument.developSettings);
+  showDocument();
   // Only now that the Canvas can't draw it any more. exportDocument() frees the one it's exporting.
   if (replaced !== exportingDocument) replaced?.photo.destroy();
   inspector.open(currentDocument.developSettings);

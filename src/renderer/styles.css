@@ -10,6 +10,10 @@
   --track-temp: linear-gradient(to right, #4a6a94, #a08c48);
   --track-tint: linear-gradient(to right, #4f8554, #8f5590);
   --track-saturation: linear-gradient(to right, #5a5a5a, #a85a50);
+  /* Added together where they overlap, so all three make a grey. */
+  --histogram-red: #8c2828;
+  --histogram-green: #288c28;
+  --histogram-blue: #28288c;
 
   --inspector-width: 280px;
   --radius: 6px;
@@ -238,6 +242,19 @@ kbd {
   appearance: none;
   border-radius: 50%;
   background: var(--text);
+}
+
+/* Histogram */
+
+.histogram {
+  border-bottom: 1px solid var(--border);
+}
+
+#histogram {
+  display: block;
+  width: 100%;
+  height: 128px;
+  background: var(--canvas-bg);
 }
 
 /* Export */

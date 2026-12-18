@@ -10,6 +10,10 @@ const SURROUNDINGS_SHORT_SIDE = 256;
 // Its sums of squares need more precision than ADR 0001's half floats have. Only kept while the photo opens.
 const SUMS_FORMAT = 'rgba32float';
 const SURROUNDINGS_FORMAT = 'rgba16float';
+// The Histogram's 4 channels × 256 bins, each a 64-bit count in two 32-bit words, in pixels × 255.
+const HISTOGRAM_BINS = 256;
+const HISTOGRAM_SIZE = 4 * HISTOGRAM_BINS * 2 * 4;
+const HISTOGRAM_TILE = 64; // the side of the square each workgroup counts
 
 /**
  * @typedef {object} Photo A photo on the GPU, in pixels as big as its file's.
@@ -51,6 +55,10 @@ export async function createPipeline() {
     'image/jpeg': renderPipeline('exportOnWhite', CANVAS_FORMAT),
     'image/png': renderPipeline('exportTransparent', CANVAS_FORMAT),
   };
+  const countHistogram = device.createComputePipeline({
+    layout: 'auto',
+    compute: { module, entryPoint: 'countHistogram', constants: { HISTOGRAM_TILE } },
+  });
 
   const sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear' });
   // The Uniforms struct in develop.wgsl: the Canvas's 11 numbers (checker colours, origin, square size), then one per
@@ -77,18 +85,22 @@ export async function createPipeline() {
     pass.end();
   }
 
-  // Runs `pipeline`, which uses the Uniforms: `canvasValues` for the Canvas's numbers before the Develop settings.
-  function renderDocument(pipeline, photo, developSettings, canvasValues, target, viewport) {
+  // Writes the Uniforms, `canvasValues` for the Canvas's numbers before the Develop settings, and returns the bind
+  // group entries that developed() in develop.wgsl needs besides the photo and sampler. Submit before writing again.
+  function developEntries(photo, developSettings, canvasValues) {
     const adjustments = ADJUSTMENTS.map(({ key }) => developSettings[key]);
     device.queue.writeBuffer(uniforms, 0, new Float32Array([...canvasValues, ...adjustments]));
+    return [
+      { binding: 2, resource: { buffer: uniforms } },
+      { binding: 3, resource: photo.surroundings.createView() },
+    ];
+  }
+
+  // Runs `pipeline`, which uses the Uniforms: `canvasValues` for the Canvas's numbers before the Develop settings.
+  function renderDocument(pipeline, photo, developSettings, canvasValues, target, viewport) {
+    const extraEntries = developEntries(photo, developSettings, canvasValues);
     const encoder = device.createCommandEncoder();
-    renderPass(encoder, pipeline, photo.texture.createView(), target, {
-      viewport,
-      extraEntries: [
-        { binding: 2, resource: { buffer: uniforms } },
-        { binding: 3, resource: photo.surroundings.createView() },
-      ],
-    });
+    renderPass(encoder, pipeline, photo.texture.createView(), target, { viewport, extraEntries });
     device.queue.submit([encoder.finish()]);
   }
 
@@ -196,6 +208,50 @@ export async function createPipeline() {
       if (memoryError.value) throw new Error('Out of graphics memory', { cause: { reason: 'out-of-memory' } });
       if (file.status === 'rejected') throw file.reason;
       return new Uint8Array(await file.value.arrayBuffer());
+    },
+
+    /**
+     * Counts every pixel of `photo` through `developSettings`, at full resolution and as sRGB levels like an Export,
+     * each by its alpha. Resolves to { red, green, blue, luminance }, each 256 counts from black to white.
+     */
+    async histogram(photo, developSettings) {
+      const counts = device.createBuffer({
+        size: HISTOGRAM_SIZE,
+        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
+      });
+      const readable = device.createBuffer({
+        size: HISTOGRAM_SIZE,
+        usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
+      });
+      const noCheckerboard = new Array(canvasUniformCount).fill(0);
+      const entries = [
+        { binding: 0, resource: photo.texture.createView() },
+        { binding: 1, resource: sampler },
+        ...developEntries(photo, developSettings, noCheckerboard),
+        { binding: 4, resource: { buffer: counts } },
+      ];
+      const encoder = device.createCommandEncoder();
+      const pass = encoder.beginComputePass();
+      pass.setPipeline(countHistogram);
+      pass.setBindGroup(0, device.createBindGroup({ layout: countHistogram.getBindGroupLayout(0), entries }));
+      pass.dispatchWorkgroups(Math.ceil(photo.width / HISTOGRAM_TILE), Math.ceil(photo.height / HISTOGRAM_TILE));
+      pass.end();
+      encoder.copyBufferToBuffer(counts, 0, readable, 0, HISTOGRAM_SIZE);
+      // Submitted before anything is awaited, so the photo may be destroyed meanwhile.
+      device.queue.submit([encoder.finish()]);
+      try {
+        await readable.mapAsync(GPUMapMode.READ);
+        const words = new Uint32Array(readable.getMappedRange());
+        const channel = (c) =>
+          Float64Array.from({ length: HISTOGRAM_BINS }, (_, bin) => {
+            const i = 2 * (c * HISTOGRAM_BINS + bin);
+            return (words[i + 1] * 2 ** 32 + words[i]) / 255;
+          });
+        return { red: channel(0), green: channel(1), blue: channel(2), luminance: channel(3) };
+      } finally {
+        counts.destroy();
+        readable.destroy();
+      }
     },
   };
 }
