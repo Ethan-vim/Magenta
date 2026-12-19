@@ -379,6 +379,11 @@ kbd {
   right: 4px;
 }
 
+/* Framed while its Canvas overlay is on. */
+.clipping[aria-pressed='true'] {
+  box-shadow: 0 0 0 1px var(--text);
+}
+
 .clipping:disabled {
   opacity: 0.4;
 }

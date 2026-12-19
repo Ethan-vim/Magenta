@@ -61,9 +61,9 @@ export async function createPipeline() {
   });
 
   const sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear' });
-  // The Uniforms struct in develop.wgsl: the Canvas's 11 numbers (checker colours, origin, square size), then one per
-  // Adjustment, padded to a multiple of 16 bytes.
-  const canvasUniformCount = 11;
+  // The Uniforms struct in develop.wgsl: the Canvas's 13 numbers (checker colours, origin, square size, Clipping
+  // overlay), then one per Adjustment, padded to a multiple of 16 bytes.
+  const canvasUniformCount = 13;
   const uniformsSize = Math.ceil((canvasUniformCount + ADJUSTMENTS.length) / 4) * 16;
   const uniforms = device.createBuffer({ size: uniformsSize, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
 
@@ -179,11 +179,13 @@ export async function createPipeline() {
 
     /**
      * Draws `photo` into `context` through `developSettings` at `viewport` ([x, y, w, h] in device px), over a
-     * checkerboard of `checker.size`-px squares.
+     * checkerboard of `checker.size`-px squares, marking the Clipping that `clippingOverlay` ({ shadows, highlights })
+     * says.
      */
-    draw(context, photo, developSettings, viewport, checker) {
+    draw(context, photo, developSettings, viewport, checker, clippingOverlay) {
       const [x, y] = viewport;
-      const values = [...linear(checker.light), 1, ...linear(checker.dark), 1, x, y, checker.size];
+      const { shadows, highlights } = clippingOverlay;
+      const values = [...linear(checker.light), 1, ...linear(checker.dark), 1, x, y, checker.size, +shadows, +highlights];
       const target = context.getCurrentTexture().createView({ format: CANVAS_VIEW_FORMAT });
       renderDocument(develop, photo, developSettings, values, target, viewport);
     },

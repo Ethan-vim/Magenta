@@ -25,6 +25,8 @@ export function createCanvas(region, pipeline) {
 
   /** The photo on show and its Develop settings, or null in the empty state. */
   let shown = null;
+  /** Which Clipping to mark on the Document. */
+  let clippingOverlay = { shadows: false, highlights: false };
 
   /** The surface's exact on-screen size in device pixels, as the ResizeObserver last reported it. */
   let surfaceSize = { width: 0, height: 0 };
@@ -46,22 +48,33 @@ export function createCanvas(region, pipeline) {
     const { photo, developSettings } = shown;
     const { x, y, w, h } = fit(photo.width, photo.height, width, height, devicePixelRatio);
     const size = Math.round(CHECKER_SQUARE_SIZE * devicePixelRatio);
-    pipeline.draw(context, photo, developSettings, [x, y, w, h], { ...checkerColours, size });
+    pipeline.draw(context, photo, developSettings, [x, y, w, h], { ...checkerColours, size }, clippingOverlay);
   }
 
+  // Draws from the next animation frame, once however many calls come before it.
   let frameRequest = null;
+  function drawSoon() {
+    frameRequest ??= requestAnimationFrame(() => {
+      frameRequest = null;
+      draw();
+    });
+  }
+
   return {
     /**
-     * Shows `photo` through `developSettings` from the next animation frame, drawing once however many calls come
-     * before it. The photo is only borrowed: destroy it yourself, after showing the one that replaces it.
+     * Shows `photo` through `developSettings` from the next animation frame. The photo is only borrowed: destroy it
+     * yourself, after showing the one that replaces it.
      */
     show(photo, developSettings) {
       shown = { photo, developSettings };
       emptyState.hidden = true;
-      frameRequest ??= requestAnimationFrame(() => {
-        frameRequest = null;
-        draw();
-      });
+      drawSoon();
+    },
+
+    /** Marks the Clipping that `overlay` ({ shadows, highlights }) says on the Document, now and from then on. */
+    showClipping(overlay) {
+      clippingOverlay = overlay;
+      if (shown) drawSoon();
     },
   };
 }

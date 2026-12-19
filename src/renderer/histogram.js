@@ -1,7 +1,7 @@
 // The Histogram at the top of the Inspector, counted on the GPU. Its tabs pick the graph: red, green and blue drawn
 // over each other (All), or one of luminance, red, green or blue alone. Its Clipping triangles light up for the
-// channels the tab graphs that clip at the black end (shadows) or white end (highlights), in their colour. Under it,
-// the photo's camera info and size.
+// channels the tab graphs that clip at the black end (shadows) or white end (highlights), in their colour, and turn the
+// Canvas's Clipping overlay on and off. Under it, the photo's camera info and size.
 
 /** The counts each tab draws, by the tab's id after `histogram-`. */
 const TAB_CHANNELS = {
@@ -16,8 +16,10 @@ const TAB_CHANNELS = {
  * Runs everything in `surface`, the Histogram's <canvas>. It starts as an empty frame.
  * @param {HTMLCanvasElement} surface
  * @param {Awaited<ReturnType<typeof import('./pipeline.js').createPipeline>>} pipeline
+ * @param {(overlay: { shadows: boolean, highlights: boolean }) => void} onClippingOverlay called when a triangle, J
+ *   or K turns the Clipping overlay on or off
  */
-export function createHistogram(surface, pipeline) {
+export function createHistogram(surface, pipeline, onClippingOverlay) {
   const context = surface.getContext('2d');
   const style = getComputedStyle(surface);
   const colours = Object.fromEntries(
@@ -52,6 +54,27 @@ export function createHistogram(surface, pipeline) {
       select(next);
     });
   }
+
+  /** Which Clipping the Canvas marks. Not saved, so a restart turns both off. */
+  const overlay = { shadows: false, highlights: false };
+  function showOverlay(changes) {
+    Object.assign(overlay, changes);
+    for (const [end, on] of Object.entries(overlay)) triangles[end].setAttribute('aria-pressed', String(on));
+    onClippingOverlay({ ...overlay });
+  }
+  for (const [end, triangle] of Object.entries(triangles)) {
+    triangle.addEventListener('click', () => showOverlay({ [end]: !overlay[end] }));
+  }
+  // J turns the shadows overlay on or off, K the highlights one. Not while typing in a number box, nor while the
+  // triangles are disabled. Holding a key toggles once, as its repeats are ignored.
+  const KEY_ENDS = { j: 'shadows', k: 'highlights' };
+  document.addEventListener('keydown', (event) => {
+    const end = KEY_ENDS[event.key.toLowerCase()];
+    const typing = event.target.matches('input[type="text"]');
+    if (!end || event.repeat || event.ctrlKey || event.metaKey || event.altKey || typing) return;
+    if (triangles[end].disabled) return;
+    showOverlay({ [end]: !overlay[end] });
+  });
 
   /** The photo being graphed, or null. */
   let shownPhoto = null;
