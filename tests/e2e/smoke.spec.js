@@ -758,17 +758,18 @@ test('Highlights darkens a bright area and leaves a dark one nearly unchanged', 
   expect(brighter).toBeGreaterThan(white + 10);
 });
 
-// Writes a 400×300 PNG of `rects`, each [x, y, width, height, colour], into this test's folder and opens it.
-async function openDrawn(name, rects) {
-  const base64 = await page.evaluate(async (rects) => {
-    const context = new OffscreenCanvas(400, 300).getContext('2d');
+// Writes a PNG of `rects`, each [x, y, width, height, colour], 400×300 unless `size` says, into this test's folder and
+// opens it.
+async function openDrawn(name, rects, size = [400, 300]) {
+  const base64 = await page.evaluate(async ([rects, size]) => {
+    const context = new OffscreenCanvas(...size).getContext('2d');
     for (const [x, y, width, height, colour] of rects) {
       context.fillStyle = colour;
       context.fillRect(x, y, width, height);
     }
     const bytes = new Uint8Array(await (await context.canvas.convertToBlob()).arrayBuffer());
-    return btoa(String.fromCharCode(...bytes));
-  }, rects);
+    return btoa(Array.from(bytes, (byte) => String.fromCharCode(byte)).join(''));
+  }, [rects, size]);
   await fs.mkdir(test.info().outputDir, { recursive: true });
   await fs.writeFile(inFolder(name), Buffer.from(base64, 'base64'));
   await openFile(inFolder(name));
@@ -1188,6 +1189,152 @@ test('fully transparent pixels never light a Clipping triangle', async () => {
   await expect(triangle('Shadow')).toHaveAccessibleDescription('No clipping');
 });
 
+// Clipping overlay
+
+// 400×300 at 100%: black, mid grey and white quarters from the left, and a transparent quarter on the right.
+async function openQuarters(name = 'quarters.png') {
+  await openDrawn(name, [[0, 0, 100, 300, '#000000'], [100, 0, 100, 300, '#808080'], [200, 0, 100, 300, '#ffffff']]);
+}
+const QUARTERS = { black: -150, grey: -50, white: 50, transparent: 150 };
+// Each quarter's Canvas pixel, taken a little off the middle row so the checkerboard has both its greys nearby.
+async function quarterPixels() {
+  const pixels = {};
+  for (const [quarter, dx] of Object.entries(QUARTERS)) pixels[quarter] = await canvasPixel(dx, -4);
+  return pixels;
+}
+// What the overlay marks a Canvas pixel as, going by its colour: 'red', 'blue' or null.
+const mark = ([r, g, b]) => (r > 240 && g < 15 && b < 15 ? 'red' : b > 240 && r < 15 && g < 15 ? 'blue' : null);
+async function quarterMarks() {
+  return Object.fromEntries(Object.entries(await quarterPixels()).map(([quarter, pixel]) => [quarter, mark(pixel)]));
+}
+const pressed = (end) => triangle(end).getAttribute('aria-pressed');
+
+test('the highlight overlay marks pixels clipped to white red, the shadow overlay those clipped to black blue, and leaves the rest', async () => {
+  await openQuarters();
+  const before = await quarterPixels();
+  expect(await quarterMarks()).toEqual({ black: null, grey: null, white: null, transparent: null });
+
+  await triangle('Highlight').click();
+  await expect(triangle('Highlight')).toHaveAttribute('aria-pressed', 'true');
+  await expect.poll(quarterMarks).toEqual({ black: null, grey: null, white: 'red', transparent: null });
+  const highlights = await quarterPixels();
+  expect([highlights.black, highlights.grey, highlights.transparent]).toEqual([before.black, before.grey, before.transparent]);
+
+  await triangle('Shadow').click();
+  await expect(triangle('Shadow')).toHaveAttribute('aria-pressed', 'true');
+  await expect.poll(quarterMarks).toEqual({ black: 'blue', grey: null, white: 'red', transparent: null });
+
+  await triangle('Highlight').click();
+  await expect(triangle('Highlight')).toHaveAttribute('aria-pressed', 'false');
+  await expect.poll(quarterMarks).toEqual({ black: 'blue', grey: null, white: null, transparent: null });
+  expect((await quarterPixels()).white).toEqual(before.white);
+});
+
+test('the Clipping overlay marks a few clipped pixels even while the triangle stays dim', async () => {
+  // 12 pixels are 0.01% of the photo, too few to light the triangle.
+  await openDrawn('twelve-white.png', [[0, 0, 400, 300, '#808080'], [196, 148, 3, 4, '#ffffff']]);
+  await triangleColours();
+  await expect(triangle('Highlight')).toHaveAccessibleDescription('No clipping');
+
+  await triangle('Highlight').click();
+  await expect.poll(async () => mark(await canvasPixel(-2, 0))).toBe('red');
+});
+
+test('the Clipping overlay marks clipped pixels too fine to see when a large photo is shrunk to fit', async () => {
+  // 1 px columns of pure black between near-black ones: shrunk, each Canvas pixel averages them to just above black.
+  const columns = Array.from({ length: 1600 }, (_, i) => [2 * i, 0, 1, 2400, '#000000']);
+  await openDrawn('fine-black.png', [[0, 0, 3200, 2400, '#060606'], ...columns], [3200, 2400]);
+  await page.keyboard.press('j');
+  await expect(triangle('Shadow')).toHaveAttribute('aria-pressed', 'true');
+
+  await expect
+    .poll(async () => {
+      const { runs } = await rowRuns(-100, 100);
+      return runs.filter((run) => mark(run.rgba) === 'blue').reduce((sum, run) => sum + run.length, 0);
+    })
+    .toBeGreaterThan(0);
+});
+
+test('changing Exposure moves the area the overlay marks, live', async () => {
+  await openDrawn('greys.png', [[0, 0, 200, 300, '#808080'], [200, 0, 200, 300, '#c0c0c0']]);
+  await triangle('Highlight').click();
+  const marks = async () => [mark(await canvasPixel(-100, 0)), mark(await canvasPixel(100, 0))];
+  await expect.poll(marks).toEqual([null, null]);
+
+  await enter('Exposure', '+1.00'); // the light grey clips, the mid grey doesn't
+  await expect.poll(marks).toEqual([null, 'red']);
+
+  await enter('Exposure', '+3.00');
+  await expect.poll(marks).toEqual(['red', 'red']);
+
+  await enter('Exposure', '0');
+  await expect.poll(marks).toEqual([null, null]);
+});
+
+test('J turns the shadow overlay on or off and K the highlight one, but typing j or k in a number box does not', async () => {
+  await openQuarters();
+  const both = async () => [await pressed('Shadow'), await pressed('Highlight')];
+
+  await page.keyboard.press('j');
+  expect(await both()).toEqual(['true', 'false']);
+  await expect.poll(quarterMarks).toEqual({ black: 'blue', grey: null, white: null, transparent: null });
+
+  await page.keyboard.press('k');
+  expect(await both()).toEqual(['true', 'true']);
+  await expect.poll(quarterMarks).toEqual({ black: 'blue', grey: null, white: 'red', transparent: null });
+
+  await page.keyboard.press('J');
+  expect(await both()).toEqual(['false', 'true']);
+  await page.keyboard.press('K');
+  expect(await both()).toEqual(['false', 'false']);
+  await expect.poll(quarterMarks).toEqual({ black: null, grey: null, white: null, transparent: null });
+
+  // Holding a key toggles once: its repeats are ignored.
+  for (const key of ['j', 'k']) {
+    await page.keyboard.down(key);
+    await page.keyboard.down(key); // a repeat, as the key is still down
+    await page.keyboard.up(key);
+  }
+  expect(await both()).toEqual(['true', 'true']);
+  await page.keyboard.press('j');
+  await page.keyboard.press('k');
+
+  await exposureBox().click();
+  for (const key of ['j', 'Shift+J', 'k', 'Shift+K']) await exposureBox().press(key);
+  await expect(exposureBox()).toHaveValue(/jJkK/);
+  expect(await both()).toEqual(['false', 'false']);
+});
+
+test('the Clipping overlays are off at start and J and K do nothing until a photo opens', async () => {
+  expect([await pressed('Shadow'), await pressed('Highlight')]).toEqual(['false', 'false']);
+  await page.keyboard.press('j');
+  await page.keyboard.press('k');
+  expect([await pressed('Shadow'), await pressed('Highlight')]).toEqual(['false', 'false']);
+});
+
+test('the Clipping overlay stays on after opening another photo', async () => {
+  await openDrawn('grey.png', [[0, 0, 400, 300, '#808080']]);
+  await triangle('Highlight').click();
+
+  await openQuarters();
+
+  await expect(triangle('Highlight')).toHaveAttribute('aria-pressed', 'true');
+  await expect(triangle('Shadow')).toHaveAttribute('aria-pressed', 'false');
+  await expect.poll(quarterMarks).toEqual({ black: null, grey: null, white: 'red', transparent: null });
+});
+
+test('the Clipping overlay never marks transparent areas or the checkerboard', async () => {
+  // The left half is fully transparent: black to the Adjustments, so clipped like the black right half.
+  await openDrawn('black-half.png', [[200, 0, 200, 300, '#000000']]);
+  const before = await rowRuns(-190, -10);
+
+  await page.keyboard.press('j');
+  await expect(triangle('Shadow')).toHaveAttribute('aria-pressed', 'true');
+
+  await expect.poll(async () => mark(await canvasPixel(100, 0))).toBe('blue');
+  expect(await rowRuns(-190, -10)).toEqual(before);
+});
+
 test('a typed value outside the range is clamped to the nearest limit', async () => {
   await openPatches();
 
@@ -1445,6 +1592,23 @@ test('transparent areas stay transparent in a PNG and turn white in a JPEG', asy
   expectClose(await jpeg.pixel(50, 50), [255, 255, 255, 255], 1);
   expectClose(await jpeg.pixel(58, 50), [255, 255, 255, 255], 1);
   expectClose(await jpeg.pixel(300, 50), await original.pixel(300, 50), 4);
+});
+
+test('an exported file has no Clipping overlay colours, with both overlays on', async () => {
+  await openQuarters();
+  await page.keyboard.press('j');
+  await page.keyboard.press('k');
+  await expect.poll(quarterMarks).toEqual({ black: 'blue', grey: null, white: 'red', transparent: null });
+
+  await exportTo(inFolder('exported.png'));
+  await exportTo(inFolder('exported.jpg'));
+
+  const png = await readImage(inFolder('exported.png'));
+  expectClose(await png.pixel(50, 150), [0, 0, 0, 255], 1);
+  expectClose(await png.pixel(250, 150), [255, 255, 255, 255], 1);
+  const jpeg = await readImage(inFolder('exported.jpg'));
+  expectClose(await jpeg.pixel(50, 150), [0, 0, 0, 255], 4);
+  expectClose(await jpeg.pixel(250, 150), [255, 255, 255, 255], 4);
 });
 
 test('semi-transparent colours stay correct in a PNG', async () => {

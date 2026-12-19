@@ -24,7 +24,7 @@ let histogram = null;
 const canvasReady = createPipeline().then((created) => {
   pipeline = created;
   canvas = createCanvas(document.querySelector('.canvas'), pipeline);
-  if (pipeline) histogram = createHistogram(document.getElementById('histogram'), pipeline);
+  if (pipeline) histogram = createHistogram(document.getElementById('histogram'), pipeline, canvas.showClipping);
   else inspectorPlaceholder.hidden = true;
 });
 

@@ -5,6 +5,9 @@ struct Uniforms {
   checkerDark: vec4f,
   origin: vec2f, // the Document's top-left corner on the Canvas, in device px
   checkerSize: f32, // device px
+  // The Clipping overlay: 1 to mark it, else 0. Export leaves both at 0, and its entry points never mark anyway.
+  markShadows: f32,
+  markHighlights: f32,
   // The Develop settings, in the order of ADJUSTMENTS in adjustments.js.
   temp: f32, // -100…100, cool to warm
   tint: f32, // -100…100, green to magenta
@@ -271,7 +274,28 @@ fn develop(in: Varyings) -> @location(0) vec4f {
   let photo = textureSample(source, sourceSampler, in.uv);
   let square = vec2u((in.position.xy - uniforms.origin) / uniforms.checkerSize);
   let checker = select(uniforms.checkerLight, uniforms.checkerDark, (square.x + square.y) % 2 == 1);
-  return vec4f(mix(checker.rgb, developed(photo, in.uv), photo.a), 1);
+  var colour = developed(photo, in.uv);
+  if (uniforms.markHighlights != 0 || uniforms.markShadows != 0) {
+    colour = clippingMark(in.uv, colour);
+  }
+  return vec4f(mix(checker.rgb, colour, photo.a), 1);
+}
+
+// The Clipping overlay: `colour`, or red or blue where the photo pixel at `uv` clips, as the Histogram counts it: at an
+// end, in any channel. Shrunk to fit, a Canvas pixel averages several photo pixels, which would hide clipped ones
+// among them, so this checks one photo pixel at full resolution instead.
+// shortcut: checks one photo pixel per Canvas pixel, so clipped ones scattered among many show only in part, check them
+// all if users notice. A pixel clipped at both ends (in different channels) shows as highlights.
+fn clippingMark(uv: vec2f, colour: vec3f) -> vec3f {
+  let size = textureDimensions(source);
+  let at = min(vec2u(uv * vec2f(size)), size - 1);
+  let photo = textureLoad(source, at, 0);
+  if (photo.a == 0) { return colour; } // transparent: nothing to clip
+  // The uv Export's fragments get, at the pixel's centre.
+  let levels = round(encodeSrgb(developed(photo, (vec2f(at) + 0.5) / vec2f(size))) * 255);
+  if (uniforms.markHighlights != 0 && any(levels >= vec3f(255))) { return vec3f(1, 0, 0); }
+  if (uniforms.markShadows != 0 && any(levels <= vec3f(0))) { return vec3f(0, 0, 1); }
+  return colour;
 }
 
 // Export draws one output pixel per photo pixel, so it reads that exact pixel, without a sampler's rounding.
