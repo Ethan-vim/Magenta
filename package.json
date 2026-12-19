@@ -1,5 +1,5 @@
 {
-  "name": "opensource-lr",
+  "name": "magenta",
   "version": "1.0.0",
   "description": "A free, open-source desktop photo editor.",
   "license": "MIT",
@@ -19,5 +19,5 @@
     "@playwright/test": "^1.66.0",
     "electron": "^45.7.0"
   },
-  "productName": "OpenLR"
+  "productName": "Magenta"
 }

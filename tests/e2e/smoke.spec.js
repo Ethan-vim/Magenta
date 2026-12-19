@@ -142,8 +142,8 @@ async function changeWindow(change) {
   await expect.poll(() => page.evaluate(() => [innerWidth, innerHeight].join())).not.toBe(sizeBefore);
 }
 
-test('app opens an empty OpenLR window with Canvas and Inspector', async () => {
-  await expect(page).toHaveTitle('OpenLR');
+test('app opens an empty Magenta window with Canvas and Inspector', async () => {
+  await expect(page).toHaveTitle('Magenta');
   await expect(page.getByRole('button', { name: 'Open image' })).toBeVisible();
   await expect(page.getByText('or press')).toBeVisible();
   await expect(page.getByRole('combobox', { name: 'Panel' })).toHaveValue('Basic');
@@ -153,7 +153,7 @@ test('app opens an empty OpenLR window with Canvas and Inspector', async () => {
 test('in the background the window opens without focus, and closing it quits the app', async () => {
   const backgroundApp = await electron.launch({
     args: [path.join(__dirname, '..', '..')],
-    env: { ...process.env, OPENLR_BACKGROUND: '1' },
+    env: { ...process.env, MAGENTA_BACKGROUND: '1' },
   });
   try {
     await backgroundApp.firstWindow();
@@ -191,7 +191,7 @@ test('the Open image button opens a JPG as the Document, fitted and centred', as
 
   await page.getByRole('button', { name: 'Open image' }).click();
 
-  await expect(page).toHaveTitle('opaque.jpg — OpenLR');
+  await expect(page).toHaveTitle('opaque.jpg — Magenta');
   await expect(page.getByRole('button', { name: 'Open image' })).toBeHidden();
   await expect(page.getByText('Open an image to start editing')).toBeHidden();
   // opaque.jpg is 400×300, orange on the left half and teal on the right, drawn at 100% in the middle.
@@ -211,7 +211,7 @@ test('File → Open… opens the Document through the same path', async () => {
 
   await clickFileOpen();
 
-  await expect(page).toHaveTitle('opaque.jpg — OpenLR');
+  await expect(page).toHaveTitle('opaque.jpg — Magenta');
 });
 
 test('cancelling the file dialog changes nothing', async () => {
@@ -219,7 +219,7 @@ test('cancelling the file dialog changes nothing', async () => {
 
   await page.getByRole('button', { name: 'Open image' }).click();
 
-  await expect(page).toHaveTitle('OpenLR');
+  await expect(page).toHaveTitle('Magenta');
   await expect(page.getByRole('button', { name: 'Open image' })).toBeVisible();
 });
 
@@ -228,7 +228,7 @@ test('the Document re-fits the Canvas as the window is resized, maximised and re
   const large = { width: 1600, height: 1200 };
   await stubOpenDialog(fixture('large.jpg'));
   await page.getByRole('button', { name: 'Open image' }).click();
-  await expect(page).toHaveTitle('large.jpg — OpenLR');
+  await expect(page).toHaveTitle('large.jpg — Magenta');
   await expectFitted(large);
 
   await changeWindow({ size: [800, 500] }); // the minimum size set in src/main/main.js
@@ -286,7 +286,7 @@ async function expectCheckerboard() {
 test('transparent parts of a PNG show a checkerboard, only under the Document', async () => {
   await stubOpenDialog(fixture('transparent.png'));
   await page.getByRole('button', { name: 'Open image' }).click();
-  await expect(page).toHaveTitle('transparent.png — OpenLR');
+  await expect(page).toHaveTitle('transparent.png — Magenta');
 
   await expectCheckerboard();
   // The opaque half is drawn as it is, and the Canvas around the Document stays empty.
@@ -305,7 +305,7 @@ test('transparent parts of a PNG show a checkerboard, only under the Document', 
 test('white hidden under the transparent parts of a PNG does not show', async () => {
   await stubOpenDialog(fixture('hidden-white.png')); // laid out like transparent.png
   await page.getByRole('button', { name: 'Open image' }).click();
-  await expect(page).toHaveTitle('hidden-white.png — OpenLR');
+  await expect(page).toHaveTitle('hidden-white.png — Magenta');
 
   await expectCheckerboard();
 });
@@ -314,7 +314,7 @@ test('fine stripes shrink to an even grey, averaged in linear light', async () =
   // 6400×4800 of 1 px black and white columns, so it's shown at under half size even on a 2× screen.
   await stubOpenDialog(fixture('stripes.png'));
   await page.getByRole('button', { name: 'Open image' }).click();
-  await expect(page).toHaveTitle('stripes.png — OpenLR');
+  await expect(page).toHaveTitle('stripes.png — Magenta');
 
   const { runs } = await rowRuns(-190, 190);
   for (const { rgba: [r, g, b] } of runs) {
@@ -332,13 +332,13 @@ test('a damaged file shows an error and keeps the current Document', async () =>
   await recordErrorBoxes();
   await stubOpenDialog(fixture('opaque.jpg'));
   await page.getByRole('button', { name: 'Open image' }).click();
-  await expect(page).toHaveTitle('opaque.jpg — OpenLR');
+  await expect(page).toHaveTitle('opaque.jpg — Magenta');
 
   await stubOpenDialog(fixture('corrupt.png'));
   await clickFileOpen();
 
   await expect.poll(errorBoxes).toEqual([openFailedError('corrupt.png')]);
-  await expect(page).toHaveTitle('opaque.jpg — OpenLR');
+  await expect(page).toHaveTitle('opaque.jpg — Magenta');
   const [r, , b] = await canvasPixel(-100, 0); // still opaque.jpg's orange half
   expect(r).toBeGreaterThan(200);
   expect(b).toBeLessThan(80);
@@ -350,7 +350,7 @@ test('a damaged file with nothing open shows an error and keeps the empty state'
   await page.getByRole('button', { name: 'Open image' }).click();
 
   await expect.poll(errorBoxes).toEqual([openFailedError('corrupt.png')]);
-  await expect(page).toHaveTitle('OpenLR');
+  await expect(page).toHaveTitle('Magenta');
   await expect(page.getByRole('button', { name: 'Open image' })).toBeVisible();
   await expect(page.getByText('Open an image to start editing')).toBeVisible();
 });
@@ -361,11 +361,11 @@ test('a file that cannot be read shows the same error and the app keeps working'
   await page.getByRole('button', { name: 'Open image' }).click();
 
   await expect.poll(errorBoxes).toEqual([openFailedError('missing.png')]);
-  await expect(page).toHaveTitle('OpenLR');
+  await expect(page).toHaveTitle('Magenta');
 
   await stubOpenDialog(fixture('opaque.jpg'));
   await page.getByRole('button', { name: 'Open image' }).click();
-  await expect(page).toHaveTitle('opaque.jpg — OpenLR');
+  await expect(page).toHaveTitle('opaque.jpg — Magenta');
 });
 
 // Opens `name` but holds its decoding until finishLoading(), so another photo can be opened meanwhile.
@@ -394,11 +394,11 @@ for (const first of ['large.jpg', 'corrupt.png']) {
     await openSlowly(first);
     await stubOpenDialog(fixture('opaque.jpg'));
     await clickFileOpen();
-    await expect(page).toHaveTitle('opaque.jpg — OpenLR');
+    await expect(page).toHaveTitle('opaque.jpg — Magenta');
 
     await finishLoading();
 
-    await expect(page).toHaveTitle('opaque.jpg — OpenLR');
+    await expect(page).toHaveTitle('opaque.jpg — Magenta');
     const [r, , b] = await canvasPixel(-100, 0); // opaque.jpg's orange half
     expect(r).toBeGreaterThan(200);
     expect(b).toBeLessThan(80);
@@ -410,7 +410,7 @@ test('a damaged second photo does not bring back the first, which was still load
   await recordErrorBoxes();
   await stubOpenDialog(fixture('opaque.jpg'));
   await clickFileOpen();
-  await expect(page).toHaveTitle('opaque.jpg — OpenLR');
+  await expect(page).toHaveTitle('opaque.jpg — Magenta');
   await openSlowly('large.jpg');
   await stubOpenDialog(fixture('corrupt.png'));
   await clickFileOpen();
@@ -418,7 +418,7 @@ test('a damaged second photo does not bring back the first, which was still load
 
   await finishLoading();
 
-  await expect(page).toHaveTitle('opaque.jpg — OpenLR');
+  await expect(page).toHaveTitle('opaque.jpg — Magenta');
   expect(await errorBoxes()).toHaveLength(1);
 });
 
@@ -431,14 +431,14 @@ test('a second photo that cannot be read lets the first finish loading', async (
 
   await finishLoading();
 
-  await expect(page).toHaveTitle('opaque.jpg — OpenLR');
+  await expect(page).toHaveTitle('opaque.jpg — Magenta');
 });
 
 test('a photo larger than the GPU allows shows the size limit and keeps the current Document', async () => {
   await recordErrorBoxes();
   await stubOpenDialog(fixture('opaque.jpg'));
   await page.getByRole('button', { name: 'Open image' }).click();
-  await expect(page).toHaveTitle('opaque.jpg — OpenLR');
+  await expect(page).toHaveTitle('opaque.jpg — Magenta');
 
   await stubOpenDialog(fixture('too-wide.png')); // a valid 40000×1 PNG
   await clickFileOpen();
@@ -446,7 +446,7 @@ test('a photo larger than the GPU allows shows the size limit and keeps the curr
   const limit = await page.evaluate(async () => (await navigator.gpu.requestAdapter()).limits.maxTextureDimension2D);
   const reason = `the photo is larger than this computer's graphics card (GPU) can show. The limit is ${limit} pixels per side.`;
   await expect.poll(errorBoxes).toEqual([openFailedError('too-wide.png', reason)]);
-  await expect(page).toHaveTitle('opaque.jpg — OpenLR');
+  await expect(page).toHaveTitle('opaque.jpg — Magenta');
   const [r, , b] = await canvasPixel(-100, 0); // still opaque.jpg's orange half
   expect(r).toBeGreaterThan(200);
   expect(b).toBeLessThan(80);
@@ -456,7 +456,7 @@ test('running out of graphics memory shows an error and keeps the current Docume
   await recordErrorBoxes();
   await stubOpenDialog(fixture('opaque.jpg'));
   await page.getByRole('button', { name: 'Open image' }).click();
-  await expect(page).toHaveTitle('opaque.jpg — OpenLR');
+  await expect(page).toHaveTitle('opaque.jpg — Magenta');
 
   // A real shortage can't be caused reliably, so fake the GPU's report of one.
   await page.evaluate(() => {
@@ -467,7 +467,7 @@ test('running out of graphics memory shows an error and keeps the current Docume
 
   const reason = "there isn't enough graphics memory (VRAM) to show this photo.";
   await expect.poll(errorBoxes).toEqual([openFailedError('large.jpg', reason)]);
-  await expect(page).toHaveTitle('opaque.jpg — OpenLR');
+  await expect(page).toHaveTitle('opaque.jpg — Magenta');
   const [r, , b] = await canvasPixel(-100, 0); // still opaque.jpg's orange half
   expect(r).toBeGreaterThan(200);
   expect(b).toBeLessThan(80);
@@ -483,7 +483,7 @@ test('without WebGPU the Canvas says so and opening does nothing', async () => {
       return { canceled: true, filePaths: [] };
     };
   });
-  const message = page.getByText("This computer's graphics aren't supported. OpenLR needs WebGPU.");
+  const message = page.getByText("This computer's graphics aren't supported. Magenta needs WebGPU.");
 
   await expect(message).toBeVisible();
   await expect(page.getByRole('button', { name: 'Open image' })).toBeHidden();
@@ -492,7 +492,7 @@ test('without WebGPU the Canvas says so and opening does nothing', async () => {
   await clickFileOpen();
   await page.waitForTimeout(500); // long enough for the dialog to have been asked for
   expect(await electronApp.evaluate(() => globalThis.openDialogCalls)).toBe(0);
-  await expect(page).toHaveTitle('OpenLR');
+  await expect(page).toHaveTitle('Magenta');
   await expect(message).toBeVisible();
 });
 
@@ -533,7 +533,7 @@ const bluePatch = () => canvasPixel(100, 75);
 async function openPatches() {
   await stubOpenDialog(fixture('patches.png'));
   await page.getByRole('button', { name: 'Open image' }).click();
-  await expect(page).toHaveTitle('patches.png — OpenLR');
+  await expect(page).toHaveTitle('patches.png — Magenta');
 }
 
 test('the Adjustments are disabled and skipped by Tab until a Document is open', async () => {
@@ -632,7 +632,7 @@ test('opening another Document resets every Adjustment', async () => {
 
   await stubOpenDialog(fixture('opaque.jpg'));
   await clickFileOpen();
-  await expect(page).toHaveTitle('opaque.jpg — OpenLR');
+  await expect(page).toHaveTitle('opaque.jpg — Magenta');
 
   for (const [label, text] of Object.entries(defaults)) {
     await showPanelOf(label);
@@ -646,7 +646,7 @@ test('opening another Document resets every Adjustment', async () => {
 test('the Adjustments leave the checkerboard behind transparent pixels alone', async () => {
   await stubOpenDialog(fixture('transparent.png'));
   await page.getByRole('button', { name: 'Open image' }).click();
-  await expect(page).toHaveTitle('transparent.png — OpenLR');
+  await expect(page).toHaveTitle('transparent.png — Magenta');
   const before = await rowRuns(-190, -10);
 
   // Contrast is lowered because that's what brightens darks, and transparent pixels are black to the Adjustments.
@@ -1490,7 +1490,7 @@ const inFolder = (name) => test.info().outputPath(name);
 async function openFile(filePath) {
   await stubOpenDialog(filePath);
   await clickFileOpen();
-  await expect(page).toHaveTitle(`${path.basename(filePath)} — OpenLR`);
+  await expect(page).toHaveTitle(`${path.basename(filePath)} — Magenta`);
 }
 
 // Exports the open Document to `filePath` and waits until it's finished.

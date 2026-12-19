@@ -132,7 +132,7 @@ async function isSameFile(a, b) {
 // the bytes go to a temporary file next to it, and renaming that is a single step.
 // shortcut: quitting in the middle of a write can leave the temporary file behind, clean up on start if users report it.
 async function writeWhole(target, bytes, isWanted) {
-  const temporary = path.join(path.dirname(target), `.openlr-${randomUUID()}.tmp`);
+  const temporary = path.join(path.dirname(target), `.magenta-${randomUUID()}.tmp`);
   try {
     await fs.writeFile(temporary, bytes, { flush: true });
     if (isWanted()) await fs.rename(temporary, target);

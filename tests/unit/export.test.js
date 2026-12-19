@@ -8,7 +8,7 @@ const { createExporter } = require('../../src/main/export.js');
 // An exporter for beach.jpg in a temporary folder, with beach-edited.jpg already there and chosen in the save dialog.
 // Every error box shown is recorded in `errors`.
 async function setUp(t) {
-  const folder = await fs.mkdtemp(path.join(os.tmpdir(), 'openlr-'));
+  const folder = await fs.mkdtemp(path.join(os.tmpdir(), 'magenta-'));
   t.after(() => fs.rm(folder, { recursive: true }));
   await fs.writeFile(path.join(folder, 'beach.jpg'), 'original');
   await fs.writeFile(path.join(folder, 'beach-edited.jpg'), 'earlier export');

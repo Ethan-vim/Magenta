@@ -1,7 +1,7 @@
 // The renderer's only bridge to the main process.
 const { contextBridge, ipcRenderer } = require('electron');
 
-contextBridge.exposeInMainWorld('openlr', {
+contextBridge.exposeInMainWorld('magenta', {
   // Resolves to { id, name, bytes, cameraInfo } for the chosen file, or null if there's nothing to open: the user
   // cancelled, it couldn't be read, or a file picked later was ready first. `cameraInfo` is { iso, focalLength,
   // aperture, exposureTime }, each left out if the photo's EXIF doesn't have it.

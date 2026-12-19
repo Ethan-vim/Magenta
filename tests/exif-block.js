@@ -53,7 +53,7 @@ function buildExif({ littleEndian = true, orientation = 6, width = 4000, height 
   directory(8, [
     [0x0100, LONG, width], // ImageWidth, which some phones write
     [0x0101, LONG, height],
-    [0x010f, ASCII, text('OpenLR Cameras')],
+    [0x010f, ASCII, text('Magenta Cameras')],
     [0x0112, SHORT, orientation],
     [0x8769, LONG, 100], // where the next directory is
     [0x8825, LONG, 230], // and the GPS one

@@ -42,10 +42,10 @@ if (navigator.userAgent.includes('Mac')) {
 }
 
 document.getElementById('open-image').addEventListener('click', openDocument);
-window.openlr.onMenuOpen(openDocument);
+window.magenta.onMenuOpen(openDocument);
 exportButton.addEventListener('click', exportDocument);
-window.openlr.onMenuExport(exportDocument);
-revealButton.addEventListener('click', () => window.openlr.revealExport());
+window.magenta.onMenuExport(exportDocument);
+revealButton.addEventListener('click', () => window.magenta.revealExport());
 
 /** The ID of the newest file received, so a photo that finishes loading after a newer one arrived is dropped. */
 let newestId = null;
@@ -53,7 +53,7 @@ let newestId = null;
 async function openDocument() {
   await canvasReady;
   if (!pipeline) return;
-  const file = await window.openlr.openDocument();
+  const file = await window.magenta.openDocument();
   if (!file) return;
   newestId = file.id;
 
@@ -62,14 +62,14 @@ async function openDocument() {
   try {
     photo = await pipeline.load(file.bytes);
   } catch (error) {
-    if (file.id === newestId) window.openlr.reportDocumentOpenFailed(file.id, error.cause);
+    if (file.id === newestId) window.magenta.reportDocumentOpenFailed(file.id, error.cause);
     return;
   }
   if (file.id !== newestId) {
     photo.destroy();
     return;
   }
-  window.openlr.reportDocumentOpened(file.id);
+  window.magenta.reportDocumentOpened(file.id);
   const replaced = currentDocument;
   currentDocument = { name: file.name, photo, developSettings: defaultDevelopSettings(), cameraInfo: file.cameraInfo };
   showDocument();
@@ -77,7 +77,7 @@ async function openDocument() {
   if (replaced !== exportingDocument) replaced?.photo.destroy();
   inspector.open(currentDocument.developSettings);
 
-  document.title = `${file.name} — OpenLR`;
+  document.title = `${file.name} — Magenta`;
   inspectorPlaceholder.hidden = true;
   showExported(null);
   updateExportButton();
@@ -102,15 +102,15 @@ async function exportDocument() {
   exportingDocument = currentDocument;
   updateExportButton();
   try {
-    const chosen = await window.openlr.chooseExport();
+    const chosen = await window.magenta.chooseExport();
     if (!chosen) return;
     showExported(null);
     exportButton.textContent = 'Exporting…';
     const { photo, developSettings } = exportingDocument;
-    const exported = await window.openlr.writeExport(await pipeline.export(photo, developSettings, chosen.type));
+    const exported = await window.magenta.writeExport(await pipeline.export(photo, developSettings, chosen.type));
     if (exported) showExported(exported.name);
   } catch (error) {
-    window.openlr.reportExportFailed(error.cause);
+    window.magenta.reportExportFailed(error.cause);
   } finally {
     if (exportingDocument !== currentDocument) exportingDocument.photo.destroy();
     exportingDocument = null;
