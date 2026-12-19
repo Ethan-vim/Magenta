@@ -10,7 +10,7 @@ const { buildExif, jpegWithExif } = require('../exif-block.js');
 // Real files in a temporary folder, and fake dialogs: the user picks `picks` in order (null cancels),
 // and every error box shown is recorded in `errors`.
 async function setUp(t) {
-  const folder = await fs.mkdtemp(path.join(os.tmpdir(), 'openlr-'));
+  const folder = await fs.mkdtemp(path.join(os.tmpdir(), 'magenta-'));
   t.after(() => fs.rm(folder, { recursive: true }));
   for (const name of ['a.jpg', 'b.png', 'c.jpg']) await fs.writeFile(path.join(folder, name), `bytes of ${name}`);
 

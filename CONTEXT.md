@@ -1,4 +1,4 @@
-# OpenLR
+# Magenta
 
 An open-source desktop photo editor. This glossary names the things a user sees and works with.
 

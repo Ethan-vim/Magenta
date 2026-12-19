@@ -5,7 +5,7 @@ Status: Accepted
 
 ## Context
 
-OpenLR is a non-destructive photo editor: a Document is always its original pixels rendered through its Develop settings. Every slider move re-renders the photo, so rendering must keep up with a slider at about 60 updates per second. Almost every Adjustment (exposure, contrast, white balance, colour, curves, vignette) is a per-pixel calculation.
+Magenta is a non-destructive photo editor: a Document is always its original pixels rendered through its Develop settings. Every slider move re-renders the photo, so rendering must keep up with a slider at about 60 updates per second. Almost every Adjustment (exposure, contrast, white balance, colour, curves, vignette) is a per-pixel calculation.
 
 The app is built with Electron and plain JavaScript. We considered:
 

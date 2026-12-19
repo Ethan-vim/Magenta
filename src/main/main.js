@@ -4,7 +4,7 @@ const { createDocumentFile } = require('./document.js');
 const { createExporter } = require('./export.js');
 
 // Set by .claude/settings.json, so runs started by Claude don't take focus from what the user is doing.
-const inBackground = process.env.OPENLR_BACKGROUND === '1';
+const inBackground = process.env.MAGENTA_BACKGROUND === '1';
 const staysBehind = inBackground && process.platform === 'darwin';
 if (staysBehind) {
   app.setActivationPolicy('accessory');

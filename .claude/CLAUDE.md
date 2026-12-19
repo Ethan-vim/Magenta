@@ -13,7 +13,7 @@ Image processing runs on the GPU: WebGPU with WGSL shaders in the renderer, in 1
 
 ### Issue tracker
 
-Issues are tracked in GitHub Issues on `Ethan-vim/opensource-lr` via the `gh` CLI. See `docs/agents/issue-tracker.md`.
+Issues are tracked in GitHub Issues on `Ethan-vim/Magenta` via the `gh` CLI. See `docs/agents/issue-tracker.md`.
 
 ### Triage labels
 
@@ -27,4 +27,4 @@ Single-context: one `CONTEXT.md` and `docs/adr/` at the repo root. See `docs/age
 
 After implementing or changing ui changes.  Check for visual bugs or visual unlogical errors.  If it's a big error, acknowledge the human and do not commit.  If it's small enough for a simple change, change it and commit normally.
 
-`.claude/settings.json` sets `OPENLR_BACKGROUND=1`, so the app opens without taking focus and, on a Mac, behind all other windows with no Dock icon or menu bar. When the user wants to use the app themselves, start it with `OPENLR_BACKGROUND=0 npm start`.
+`.claude/settings.json` sets `MAGENTA_BACKGROUND=1`, so the app opens without taking focus and, on a Mac, behind all other windows with no Dock icon or menu bar. When the user wants to use the app themselves, start it with `MAGENTA_BACKGROUND=0 npm start`.
