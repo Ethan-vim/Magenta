@@ -7,11 +7,21 @@ const CANVAS_VIEW_FORMAT = 'bgra8unorm-srgb'; // makes the hardware encode linea
 const JPEG_QUALITY = 0.92;
 // The surroundings' blur radius for Highlights and Shadows, as a fraction of the photo's short side.
 const HIGHLIGHTS_SHADOWS_SCALE = 1 / 40;
+const CLARITY_SCALE = 1 / 60;
+// The variance, in stops², above which the surroundings keep an edge: about 0.3 stops either way for Highlights and
+// Shadows. Clarity's keeps only edges of about a stop, or it would leave most mid-scale detail alone.
+const EDGE_VARIANCE = 0.1;
+const CLARITY_EDGE_VARIANCE = 1;
+// Texture's, small enough for skin and fabric.
+const TEXTURE_SCALE = 1 / 300;
+// Dehaze's dark channel's, coarser, as haze varies with distance rather than detail.
+const DEHAZE_SCALE = 1 / 20;
 // The guided filter's least blur radius in pixels of its working size: 1/40 of the 256 px Highlights and Shadows use.
 const SURROUNDINGS_RADIUS = 6.4;
 // Its sums of squares need more precision than ADR 0001's half floats have. Only kept while the photo opens.
 const SUMS_FORMAT = 'rgba32float';
 const SURROUNDINGS_FORMAT = 'rgba16float';
+const DETAIL_FORMAT = 'rgba16float'; // the detail pre-pass's copies of the photo
 // The Histogram's 4 channels × 256 bins, each a 64-bit count in two 32-bit words, in pixels × 255.
 const HISTOGRAM_BINS = 256;
 const HISTOGRAM_SIZE = 4 * HISTOGRAM_BINS * 2 * 4;
@@ -23,7 +33,11 @@ const HISTOGRAM_TILE = 64; // the side of the square each workgroup counts
  * @property {number} height
  * @property {GPUTexture} texture its premultiplied pixels, with mips
  * @property {GPUTexture} surroundings what Highlights and Shadows compare each pixel with (see develop.wgsl)
- * @property {() => void} destroy frees both
+ * @property {GPUTexture} claritySurroundings what Clarity compares each pixel with
+ * @property {GPUTexture} fineSurroundings what Texture compares each pixel with
+ * @property {GPUTexture} darkChannel how hazy Dehaze finds each area (see develop.wgsl)
+ * @property {GPUBuffer} haze Dehaze's haze colour, as a uniform
+ * @property {() => void} destroy frees them all
  */
 
 /** Starts WebGPU. Resolves to null if this computer doesn't support it. */
@@ -37,11 +51,11 @@ export async function createPipeline() {
 
   const code = await (await fetch('develop.wgsl')).text();
   const module = device.createShaderModule({ code });
-  const renderPipeline = (entryPoint, format) =>
+  const renderPipeline = (entryPoint, format, constants) =>
     device.createRenderPipeline({
       layout: 'auto',
       vertex: { module },
-      fragment: { module, entryPoint, targets: [{ format }] },
+      fragment: { module, entryPoint, targets: [{ format }], constants },
     });
   const premultiply = renderPipeline('premultiply', PHOTO_FORMAT);
   const downsample = renderPipeline('downsample', PHOTO_FORMAT);
@@ -50,6 +64,12 @@ export async function createPipeline() {
     renderPipeline('surroundingsDown', SUMS_FORMAT),
     renderPipeline('coefficientsAcross', SUMS_FORMAT),
     renderPipeline('coefficientsDown', SURROUNDINGS_FORMAT),
+  ];
+  const reduceNoise = renderPipeline('reduceNoise', DETAIL_FORMAT);
+  const sharpen = renderPipeline('sharpen', DETAIL_FORMAT);
+  const darkChannelPasses = [
+    renderPipeline('surroundingsAcross', SUMS_FORMAT, { DARK_CHANNEL: 1 }),
+    ...surroundingsPasses.slice(1),
   ];
   const develop = renderPipeline('develop', CANVAS_VIEW_FORMAT);
   // JPEG has no transparency, so there the photo goes on white.
@@ -65,9 +85,9 @@ export async function createPipeline() {
 
   const sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear' });
   // The Uniforms struct in develop.wgsl: the Canvas's 13 numbers (checker colours, origin, square size, Clipping
-  // overlay), then one per Adjustment, padded to a multiple of 16 bytes.
+  // overlay), then one per Adjustment, then the photo's width and height, padded to a multiple of 16 bytes.
   const canvasUniformCount = 13;
-  const uniformsSize = Math.ceil((canvasUniformCount + ADJUSTMENTS.length) / 4) * 16;
+  const uniformsSize = Math.ceil((canvasUniformCount + ADJUSTMENTS.length + 2) / 4) * 16;
   const uniforms = device.createBuffer({ size: uniformsSize, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
 
   // Runs `pipeline` from the `source` view into the `target` view, clearing the target outside `viewport`.
@@ -88,63 +108,120 @@ export async function createPipeline() {
     pass.end();
   }
 
-  // Makes the surroundings (see develop.wgsl) of a photo's `texture`, blurred over `scale` of its short side. Submit
-  // the texture's mips first, as this reads one. The caller destroys the texture this returns.
-  function buildSurroundings(texture, scale) {
+  // Makes the surroundings (see develop.wgsl) of a photo's `texture`, blurred over `scale` of its short side, keeping
+  // edges whose variance passes `edgeVariance`, through `passes`. Submit the texture's mips first, as this reads one.
+  // The caller destroys the texture this returns.
+  function buildSurroundings(texture, scale, edgeVariance = EDGE_VARIANCE, passes = surroundingsPasses) {
     const { width, height } = texture;
     const level = surroundingsLevel(width, height, scale);
     const reduced = [Math.max(1, width >> level), Math.max(1, height >> level)];
     const usage = GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT;
     const [sums, otherSums] = [0, 1].map(() => device.createTexture({ size: reduced, format: SUMS_FORMAT, usage }));
     const surroundings = device.createTexture({ size: reduced, format: SURROUNDINGS_FORMAT, usage });
-    const scaleBuffer = device.createBuffer({ size: 4, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
-    device.queue.writeBuffer(scaleBuffer, 0, new Float32Array([scale]));
-    const extraEntries = [{ binding: 6, resource: { buffer: scaleBuffer } }];
+    const blurBuffer = device.createBuffer({ size: 8, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    device.queue.writeBuffer(blurBuffer, 0, new Float32Array([scale, edgeVariance]));
+    const extraEntries = [{ binding: 6, resource: { buffer: blurBuffer } }];
     // Each pass reads what the one before it wrote.
     const chain = [
       texture.createView({ baseMipLevel: level, mipLevelCount: 1 }),
       ...[sums, otherSums, sums, surroundings].map((t) => t.createView()),
     ];
     const encoder = device.createCommandEncoder();
-    surroundingsPasses.forEach((pass, i) => renderPass(encoder, pass, chain[i], chain[i + 1], { extraEntries }));
+    passes.forEach((pass, i) => renderPass(encoder, pass, chain[i], chain[i + 1], { extraEntries }));
     device.queue.submit([encoder.finish()]);
     sums.destroy();
     otherSums.destroy();
-    scaleBuffer.destroy();
+    blurBuffer.destroy();
     return surroundings;
+  }
+
+  // Measures Dehaze's haze colour (see hazeColour()) on the mip level of `texture` that its dark channel works on.
+  // Resolves to a uniform buffer of it, as linear [r, g, b, 1], which the caller destroys.
+  async function measureHaze(texture) {
+    const level = surroundingsLevel(texture.width, texture.height, DEHAZE_SCALE);
+    const [width, height] = [Math.max(1, texture.width >> level), Math.max(1, texture.height >> level)];
+    const bytesPerRow = Math.ceil((width * 4) / 256) * 256;
+    const readable = device.createBuffer({ size: bytesPerRow * height, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+    const encoder = device.createCommandEncoder();
+    encoder.copyTextureToBuffer({ texture, mipLevel: level }, { buffer: readable, bytesPerRow }, [width, height]);
+    device.queue.submit([encoder.finish()]);
+    try {
+      await readable.mapAsync(GPUMapMode.READ);
+      const colour = hazeColour(new Uint8Array(readable.getMappedRange()), width, height, bytesPerRow);
+      const haze = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+      device.queue.writeBuffer(haze, 0, new Float32Array([...colour, 1]));
+      return haze;
+    } finally {
+      readable.destroy();
+    }
   }
 
   // Writes the Uniforms, `canvasValues` for the Canvas's numbers before the Develop settings, and returns the bind
   // group entries that developed() in develop.wgsl needs besides the photo and sampler. Submit before writing again.
   function developEntries(photo, developSettings, canvasValues) {
     const adjustments = ADJUSTMENTS.map(({ key }) => developSettings[key]);
-    device.queue.writeBuffer(uniforms, 0, new Float32Array([...canvasValues, ...adjustments]));
+    device.queue.writeBuffer(uniforms, 0, new Float32Array([...canvasValues, ...adjustments, photo.width, photo.height]));
     return [
       { binding: 2, resource: { buffer: uniforms } },
       { binding: 3, resource: photo.surroundings.createView() },
+      { binding: 7, resource: photo.claritySurroundings.createView() },
+      { binding: 8, resource: photo.fineSurroundings.createView() },
+      { binding: 9, resource: photo.darkChannel.createView() },
+      { binding: 10, resource: { buffer: photo.haze } },
     ];
   }
 
-  // Runs `pipeline`, which uses the Uniforms: `canvasValues` for the Canvas's numbers before the Develop settings.
-  function renderDocument(pipeline, photo, developSettings, canvasValues, target, viewport) {
+  // The detail pre-pass (see develop.wgsl). Encodes a copy of `photo`, `size` ([w, h]) big, cleaned while Noise
+  // reduction is on, then a sharpened copy of that while Sharpening is. Returns the copies, for the caller to destroy
+  // once submitted, and the last one, or the photo's own texture, for the develop step to read in its place. Reads the
+  // Uniforms, so write them before submitting.
+  function detailed(encoder, photo, developSettings, size) {
+    const { noiseReductionLuminance, noiseReductionColor, sharpeningAmount } = developSettings;
+    const passes = [];
+    if (noiseReductionLuminance || noiseReductionColor) passes.push(reduceNoise);
+    if (sharpeningAmount) passes.push(sharpen);
+    const usage = GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT;
+    const extraEntries = [{ binding: 2, resource: { buffer: uniforms } }];
+    const copies = [];
+    let source = photo.texture;
+    for (const pipeline of passes) {
+      const copy = device.createTexture({ size, format: DETAIL_FORMAT, usage });
+      renderPass(encoder, pipeline, source.createView(), copy.createView(), { extraEntries });
+      copies.push(copy);
+      source = copy;
+    }
+    return { source, copies };
+  }
+
+  // Runs `pipeline`, which uses the Uniforms: `canvasValues` for the Canvas's numbers before the Develop settings. The
+  // detail pre-pass works at `size` ([w, h]).
+  function renderDocument(pipeline, photo, developSettings, canvasValues, target, size, viewport) {
     const extraEntries = developEntries(photo, developSettings, canvasValues);
     const encoder = device.createCommandEncoder();
-    renderPass(encoder, pipeline, photo.texture.createView(), target, { viewport, extraEntries });
+    const { source, copies } = detailed(encoder, photo, developSettings, size);
+    renderPass(encoder, pipeline, source.createView(), target, { viewport, extraEntries });
     device.queue.submit([encoder.finish()]);
+    for (const copy of copies) copy.destroy();
   }
 
   // Runs `pipeline` over `photo` through `developSettings` in `workgroups` ([x, y]), with `canvasValues` for the
   // Canvas's numbers. It writes `size` bytes to binding `binding`, which this resolves to.
+  // shortcut: runs the detail pre-pass over the whole photo at full resolution each time, even to read one pixel; keep
+  // its copy between calls, or clean only around the pixel, if the Histogram or the RGB values lag on large photos.
   async function compute(pipeline, photo, developSettings, canvasValues, workgroups, binding, size) {
+    // The pre-pass's copies are bigger than the photo's own texture; if they don't fit, the GPU skips the work and the
+    // result would read as zeros, so fail instead.
+    device.pushErrorScope('out-of-memory');
     const output = device.createBuffer({ size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
     const readable = device.createBuffer({ size, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+    const encoder = device.createCommandEncoder();
+    const { source, copies } = detailed(encoder, photo, developSettings, [photo.width, photo.height]);
     const entries = [
-      { binding: 0, resource: photo.texture.createView() },
+      { binding: 0, resource: source.createView() },
       { binding: 1, resource: sampler },
       ...developEntries(photo, developSettings, canvasValues),
       { binding, resource: { buffer: output } },
     ];
-    const encoder = device.createCommandEncoder();
     const pass = encoder.beginComputePass();
     pass.setPipeline(pipeline);
     pass.setBindGroup(0, device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries }));
@@ -153,8 +230,12 @@ export async function createPipeline() {
     encoder.copyBufferToBuffer(output, 0, readable, 0, size);
     // Submitted before anything is awaited, so the photo may be destroyed meanwhile.
     device.queue.submit([encoder.finish()]);
+    for (const copy of copies) copy.destroy();
+    // Popped before anything is awaited, so it holds only this call's errors, not those of another running meanwhile.
+    const memoryError = device.popErrorScope();
     try {
       await readable.mapAsync(GPUMapMode.READ);
+      if (await memoryError) throw new Error('Out of graphics memory', { cause: { reason: 'out-of-memory' } });
       return readable.getMappedRange().slice(0);
     } finally {
       output.destroy();
@@ -200,7 +281,12 @@ export async function createPipeline() {
       bitmap.close();
 
       const mipLevelCount = Math.floor(Math.log2(Math.max(width, height))) + 1;
-      const texture = device.createTexture({ size, format: PHOTO_FORMAT, usage, mipLevelCount });
+      const texture = device.createTexture({
+        size,
+        format: PHOTO_FORMAT,
+        usage: usage | GPUTextureUsage.COPY_SRC, // for measureHaze()
+        mipLevelCount,
+      });
       const level = (baseMipLevel) => texture.createView({ baseMipLevel, mipLevelCount: 1 });
       const encoder = device.createCommandEncoder();
       renderPass(encoder, premultiply, original.createView(), level(0));
@@ -209,20 +295,42 @@ export async function createPipeline() {
       original.destroy();
 
       const surroundings = buildSurroundings(texture, HIGHLIGHTS_SHADOWS_SCALE);
+      const claritySurroundings = buildSurroundings(texture, CLARITY_SCALE, CLARITY_EDGE_VARIANCE);
+      const fineSurroundings = buildSurroundings(texture, TEXTURE_SCALE);
+      const darkChannel = buildSurroundings(texture, DEHAZE_SCALE, EDGE_VARIANCE, darkChannelPasses);
+      // Short of memory, this fails too; the error scope below tells that apart from other failures.
+      let haze, hazeError;
+      try {
+        haze = await measureHaze(texture);
+      } catch (error) {
+        hazeError = error;
+      }
 
       const photo = {
         width,
         height,
         texture,
         surroundings,
+        claritySurroundings,
+        fineSurroundings,
+        darkChannel,
+        haze,
         destroy() {
           texture.destroy();
           surroundings.destroy();
+          claritySurroundings.destroy();
+          fineSurroundings.destroy();
+          darkChannel.destroy();
+          haze?.destroy();
         },
       };
       if (await device.popErrorScope()) {
         photo.destroy();
         throw new Error('Out of graphics memory', { cause: { reason: 'out-of-memory' } });
+      }
+      if (hazeError) {
+        photo.destroy();
+        throw hazeError;
       }
       return photo;
     },
@@ -233,11 +341,13 @@ export async function createPipeline() {
      * says.
      */
     draw(context, photo, developSettings, viewport, checker, clippingOverlay) {
-      const [x, y] = viewport;
+      const [x, y, w, h] = viewport;
       const { shadows, highlights } = clippingOverlay;
       const values = [...linear(checker.light), 1, ...linear(checker.dark), 1, x, y, checker.size, +shadows, +highlights];
       const target = context.getCurrentTexture().createView({ format: CANVAS_VIEW_FORMAT });
-      renderDocument(develop, photo, developSettings, values, target, viewport);
+      // The pre-pass at the size shown, but never past the photo's own.
+      const size = [Math.max(1, Math.min(w, photo.width)), Math.max(1, Math.min(h, photo.height))];
+      renderDocument(develop, photo, developSettings, values, target, size, viewport);
     },
 
     /**
@@ -250,7 +360,7 @@ export async function createPipeline() {
       const context = configure(surface);
       const target = context.getCurrentTexture().createView();
       const noCheckerboard = new Array(canvasUniformCount).fill(0);
-      renderDocument(exportPipelines[type], photo, developSettings, noCheckerboard, target);
+      renderDocument(exportPipelines[type], photo, developSettings, noCheckerboard, target, [photo.width, photo.height]);
       // Both start before anything is awaited, while the canvas still holds what was drawn.
       const [memoryError, file] = await Promise.allSettled([
         device.popErrorScope(),
@@ -302,10 +412,47 @@ export function surroundingsLevel(width, height, scale) {
   return Math.max(0, Math.floor(Math.log2((Math.min(width, height) * scale) / SURROUNDINGS_RADIUS)));
 }
 
+/**
+ * The haze colour (He, Sun and Tang's atmospheric light), as linear [r, g, b]: the mean of the haziest 0.1% of a
+ * reduced mip level's pixels, that is those whose darkest channel is brightest. `bytes` are the level's sRGB-encoded,
+ * premultiplied pixels, `width` × `height` in rows of `bytesPerRow`. Transparent pixels don't count; with none opaque
+ * it is white.
+ */
+export function hazeColour(bytes, width, height, bytesPerRow) {
+  const colours = new Float32Array(width * height * 3);
+  const darkest = new Float32Array(width * height);
+  let count = 0;
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const i = y * bytesPerRow + x * 4;
+      const alpha = bytes[i + 3] / 255;
+      if (alpha === 0) continue;
+      for (let c = 0; c < 3; c++) colours[count * 3 + c] = SRGB_LEVELS[bytes[i + c]] / alpha;
+      darkest[count] = Math.min(colours[count * 3], colours[count * 3 + 1], colours[count * 3 + 2]);
+      count++;
+    }
+  }
+  if (count === 0) return [1, 1, 1];
+  // The darkest channel of the least hazy pixel among the haziest 0.1%; ties with it count too.
+  const cutOff = darkest.slice(0, count).sort()[count - Math.ceil(count / 1000)];
+  const sum = [0, 0, 0];
+  let haziest = 0;
+  for (let p = 0; p < count; p++) {
+    if (darkest[p] < cutOff) continue;
+    for (let c = 0; c < 3; c++) sum[c] += colours[p * 3 + c];
+    haziest++;
+  }
+  return sum.map((total) => total / haziest);
+}
+
 // The linear-light [r, g, b] of a #rrggbb colour.
 function linear(hex) {
-  return [1, 3, 5].map((i) => {
-    const value = parseInt(hex.slice(i, i + 2), 16) / 255;
-    return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
-  });
+  return [1, 3, 5].map((i) => decodeSrgb(parseInt(hex.slice(i, i + 2), 16) / 255));
 }
+
+function decodeSrgb(value) {
+  return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+}
+
+// The linear value of each 8-bit sRGB level.
+const SRGB_LEVELS = Float32Array.from({ length: 256 }, (_, level) => decodeSrgb(level / 255));
