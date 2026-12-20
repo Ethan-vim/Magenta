@@ -19,6 +19,8 @@ struct Uniforms {
   blacks: f32, // -100…100
   vibrance: f32, // -100…100
   saturation: f32, // -100…100
+  noiseReductionLuminance: f32, // 0…100
+  noiseReductionColor: f32, // 0…100
   vignetteAmount: f32, // -100…100, darker to lighter edges
   vignetteMidpoint: f32, // 0…100, lower reaches further into the middle
   vignetteRoundness: f32, // -100…100, rounded rectangle to circle
@@ -140,6 +142,83 @@ fn surroundingLogLuminance(uv: vec2f, original: vec3f, colour: vec3f) -> f32 {
   // pixel's own amount, which is the surroundings' too unless White balance meets colours that differ nearby.
   // shortcut: White balance moves the blur a little wrongly across colour edges, blur its effect too if that shows.
   return blurred + log2(max(luminance(colour), 1e-8) / max(luminance(original), 1e-8));
+}
+
+// The detail pre-pass: Noise reduction, before every other Adjustment, on the original pixels. It writes a cleaned copy
+// of the photo that developed() then reads in their place; pipeline.js skips it while both sliders are 0. Distances are
+// in photo pixels: on a shrunk Canvas the copy is the size shown, read from the mip level shown, so the smoothing
+// mostly vanishes there, as it does in a shrunk Export. Neighbours count by their alpha, so transparent ones don't
+// darken or lighten a pixel, and each pixel keeps its own alpha.
+
+const NOISE_RADIUS = 2; // Luminance compares a 5 × 5 square of neighbours
+const NOISE_FALLOFF = 1.5; // the Gaussian falloff of their weight with distance, in photo px
+// At Luminance 100, how much a neighbour's perceptual brightness (0…1) may differ before it stops counting.
+const NOISE_DIFFERENCE = 0.1;
+const COLOUR_SPACING = 4.0; // at Color 100, the photo px between its 3 × 3 samples of the colour around
+// Color's NOISE_DIFFERENCE, tighter because its samples are averages of areas that may straddle an edge.
+const COLOUR_DIFFERENCE = 0.05;
+// shortcut: load() makes each mip level with one bilinear sample per pixel, which skips rows or columns of a level with
+// an odd size, so Color blurs a little unevenly on photos whose sides aren't multiples of 4; average them if it shows.
+
+// A colour at luminance 1, the same for a pixel and its premultiplied value. Black counts as grey.
+fn colourOf(colour: vec3f) -> vec3f {
+  let brightness = luminance(colour);
+  return select(vec3f(1), colour / brightness, brightness > 0);
+}
+
+// A premultiplied pixel's perceptual brightness, 0…1, as Grain takes it.
+fn perceptual(pixel: vec4f) -> f32 {
+  return pow(luminance(pixel.rgb) / max(pixel.a, 0.00001), 1 / 2.2);
+}
+
+// How much a neighbour counts by how far its perceptual brightness is from this pixel's, in units of `difference`.
+fn alike(neighbour: vec4f, own: f32, difference: f32) -> f32 {
+  let apart = (perceptual(neighbour) - own) / difference;
+  return exp(-apart * apart / 2);
+}
+
+@fragment
+fn reduceNoise(in: Varyings) -> @location(0) vec4f {
+  let size = vec2f(textureDimensions(source));
+  let shownLevel = max(log2(abs(dpdx(in.uv.x)) * size.x), 0); // 0 at full size
+  let photo = textureSample(source, sourceSampler, in.uv);
+  var brightness = luminance(photo.rgb) / max(photo.a, 0.00001);
+  let own = perceptual(photo);
+
+  // Luminance: the weighted mean brightness of the neighbours whose perceptual brightness is close to this pixel's,
+  // so an edge between two brightnesses stays sharp (a bilateral filter).
+  if (uniforms.noiseReductionLuminance > 0) {
+    let difference = NOISE_DIFFERENCE * uniforms.noiseReductionLuminance / 100;
+    var sums = vec2f(0); // of weight × alpha × brightness, and of weight × alpha
+    for (var y = -NOISE_RADIUS; y <= NOISE_RADIUS; y++) {
+      for (var x = -NOISE_RADIUS; x <= NOISE_RADIUS; x++) {
+        let offset = vec2f(f32(x), f32(y));
+        let neighbour = textureSample(source, sourceSampler, in.uv + offset / size);
+        let weight = exp(-dot(offset, offset) / (2 * NOISE_FALLOFF * NOISE_FALLOFF)) * alike(neighbour, own, difference);
+        sums += weight * vec2f(luminance(neighbour.rgb), neighbour.a);
+      }
+    }
+    brightness = sums.x / max(sums.y, 0.00001);
+  }
+
+  // Color: the mean colour of the area around, at this pixel's own brightness. Each of the 3 × 3 samples is from the
+  // mip level whose pixels are as wide as the gaps between them, so together they cover the area evenly. Each counts by
+  // its alpha, and less the more its brightness differs, as in Luminance, so a bright colour doesn't bleed across an
+  // edge into a darker one.
+  var colour = colourOf(photo.rgb);
+  if (uniforms.noiseReductionColor > 0) {
+    let spacing = COLOUR_SPACING * uniforms.noiseReductionColor / 100;
+    let level = max(log2(max(spacing, 1)), shownLevel);
+    var sum = vec3f(0);
+    for (var y = -1; y <= 1; y++) {
+      for (var x = -1; x <= 1; x++) {
+        let sample = textureSampleLevel(source, sourceSampler, in.uv + vec2f(f32(x), f32(y)) * spacing / size, level);
+        sum += alike(sample, own, COLOUR_DIFFERENCE) * sample.a * colourOf(sample.rgb);
+      }
+    }
+    colour = colourOf(sum);
+  }
+  return vec4f(colour * brightness * photo.a, photo.a);
 }
 
 // One of the photo's pixels through the Develop settings, without its alpha. The Canvas and Export share this,
@@ -286,6 +365,8 @@ fn develop(in: Varyings) -> @location(0) vec4f {
 // among them, so this checks one photo pixel at full resolution instead.
 // shortcut: checks one photo pixel per Canvas pixel, so clipped ones scattered among many show only in part, check them
 // all if users notice. A pixel clipped at both ends (in different channels) shows as highlights.
+// shortcut: with Noise reduction on, a shrunk Canvas reads the pre-pass's copy at the size shown, so this checks its
+// pixels rather than full-resolution ones; clean a full-size copy for the overlay if users notice the difference.
 fn clippingMark(uv: vec2f, colour: vec3f) -> vec3f {
   let size = textureDimensions(source);
   let at = min(vec2u(uv * vec2f(size)), size - 1);

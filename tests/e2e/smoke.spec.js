@@ -504,6 +504,7 @@ const exposureBox = () => box('Exposure');
 // Every Adjustment, top to bottom, with what its number box shows by default.
 const defaults = {
   Temp: '0', Tint: '0', Exposure: '0.00', Contrast: '0', Highlights: '0', Shadows: '0', Whites: '0', Blacks: '0', Vibrance: '0', Saturation: '0',
+  'Noise Reduction Luminance': '0', 'Noise Reduction Color': '0',
   'Vignette Amount': '0', 'Vignette Midpoint': '50', 'Vignette Roundness': '0', 'Vignette Feather': '50',
   'Grain Amount': '0', 'Grain Size': '25', 'Grain Roughness': '50',
 };
@@ -511,7 +512,7 @@ const defaults = {
 const defaultValue = (label) => String(Number(defaults[label]));
 
 // The Panel each Adjustment is in.
-const panelOf = (label) => (label.startsWith('Vignette') || label.startsWith('Grain') ? 'Effects' : 'Basic');
+const panelOf = (label) => (/^(Noise Reduction|Vignette|Grain)/.test(label) ? 'Effects' : 'Basic');
 const panelMenu = () => page.getByRole('combobox', { name: 'Panel' });
 async function showPanelOf(label) {
   await panelMenu().selectOption(panelOf(label));
@@ -574,7 +575,7 @@ test('the Panel menu shows Basic or Effects, one Panel of Adjustments at a time'
   expect(await panelMenu().boundingBox()).toEqual(menuBox); // stays put while the sliders scroll
 
   await panelMenu().selectOption('Effects'); // works before a Document is open
-  await expect(headings).toHaveText(['Vignette', 'Grain']);
+  await expect(headings).toHaveText(['Noise Reduction', 'Vignette', 'Grain']);
   await expect(slider('Exposure')).toBeHidden();
   await expect(slider('Vignette Amount')).toBeVisible();
 
@@ -651,7 +652,7 @@ test('the Adjustments leave the checkerboard behind transparent pixels alone', a
 
   // Contrast is lowered because that's what brightens darks, and transparent pixels are black to the Adjustments.
   // +Blacks and +Shadows too, as they lift black.
-  for (const [label, text] of [['Temp', '100'], ['Tint', '100'], ['Exposure', '5'], ['Contrast', '-100'], ['Highlights', '-100'], ['Shadows', '100'], ['Whites', '100'], ['Blacks', '100'], ['Vibrance', '100'], ['Saturation', '100'], ['Vignette Amount', '100'], ['Vignette Midpoint', '0'], ['Vignette Roundness', '-100'], ['Vignette Feather', '0'], ['Grain Amount', '100'], ['Grain Size', '0'], ['Grain Roughness', '100']]) {
+  for (const [label, text] of [['Temp', '100'], ['Tint', '100'], ['Exposure', '5'], ['Contrast', '-100'], ['Highlights', '-100'], ['Shadows', '100'], ['Whites', '100'], ['Blacks', '100'], ['Vibrance', '100'], ['Saturation', '100'], ['Noise Reduction Luminance', '100'], ['Noise Reduction Color', '100'], ['Vignette Amount', '100'], ['Vignette Midpoint', '0'], ['Vignette Roundness', '-100'], ['Vignette Feather', '0'], ['Grain Amount', '100'], ['Grain Size', '0'], ['Grain Roughness', '100']]) {
     await enter(label, text);
     await expect(slider(label)).not.toHaveValue(defaultValue(label));
   }
@@ -904,6 +905,76 @@ test('Grain makes neighbouring pixels of a flat grey differ, the same each time 
     await enter(label, text);
     expect(await greyRow()).not.toEqual(grainy);
   }
+});
+
+// A `width` × `height` patch of 1 px rects at (x, y) for openDrawn(), each the [r, g, b] `colour(random)` gives, with
+// `random` the same numbers from 0 to 1 every run (Park and Miller's).
+function noisyPatch([x, y, width, height], colour) {
+  let state = 1;
+  const random = () => (state = (state * 48271) % 2147483647) / 2147483647;
+  return Array.from({ length: width * height }, (_, i) => [x + (i % width), y + Math.floor(i / width), 1, 1, `rgb(${colour(random)})`]);
+}
+
+// The standard deviation of the red levels along a stretch of a row, as rowRuns() takes it.
+async function redDeviation(fromDx, toDx, dy) {
+  const { runs } = await rowRuns(fromDx, toDx, dy);
+  const reds = runs.flatMap(({ rgba, length }) => Array(length).fill(rgba[0]));
+  const mean = reds.reduce((sum, red) => sum + red, 0) / reds.length;
+  return Math.sqrt(reds.reduce((sum, red) => sum + (red - mean) ** 2, 0) / reds.length);
+}
+
+// The Rec.709 luminance, in linear light, of an sRGB pixel.
+function linearLuminance(pixel) {
+  const [r, g, b] = pixel.slice(0, 3).map((level) => {
+    const value = level / 255;
+    return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+test('Noise Reduction Luminance makes noisy flat grey flatter and keeps a sharp edge sharp', async () => {
+  // Grey noise from 104 to 152 left of the centre, and a dark and a light grey meeting 100 px right of it.
+  const noise = noisyPatch([40, 130, 120, 40], (random) => Array(3).fill(Math.round(104 + 48 * random())));
+  await openDrawn('noisy.png', [[0, 0, 400, 300, '#808080'], ...noise, [200, 0, 100, 300, '#404040'], [300, 0, 100, 300, '#c0c0c0']]);
+  const noisy = await redDeviation(-150, -50, 0);
+  const edge = async () => [await canvasPixel(99, 0), await canvasPixel(101, 0)];
+  const [dark, light] = await edge();
+
+  await enter('Noise Reduction Luminance', '100');
+
+  await expect(box('Noise Reduction Luminance')).toHaveValue('100');
+  expect(await redDeviation(-150, -50, 0)).toBeLessThan(noisy / 2);
+  const [darkAfter, lightAfter] = await edge();
+  expectClose(darkAfter, dark, 2);
+  expectClose(lightAfter, light, 2);
+});
+
+test('Noise Reduction Color removes coloured speckles without changing brightness', async () => {
+  // 4 px speckles of red, green and blue every 16 px over mid grey. A red one is under the point read.
+  const colours = ['#d05050', '#50b050', '#6060e0'];
+  const speckles = Array.from({ length: 25 * 19 }, (_, i) => [2 + 16 * (i % 25), 4 + 16 * Math.floor(i / 25), 4, 4, colours[i % 3]]);
+  await openDrawn('speckles.png', [[0, 0, 400, 300, '#808080'], ...speckles]);
+  const colourfulness = ([r, g, b]) => Math.max(r, g, b) - Math.min(r, g, b);
+  const speckle = await canvasPixel(-100, 0);
+
+  await enter('Noise Reduction Color', '100');
+
+  const after = await canvasPixel(-100, 0);
+  expect(colourfulness(after)).toBeLessThan(colourfulness(speckle) / 3);
+  expect(Math.abs(linearLuminance(after) / linearLuminance(speckle) - 1)).toBeLessThan(0.03);
+});
+
+test('Noise Reduction Color keeps a bright colour from bleeding across an edge into a darker one', async () => {
+  // A strong red meeting a light tan at the centre; the points read are 3 px either side of the edge.
+  await openDrawn('edge.png', [[0, 0, 200, 300, '#c23b2e'], [200, 0, 200, 300, '#d9b38c']]);
+  const sides = async () => [await canvasPixel(-3, 0), await canvasPixel(3, 0)];
+  const [red, tan] = await sides();
+
+  await enter('Noise Reduction Color', '100');
+
+  const [redAfter, tanAfter] = await sides();
+  expectClose(redAfter, red, 6);
+  expectClose(tanAfter, tan, 6);
 });
 
 test('Saturation makes colours more vivid, or turns the Document black and white', async () => {
@@ -1561,7 +1632,7 @@ test('a photo bigger than the Canvas exports at full resolution', async () => {
 
 test('the exported file matches the Canvas, with every Adjustment changed', async () => {
   await openPatches();
-  const changes = [['Temp', '40'], ['Tint', '-30'], ['Exposure', '-0.7'], ['Contrast', '25'], ['Highlights', '-30'], ['Shadows', '40'], ['Whites', '30'], ['Blacks', '-20'], ['Vibrance', '50'], ['Saturation', '-40'], ['Vignette Amount', '-60'], ['Vignette Midpoint', '30'], ['Vignette Roundness', '40'], ['Vignette Feather', '70'], ['Grain Amount', '30'], ['Grain Size', '100'], ['Grain Roughness', '70']];
+  const changes = [['Temp', '40'], ['Tint', '-30'], ['Exposure', '-0.7'], ['Contrast', '25'], ['Highlights', '-30'], ['Shadows', '40'], ['Whites', '30'], ['Blacks', '-20'], ['Vibrance', '50'], ['Saturation', '-40'], ['Noise Reduction Luminance', '60'], ['Noise Reduction Color', '50'], ['Vignette Amount', '-60'], ['Vignette Midpoint', '30'], ['Vignette Roundness', '40'], ['Vignette Feather', '70'], ['Grain Amount', '30'], ['Grain Size', '100'], ['Grain Roughness', '70']];
   for (const [label, text] of changes) {
     await enter(label, text);
   }
@@ -2162,7 +2233,7 @@ test('changing an Adjustment while hovering updates the values', async () => {
 
 test('the values match the same pixel in an exported PNG, with every Adjustment changed', async () => {
   await openPatches();
-  const changes = [['Temp', '40'], ['Tint', '-30'], ['Exposure', '-0.7'], ['Contrast', '25'], ['Highlights', '-30'], ['Shadows', '40'], ['Whites', '30'], ['Blacks', '-20'], ['Vibrance', '50'], ['Saturation', '-40'], ['Vignette Amount', '-60'], ['Vignette Midpoint', '30'], ['Vignette Roundness', '40'], ['Vignette Feather', '70'], ['Grain Amount', '30'], ['Grain Size', '100'], ['Grain Roughness', '70']];
+  const changes = [['Temp', '40'], ['Tint', '-30'], ['Exposure', '-0.7'], ['Contrast', '25'], ['Highlights', '-30'], ['Shadows', '40'], ['Whites', '30'], ['Blacks', '-20'], ['Vibrance', '50'], ['Saturation', '-40'], ['Noise Reduction Luminance', '60'], ['Noise Reduction Color', '50'], ['Vignette Amount', '-60'], ['Vignette Midpoint', '30'], ['Vignette Roundness', '40'], ['Vignette Feather', '70'], ['Grain Amount', '30'], ['Grain Size', '100'], ['Grain Roughness', '70']];
   for (const [label, text] of changes) {
     await enter(label, text);
   }
@@ -2175,6 +2246,32 @@ test('the values match the same pixel in an exported PNG, with every Adjustment 
     const expected = percentages(await png.pixel(200 + dx, 150 + dy));
     await expect.poll(readoutValues, `at ${dx}, ${dy}`).toEqual(expected);
   }
+});
+
+test('with Noise reduction, the Clipping overlay, the RGB values and the Histogram match the exported PNG', async () => {
+  // Light grey noise, each channel on its own from 230 up to 255, where 15% of each channel clips.
+  const noise = noisyPatch([100, 120, 100, 60], (random) => [0, 0, 0].map(() => Math.min(255, Math.round(230 + 30 * random()))));
+  await openDrawn('light-noise.png', [[0, 0, 400, 300, '#e0e0e0'], ...noise]);
+  await triangle('Highlight').click();
+  const marked = async () => (await rowRuns(-95, -5, 0)).runs.filter((run) => mark(run.rgba) === 'red').length;
+  await expect.poll(marked).toBeGreaterThan(0);
+
+  await enter('Noise Reduction Luminance', '100');
+  await enter('Noise Reduction Color', '100');
+  await exportTo(inFolder('exported.png'));
+  const png = await readImage(inFolder('exported.png'));
+
+  // The smoothed noise no longer reaches white, in the PNG or under the overlay.
+  for (let x = 105; x < 195; x++) expect(Math.max(...(await png.pixel(x, 150)).slice(0, 3))).toBeLessThan(255);
+  await expect.poll(marked).toBe(0);
+  for (const [dx, dy] of [[-90, -20], [-50, 0], [-51, 1], [-10, 25]]) {
+    await hover(dx, dy);
+    await expect.poll(readoutValues, `at ${dx}, ${dy}`).toEqual(percentages(await png.pixel(200 + dx, 150 + dy)));
+  }
+  const reduced = await histogramColumns();
+
+  await openFile(inFolder('exported.png')); // at the defaults
+  await expect.poll(histogramColumns).toEqual(reduced);
 });
 
 test('moving the cursor quickly never leaves values for an earlier position on screen', async () => {
