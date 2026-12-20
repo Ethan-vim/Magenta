@@ -5,8 +5,10 @@ const PHOTO_FORMAT = 'rgba8unorm-srgb';
 const CANVAS_FORMAT = 'bgra8unorm';
 const CANVAS_VIEW_FORMAT = 'bgra8unorm-srgb'; // makes the hardware encode linear values as sRGB
 const JPEG_QUALITY = 0.92;
-// The guided filter's working size: the smallest mip level whose short side is at least this, or the photo itself.
-const SURROUNDINGS_SHORT_SIDE = 256;
+// The surroundings' blur radius for Highlights and Shadows, as a fraction of the photo's short side.
+const HIGHLIGHTS_SHADOWS_SCALE = 1 / 40;
+// The guided filter's least blur radius in pixels of its working size: 1/40 of the 256 px Highlights and Shadows use.
+const SURROUNDINGS_RADIUS = 6.4;
 // Its sums of squares need more precision than ADR 0001's half floats have. Only kept while the photo opens.
 const SUMS_FORMAT = 'rgba32float';
 const SURROUNDINGS_FORMAT = 'rgba16float';
@@ -84,6 +86,32 @@ export async function createPipeline() {
     if (viewport) pass.setViewport(...viewport, 0, 1);
     pass.draw(3);
     pass.end();
+  }
+
+  // Makes the surroundings (see develop.wgsl) of a photo's `texture`, blurred over `scale` of its short side. Submit
+  // the texture's mips first, as this reads one. The caller destroys the texture this returns.
+  function buildSurroundings(texture, scale) {
+    const { width, height } = texture;
+    const level = surroundingsLevel(width, height, scale);
+    const reduced = [Math.max(1, width >> level), Math.max(1, height >> level)];
+    const usage = GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT;
+    const [sums, otherSums] = [0, 1].map(() => device.createTexture({ size: reduced, format: SUMS_FORMAT, usage }));
+    const surroundings = device.createTexture({ size: reduced, format: SURROUNDINGS_FORMAT, usage });
+    const scaleBuffer = device.createBuffer({ size: 4, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    device.queue.writeBuffer(scaleBuffer, 0, new Float32Array([scale]));
+    const extraEntries = [{ binding: 6, resource: { buffer: scaleBuffer } }];
+    // Each pass reads what the one before it wrote.
+    const chain = [
+      texture.createView({ baseMipLevel: level, mipLevelCount: 1 }),
+      ...[sums, otherSums, sums, surroundings].map((t) => t.createView()),
+    ];
+    const encoder = device.createCommandEncoder();
+    surroundingsPasses.forEach((pass, i) => renderPass(encoder, pass, chain[i], chain[i + 1], { extraEntries }));
+    device.queue.submit([encoder.finish()]);
+    sums.destroy();
+    otherSums.destroy();
+    scaleBuffer.destroy();
+    return surroundings;
   }
 
   // Writes the Uniforms, `canvasValues` for the Canvas's numbers before the Develop settings, and returns the bind
@@ -177,18 +205,10 @@ export async function createPipeline() {
       const encoder = device.createCommandEncoder();
       renderPass(encoder, premultiply, original.createView(), level(0));
       for (let i = 1; i < mipLevelCount; i++) renderPass(encoder, downsample, level(i - 1), level(i));
-
-      const surroundingsLevel = Math.max(0, Math.floor(Math.log2(Math.min(width, height) / SURROUNDINGS_SHORT_SIDE)));
-      const reduced = [Math.max(1, width >> surroundingsLevel), Math.max(1, height >> surroundingsLevel)];
-      const [sums, otherSums] = [0, 1].map(() => device.createTexture({ size: reduced, format: SUMS_FORMAT, usage }));
-      const surroundings = device.createTexture({ size: reduced, format: SURROUNDINGS_FORMAT, usage });
-      // Each pass reads what the one before it wrote.
-      const chain = [level(surroundingsLevel), ...[sums, otherSums, sums, surroundings].map((t) => t.createView())];
-      surroundingsPasses.forEach((pass, i) => renderPass(encoder, pass, chain[i], chain[i + 1]));
       device.queue.submit([encoder.finish()]);
       original.destroy();
-      sums.destroy();
-      otherSums.destroy();
+
+      const surroundings = buildSurroundings(texture, HIGHLIGHTS_SHADOWS_SCALE);
 
       const photo = {
         width,
@@ -272,6 +292,14 @@ export async function createPipeline() {
       return Array.from(read, (value) => Math.round(Math.min(Math.max(value, 0), 1) * 255));
     },
   };
+}
+
+/**
+ * The mip level the guided filter works on, for surroundings blurred over `scale` of a `width` × `height` photo's short
+ * side: the smallest level on which the blur's radius is still at least SURROUNDINGS_RADIUS pixels, or the photo itself.
+ */
+export function surroundingsLevel(width, height, scale) {
+  return Math.max(0, Math.floor(Math.log2((Math.min(width, height) * scale) / SURROUNDINGS_RADIUS)));
 }
 
 // The linear-light [r, g, b] of a #rrggbb colour.

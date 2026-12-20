@@ -64,14 +64,14 @@ fn luminance(colour: vec3f) -> f32 {
   return dot(colour, vec3f(0.2126, 0.7152, 0.0722));
 }
 
-// The surroundings: an edge-aware blur of the photo's log2 luminance, for Highlights and Shadows. It is a guided filter
-// (He, Sun and Tang), made once when the photo opens, from a reduced mip level, in four passes that each blur one way.
-// It stores the filter's coefficients rather than the blur, so the blur is finished at the size it is drawn, along
-// the full-size pixels' edges (He and Sun's fast guided filter). Weighted by alpha, so transparent pixels don't count.
-// shortcut: shaped only for Highlights and Shadows, reshape it when Clarity, Texture or Dehaze need one.
+// The surroundings: an edge-aware blur of the photo's log2 luminance, such as Highlights and Shadows use. It is a guided
+// filter (He, Sun and Tang), made when the photo opens, from a reduced mip level, in four passes that each blur one way;
+// pipeline.js makes one per scale it needs. It stores the filter's coefficients rather than the blur, so the blur is
+// finished at the size it is drawn, along the full-size pixels' edges (He and Sun's fast guided filter). Weighted by
+// alpha, so transparent pixels don't count.
 
 const DARKEST = 1.0 / 4096; // log2 is -12 here; luminance below this counts as this
-const BLUR_RADIUS = 1.0 / 40; // of the short side
+@group(0) @binding(6) var<uniform> blurScale: f32; // the blur's radius, as a fraction of the short side
 // The variance, in stops², above which the blur keeps an edge instead of smoothing it: about 0.3 stops either way.
 const EDGE_VARIANCE = 0.1;
 
@@ -83,7 +83,7 @@ fn logLuminance(colour: vec3f) -> f32 {
 // as transparent. `fromPhoto` reads `source` as premultiplied photo pixels, for the first pass.
 fn boxMean(position: vec4f, step: vec2i, fromPhoto: bool) -> vec4f {
   let size = vec2i(textureDimensions(source));
-  let radius = max(1, i32(round(f32(min(size.x, size.y)) * BLUR_RADIUS)));
+  let radius = max(1, i32(round(f32(min(size.x, size.y)) * blurScale)));
   var sum = vec4f(0);
   for (var i = -radius; i <= radius; i++) {
     let at = vec2i(position.xy) + step * i;
