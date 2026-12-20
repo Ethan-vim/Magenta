@@ -7,6 +7,8 @@ const CANVAS_VIEW_FORMAT = 'bgra8unorm-srgb'; // makes the hardware encode linea
 const JPEG_QUALITY = 0.92;
 // The surroundings' blur radius for Highlights and Shadows, as a fraction of the photo's short side.
 const HIGHLIGHTS_SHADOWS_SCALE = 1 / 40;
+// Dehaze's dark channel's, coarser, as haze varies with distance rather than detail.
+const DEHAZE_SCALE = 1 / 20;
 // The guided filter's least blur radius in pixels of its working size: 1/40 of the 256 px Highlights and Shadows use.
 const SURROUNDINGS_RADIUS = 6.4;
 // Its sums of squares need more precision than ADR 0001's half floats have. Only kept while the photo opens.
@@ -23,7 +25,9 @@ const HISTOGRAM_TILE = 64; // the side of the square each workgroup counts
  * @property {number} height
  * @property {GPUTexture} texture its premultiplied pixels, with mips
  * @property {GPUTexture} surroundings what Highlights and Shadows compare each pixel with (see develop.wgsl)
- * @property {() => void} destroy frees both
+ * @property {GPUTexture} darkChannel how hazy Dehaze finds each area (see develop.wgsl)
+ * @property {GPUBuffer} haze Dehaze's haze colour, as a uniform
+ * @property {() => void} destroy frees them all
  */
 
 /** Starts WebGPU. Resolves to null if this computer doesn't support it. */
@@ -37,11 +41,11 @@ export async function createPipeline() {
 
   const code = await (await fetch('develop.wgsl')).text();
   const module = device.createShaderModule({ code });
-  const renderPipeline = (entryPoint, format) =>
+  const renderPipeline = (entryPoint, format, constants) =>
     device.createRenderPipeline({
       layout: 'auto',
       vertex: { module },
-      fragment: { module, entryPoint, targets: [{ format }] },
+      fragment: { module, entryPoint, targets: [{ format }], constants },
     });
   const premultiply = renderPipeline('premultiply', PHOTO_FORMAT);
   const downsample = renderPipeline('downsample', PHOTO_FORMAT);
@@ -50,6 +54,10 @@ export async function createPipeline() {
     renderPipeline('surroundingsDown', SUMS_FORMAT),
     renderPipeline('coefficientsAcross', SUMS_FORMAT),
     renderPipeline('coefficientsDown', SURROUNDINGS_FORMAT),
+  ];
+  const darkChannelPasses = [
+    renderPipeline('surroundingsAcross', SUMS_FORMAT, { DARK_CHANNEL: 1 }),
+    ...surroundingsPasses.slice(1),
   ];
   const develop = renderPipeline('develop', CANVAS_VIEW_FORMAT);
   // JPEG has no transparency, so there the photo goes on white.
@@ -88,9 +96,9 @@ export async function createPipeline() {
     pass.end();
   }
 
-  // Makes the surroundings (see develop.wgsl) of a photo's `texture`, blurred over `scale` of its short side. Submit
-  // the texture's mips first, as this reads one. The caller destroys the texture this returns.
-  function buildSurroundings(texture, scale) {
+  // Makes the surroundings (see develop.wgsl) of a photo's `texture`, blurred over `scale` of its short side, through
+  // `passes`. Submit the texture's mips first, as this reads one. The caller destroys the texture this returns.
+  function buildSurroundings(texture, scale, passes = surroundingsPasses) {
     const { width, height } = texture;
     const level = surroundingsLevel(width, height, scale);
     const reduced = [Math.max(1, width >> level), Math.max(1, height >> level)];
@@ -106,12 +114,33 @@ export async function createPipeline() {
       ...[sums, otherSums, sums, surroundings].map((t) => t.createView()),
     ];
     const encoder = device.createCommandEncoder();
-    surroundingsPasses.forEach((pass, i) => renderPass(encoder, pass, chain[i], chain[i + 1], { extraEntries }));
+    passes.forEach((pass, i) => renderPass(encoder, pass, chain[i], chain[i + 1], { extraEntries }));
     device.queue.submit([encoder.finish()]);
     sums.destroy();
     otherSums.destroy();
     scaleBuffer.destroy();
     return surroundings;
+  }
+
+  // Measures Dehaze's haze colour (see hazeColour()) on the mip level of `texture` that its dark channel works on.
+  // Resolves to a uniform buffer of it, as linear [r, g, b, 1], which the caller destroys.
+  async function measureHaze(texture) {
+    const level = surroundingsLevel(texture.width, texture.height, DEHAZE_SCALE);
+    const [width, height] = [Math.max(1, texture.width >> level), Math.max(1, texture.height >> level)];
+    const bytesPerRow = Math.ceil((width * 4) / 256) * 256;
+    const readable = device.createBuffer({ size: bytesPerRow * height, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+    const encoder = device.createCommandEncoder();
+    encoder.copyTextureToBuffer({ texture, mipLevel: level }, { buffer: readable, bytesPerRow }, [width, height]);
+    device.queue.submit([encoder.finish()]);
+    try {
+      await readable.mapAsync(GPUMapMode.READ);
+      const colour = hazeColour(new Uint8Array(readable.getMappedRange()), width, height, bytesPerRow);
+      const haze = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+      device.queue.writeBuffer(haze, 0, new Float32Array([...colour, 1]));
+      return haze;
+    } finally {
+      readable.destroy();
+    }
   }
 
   // Writes the Uniforms, `canvasValues` for the Canvas's numbers before the Develop settings, and returns the bind
@@ -122,6 +151,8 @@ export async function createPipeline() {
     return [
       { binding: 2, resource: { buffer: uniforms } },
       { binding: 3, resource: photo.surroundings.createView() },
+      { binding: 7, resource: photo.darkChannel.createView() },
+      { binding: 8, resource: { buffer: photo.haze } },
     ];
   }
 
@@ -200,7 +231,12 @@ export async function createPipeline() {
       bitmap.close();
 
       const mipLevelCount = Math.floor(Math.log2(Math.max(width, height))) + 1;
-      const texture = device.createTexture({ size, format: PHOTO_FORMAT, usage, mipLevelCount });
+      const texture = device.createTexture({
+        size,
+        format: PHOTO_FORMAT,
+        usage: usage | GPUTextureUsage.COPY_SRC, // for measureHaze()
+        mipLevelCount,
+      });
       const level = (baseMipLevel) => texture.createView({ baseMipLevel, mipLevelCount: 1 });
       const encoder = device.createCommandEncoder();
       renderPass(encoder, premultiply, original.createView(), level(0));
@@ -209,20 +245,36 @@ export async function createPipeline() {
       original.destroy();
 
       const surroundings = buildSurroundings(texture, HIGHLIGHTS_SHADOWS_SCALE);
+      const darkChannel = buildSurroundings(texture, DEHAZE_SCALE, darkChannelPasses);
+      // Short of memory, this fails too; the error scope below tells that apart from other failures.
+      let haze, hazeError;
+      try {
+        haze = await measureHaze(texture);
+      } catch (error) {
+        hazeError = error;
+      }
 
       const photo = {
         width,
         height,
         texture,
         surroundings,
+        darkChannel,
+        haze,
         destroy() {
           texture.destroy();
           surroundings.destroy();
+          darkChannel.destroy();
+          haze?.destroy();
         },
       };
       if (await device.popErrorScope()) {
         photo.destroy();
         throw new Error('Out of graphics memory', { cause: { reason: 'out-of-memory' } });
+      }
+      if (hazeError) {
+        photo.destroy();
+        throw hazeError;
       }
       return photo;
     },
@@ -302,10 +354,47 @@ export function surroundingsLevel(width, height, scale) {
   return Math.max(0, Math.floor(Math.log2((Math.min(width, height) * scale) / SURROUNDINGS_RADIUS)));
 }
 
+/**
+ * The haze colour (He, Sun and Tang's atmospheric light), as linear [r, g, b]: the mean of the haziest 0.1% of a
+ * reduced mip level's pixels, that is those whose darkest channel is brightest. `bytes` are the level's sRGB-encoded,
+ * premultiplied pixels, `width` × `height` in rows of `bytesPerRow`. Transparent pixels don't count; with none opaque
+ * it is white.
+ */
+export function hazeColour(bytes, width, height, bytesPerRow) {
+  const colours = new Float32Array(width * height * 3);
+  const darkest = new Float32Array(width * height);
+  let count = 0;
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const i = y * bytesPerRow + x * 4;
+      const alpha = bytes[i + 3] / 255;
+      if (alpha === 0) continue;
+      for (let c = 0; c < 3; c++) colours[count * 3 + c] = SRGB_LEVELS[bytes[i + c]] / alpha;
+      darkest[count] = Math.min(colours[count * 3], colours[count * 3 + 1], colours[count * 3 + 2]);
+      count++;
+    }
+  }
+  if (count === 0) return [1, 1, 1];
+  // The darkest channel of the least hazy pixel among the haziest 0.1%; ties with it count too.
+  const cutOff = darkest.slice(0, count).sort()[count - Math.ceil(count / 1000)];
+  const sum = [0, 0, 0];
+  let haziest = 0;
+  for (let p = 0; p < count; p++) {
+    if (darkest[p] < cutOff) continue;
+    for (let c = 0; c < 3; c++) sum[c] += colours[p * 3 + c];
+    haziest++;
+  }
+  return sum.map((total) => total / haziest);
+}
+
 // The linear-light [r, g, b] of a #rrggbb colour.
 function linear(hex) {
-  return [1, 3, 5].map((i) => {
-    const value = parseInt(hex.slice(i, i + 2), 16) / 255;
-    return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
-  });
+  return [1, 3, 5].map((i) => decodeSrgb(parseInt(hex.slice(i, i + 2), 16) / 255));
 }
+
+function decodeSrgb(value) {
+  return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+}
+
+// The linear value of each 8-bit sRGB level.
+const SRGB_LEVELS = Float32Array.from({ length: 256 }, (_, level) => decodeSrgb(level / 255));

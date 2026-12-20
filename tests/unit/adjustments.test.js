@@ -5,14 +5,14 @@ const { ADJUSTMENTS, defaultDevelopSettings, clamp, format, parse } = require('.
 const adjustment = (key) => ADJUSTMENTS.find((candidate) => candidate.key === key);
 const exposure = adjustment('exposure');
 // The Adjustments that run from -100 to +100 and are shown as whole numbers.
-const wholeNumberKeys = ['temp', 'tint', 'contrast', 'highlights', 'shadows', 'whites', 'blacks', 'vibrance', 'saturation', 'vignetteAmount', 'vignetteRoundness'];
+const wholeNumberKeys = ['temp', 'tint', 'contrast', 'highlights', 'shadows', 'whites', 'blacks', 'vibrance', 'saturation', 'dehaze', 'vignetteAmount', 'vignetteRoundness'];
 // The Adjustments that run from 0 to 100 and are shown as unsigned whole numbers.
 const unsignedKeys = ['vignetteMidpoint', 'vignetteFeather', 'grainAmount', 'grainSize', 'grainRoughness'];
 
 test('Develop settings start with every Adjustment at its default', () => {
   assert.deepEqual(defaultDevelopSettings(), {
     temp: 0, tint: 0, exposure: 0, contrast: 0, highlights: 0, shadows: 0, whites: 0, blacks: 0, vibrance: 0, saturation: 0,
-    vignetteAmount: 0, vignetteMidpoint: 50, vignetteRoundness: 0, vignetteFeather: 50,
+    dehaze: 0, vignetteAmount: 0, vignetteMidpoint: 50, vignetteRoundness: 0, vignetteFeather: 50,
     grainAmount: 0, grainSize: 25, grainRoughness: 50,
   });
   assert.notEqual(defaultDevelopSettings(), defaultDevelopSettings());

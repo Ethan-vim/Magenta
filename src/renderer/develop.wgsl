@@ -19,6 +19,7 @@ struct Uniforms {
   blacks: f32, // -100…100
   vibrance: f32, // -100…100
   saturation: f32, // -100…100
+  dehaze: f32, // -100…100, adds to removes haze
   vignetteAmount: f32, // -100…100, darker to lighter edges
   vignetteMidpoint: f32, // 0…100, lower reaches further into the middle
   vignetteRoundness: f32, // -100…100, rounded rectangle to circle
@@ -72,11 +73,17 @@ fn luminance(colour: vec3f) -> f32 {
 
 const DARKEST = 1.0 / 4096; // log2 is -12 here; luminance below this counts as this
 @group(0) @binding(6) var<uniform> blurScale: f32; // the blur's radius, as a fraction of the short side
+// pipeline.js sets this for the dark channel's surroundings, which blur the darkest channel instead of the luminance.
+override DARK_CHANNEL = false;
 // The variance, in stops², above which the blur keeps an edge instead of smoothing it: about 0.3 stops either way.
 const EDGE_VARIANCE = 0.1;
 
 fn logLuminance(colour: vec3f) -> f32 {
   return log2(max(luminance(colour), DARKEST));
+}
+
+fn logDarkest(colour: vec3f) -> f32 {
+  return log2(max(min(colour.r, min(colour.g, colour.b)), DARKEST));
 }
 
 // The mean of the `source` pixels within the blur's radius of `position`, one way (`step`). Pixels past the edge count
@@ -90,8 +97,10 @@ fn boxMean(position: vec4f, step: vec2i, fromPhoto: bool) -> vec4f {
     if (any(at < vec2i(0)) || any(at >= size)) { continue; }
     let pixel = textureLoad(source, at, 0);
     if (fromPhoto) {
-      // From a premultiplied photo pixel to its alpha, and its log luminance and that squared, weighted by alpha.
-      let guide = logLuminance(pixel.rgb / max(pixel.a, 0.00001));
+      // From a premultiplied photo pixel to its alpha, and its log luminance (or darkest channel) and that squared,
+      // weighted by alpha.
+      let colour = pixel.rgb / max(pixel.a, 0.00001);
+      let guide = select(logLuminance(colour), logDarkest(colour), DARK_CHANNEL);
       sum += pixel.a * vec4f(1, guide, guide * guide, 0);
     } else {
       sum += pixel;
@@ -142,6 +151,21 @@ fn surroundingLogLuminance(uv: vec2f, original: vec3f, colour: vec3f) -> f32 {
   return blurred + log2(max(luminance(colour), 1e-8) / max(luminance(original), 1e-8));
 }
 
+// Dehaze's estimate of the haze, made when the photo opens: He, Sun and Tang's dark channel, as surroundings of the
+// darkest channel at a coarse scale, and the haze colour, linear, from the haziest areas (only its brightness is used).
+@group(0) @binding(7) var darkChannel: texture_2d<f32>;
+@group(0) @binding(8) var<uniform> hazeColour: vec4f;
+// How much of the haze +100 Dehaze removes at most, and how much more −100 adds.
+const DEHAZE_REMOVE = 0.8;
+const DEHAZE_ADD = 0.6;
+
+// The dark channel at `uv`, whose original pixel is `original`: how dark the darkest channel is around it, along edges.
+fn darkChannelAt(uv: vec2f, original: vec3f) -> f32 {
+  let sums = textureSampleLevel(darkChannel, sourceSampler, uv, 0);
+  let coefficients = sums.xy / max(sums.z, 0.00001);
+  return exp2(coefficients.x * logDarkest(original) + coefficients.y);
+}
+
 // One of the photo's pixels through the Develop settings, without its alpha. The Canvas and Export share this,
 // so they can't look different.
 fn developed(photo: vec4f, uv: vec2f) -> vec3f {
@@ -156,6 +180,23 @@ fn developed(photo: vec4f, uv: vec2f) -> vec3f {
   colour *= gains / luminance(gains);
 
   colour *= exp2(uniforms.exposure / 100);
+
+  // Dehaze, by He, Sun and Tang's haze model: a pixel is the scene mixed towards the haze colour, the more so the less
+  // of the scene comes through (its transmission). + estimates the transmission from the dark channel and undoes the
+  // mix, deepening contrast and colour where it is hazy; − mixes everything further towards the haze colour, as thicker
+  // haze would. The model is linear, so after White balance and Exposure it holds with the haze colour scaled alike.
+  // The haze is taken as a grey as bright as the measured colour: a coloured one, like a sunset's orange light, would
+  // tint greys towards its opposite colour. Skipped at 0 so an untouched photo isn't rounded through it.
+  // shortcut: the haze is measured once, when the photo opens; measure it again if strong White balance changes make
+  // Dehaze look wrong.
+  if (uniforms.dehaze != 0) {
+    let amount = uniforms.dehaze / 100;
+    let hazeBrightness = max(luminance(hazeColour.rgb), DARKEST);
+    let haze = hazeBrightness * gains / luminance(gains) * exp2(uniforms.exposure / 100);
+    let haziness = min(darkChannelAt(uv, original) / hazeBrightness, 1);
+    let spread = select(1 + DEHAZE_ADD * amount, 1 / (1 - DEHAZE_REMOVE * amount * haziness), amount > 0);
+    colour = max(haze + (colour - haze) * spread, vec3f(0));
+  }
 
   // Highlights and Shadows brighten or darken each pixel by up to 1.5 stops, by how light its surroundings are, so the
   // texture inside an area keeps its contrast. Shadows reaches from mid grey to 3 stops below it, Highlights from mid

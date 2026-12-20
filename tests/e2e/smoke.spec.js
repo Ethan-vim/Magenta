@@ -473,6 +473,27 @@ test('running out of graphics memory shows an error and keeps the current Docume
   expect(b).toBeLessThan(80);
 });
 
+test('running out of graphics memory while measuring the haze shows the same error and keeps the current Document', async () => {
+  await recordErrorBoxes();
+  await stubOpenDialog(fixture('opaque.jpg'));
+  await page.getByRole('button', { name: 'Open image' }).click();
+  await expect(page).toHaveTitle('opaque.jpg — Magenta');
+
+  // Short of memory, the buffer Dehaze reads the haze through can't be made, so reading it fails too.
+  await page.evaluate(() => {
+    GPUDevice.prototype.popErrorScope = async () => new GPUOutOfMemoryError('faked by the test');
+    GPUBuffer.prototype.mapAsync = async () => {
+      throw new DOMException('faked by the test', 'OperationError');
+    };
+  });
+  await stubOpenDialog(fixture('large.jpg'));
+  await clickFileOpen();
+
+  const reason = "there isn't enough graphics memory (VRAM) to show this photo.";
+  await expect.poll(errorBoxes).toEqual([openFailedError('large.jpg', reason)]);
+  await expect(page).toHaveTitle('opaque.jpg — Magenta');
+});
+
 test('without WebGPU the Canvas says so and opening does nothing', async () => {
   await page.addInitScript(() => Object.defineProperty(Navigator.prototype, 'gpu', { value: undefined }));
   await page.reload();
@@ -504,14 +525,14 @@ const exposureBox = () => box('Exposure');
 // Every Adjustment, top to bottom, with what its number box shows by default.
 const defaults = {
   Temp: '0', Tint: '0', Exposure: '0.00', Contrast: '0', Highlights: '0', Shadows: '0', Whites: '0', Blacks: '0', Vibrance: '0', Saturation: '0',
-  'Vignette Amount': '0', 'Vignette Midpoint': '50', 'Vignette Roundness': '0', 'Vignette Feather': '50',
+  Dehaze: '0', 'Vignette Amount': '0', 'Vignette Midpoint': '50', 'Vignette Roundness': '0', 'Vignette Feather': '50',
   'Grain Amount': '0', 'Grain Size': '25', 'Grain Roughness': '50',
 };
 // What an Adjustment's slider holds by default.
 const defaultValue = (label) => String(Number(defaults[label]));
 
 // The Panel each Adjustment is in.
-const panelOf = (label) => (label.startsWith('Vignette') || label.startsWith('Grain') ? 'Effects' : 'Basic');
+const panelOf = (label) => (['Dehaze', 'Vignette', 'Grain'].some((name) => label.startsWith(name)) ? 'Effects' : 'Basic');
 const panelMenu = () => page.getByRole('combobox', { name: 'Panel' });
 async function showPanelOf(label) {
   await panelMenu().selectOption(panelOf(label));
@@ -574,7 +595,7 @@ test('the Panel menu shows Basic or Effects, one Panel of Adjustments at a time'
   expect(await panelMenu().boundingBox()).toEqual(menuBox); // stays put while the sliders scroll
 
   await panelMenu().selectOption('Effects'); // works before a Document is open
-  await expect(headings).toHaveText(['Vignette', 'Grain']);
+  await expect(headings).toHaveText(['Detail', 'Vignette', 'Grain']);
   await expect(slider('Exposure')).toBeHidden();
   await expect(slider('Vignette Amount')).toBeVisible();
 
@@ -838,6 +859,43 @@ test('Highlights and Shadows export the same pixels as when they were tuned, to 
 
   const expected = await readImage(fixture('highlights-shadows.png'));
   expect(await (await readImage(inFolder('exported.png'))).differenceFrom(expected)).toBeLessThanOrEqual(1);
+});
+
+test('Dehaze darkens and saturates a hazy grey-blue patch, or lightens it, and leaves a clear black and white area nearly unchanged', async () => {
+  // A hazy grey-blue patch on the left; black and white stripes 20 px wide on the right.
+  const stripes = Array.from({ length: 10 }, (_, i) => [200 + i * 20, 0, 20, 300, i % 2 ? '#ffffff' : '#000000']);
+  await openDrawn('haze.png', [[0, 0, 200, 300, '#9aa8b8'], ...stripes]);
+  const hazy = () => canvasPixel(-100, 0);
+  const clear = async () => [await canvasPixel(110, 0), await canvasPixel(130, 0)]; // a black and a white stripe
+  const saturation = ([r, g, b]) => (Math.max(r, g, b) - Math.min(r, g, b)) / Math.max(r, g, b);
+  const before = await hazy();
+  const [black, white] = await clear();
+
+  await enter('Dehaze', '+50');
+  await expect(box('Dehaze')).toHaveValue('+50');
+  const dehazed = await hazy();
+  for (const i of [0, 1, 2]) expect(dehazed[i]).toBeLessThan(before[i] - 10);
+  expect(saturation(dehazed)).toBeGreaterThan(saturation(before) + 0.05);
+  const [dehazedBlack, dehazedWhite] = await clear();
+  expectClose(dehazedBlack, black, 3);
+  expectClose(dehazedWhite, white, 3);
+
+  await enter('Dehaze', '-50');
+  const hazier = await hazy();
+  for (const i of [0, 1, 2]) expect(hazier[i]).toBeGreaterThan(before[i] + 10);
+});
+
+test('Dehaze under a strongly coloured haze, like a sunset, keeps a grey patch grey', async () => {
+  // The orange top half is the haziest area: its darkest channel is brighter than the grey's.
+  await openDrawn('sunset.png', [[0, 0, 400, 150, '#ffc890'], [0, 150, 400, 150, '#707070']]);
+  const grey = () => canvasPixel(0, 75);
+  const [before] = await grey();
+
+  await enter('Dehaze', '+100');
+
+  const [r, g, b] = await grey();
+  expect(Math.max(r, g, b) - Math.min(r, g, b)).toBeLessThanOrEqual(4);
+  expect(r).toBeLessThan(before - 10); // still dehazed
 });
 
 // The grey patch fills patches.png's top-left quarter, so it reaches from near the photo's centre to its corner.
@@ -1580,7 +1638,7 @@ test('a photo bigger than the Canvas exports at full resolution', async () => {
 
 test('the exported file matches the Canvas, with every Adjustment changed', async () => {
   await openPatches();
-  const changes = [['Temp', '40'], ['Tint', '-30'], ['Exposure', '-0.7'], ['Contrast', '25'], ['Highlights', '-30'], ['Shadows', '40'], ['Whites', '30'], ['Blacks', '-20'], ['Vibrance', '50'], ['Saturation', '-40'], ['Vignette Amount', '-60'], ['Vignette Midpoint', '30'], ['Vignette Roundness', '40'], ['Vignette Feather', '70'], ['Grain Amount', '30'], ['Grain Size', '100'], ['Grain Roughness', '70']];
+  const changes = [['Temp', '40'], ['Tint', '-30'], ['Exposure', '-0.7'], ['Contrast', '25'], ['Highlights', '-30'], ['Shadows', '40'], ['Whites', '30'], ['Blacks', '-20'], ['Vibrance', '50'], ['Saturation', '-40'], ['Dehaze', '30'], ['Vignette Amount', '-60'], ['Vignette Midpoint', '30'], ['Vignette Roundness', '40'], ['Vignette Feather', '70'], ['Grain Amount', '30'], ['Grain Size', '100'], ['Grain Roughness', '70']];
   for (const [label, text] of changes) {
     await enter(label, text);
   }
@@ -2181,7 +2239,7 @@ test('changing an Adjustment while hovering updates the values', async () => {
 
 test('the values match the same pixel in an exported PNG, with every Adjustment changed', async () => {
   await openPatches();
-  const changes = [['Temp', '40'], ['Tint', '-30'], ['Exposure', '-0.7'], ['Contrast', '25'], ['Highlights', '-30'], ['Shadows', '40'], ['Whites', '30'], ['Blacks', '-20'], ['Vibrance', '50'], ['Saturation', '-40'], ['Vignette Amount', '-60'], ['Vignette Midpoint', '30'], ['Vignette Roundness', '40'], ['Vignette Feather', '70'], ['Grain Amount', '30'], ['Grain Size', '100'], ['Grain Roughness', '70']];
+  const changes = [['Temp', '40'], ['Tint', '-30'], ['Exposure', '-0.7'], ['Contrast', '25'], ['Highlights', '-30'], ['Shadows', '40'], ['Whites', '30'], ['Blacks', '-20'], ['Vibrance', '50'], ['Saturation', '-40'], ['Dehaze', '30'], ['Vignette Amount', '-60'], ['Vignette Midpoint', '30'], ['Vignette Roundness', '40'], ['Vignette Feather', '70'], ['Grain Amount', '30'], ['Grain Size', '100'], ['Grain Roughness', '70']];
   for (const [label, text] of changes) {
     await enter(label, text);
   }
