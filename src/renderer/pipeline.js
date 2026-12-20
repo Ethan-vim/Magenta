@@ -7,6 +7,11 @@ const CANVAS_VIEW_FORMAT = 'bgra8unorm-srgb'; // makes the hardware encode linea
 const JPEG_QUALITY = 0.92;
 // The surroundings' blur radius for Highlights and Shadows, as a fraction of the photo's short side.
 const HIGHLIGHTS_SHADOWS_SCALE = 1 / 40;
+const CLARITY_SCALE = 1 / 60;
+// The variance, in stops², above which the surroundings keep an edge: about 0.3 stops either way for Highlights and
+// Shadows. Clarity's keeps only edges of about a stop, or it would leave most mid-scale detail alone.
+const EDGE_VARIANCE = 0.1;
+const CLARITY_EDGE_VARIANCE = 1;
 // The guided filter's least blur radius in pixels of its working size: 1/40 of the 256 px Highlights and Shadows use.
 const SURROUNDINGS_RADIUS = 6.4;
 // Its sums of squares need more precision than ADR 0001's half floats have. Only kept while the photo opens.
@@ -24,7 +29,8 @@ const HISTOGRAM_TILE = 64; // the side of the square each workgroup counts
  * @property {number} height
  * @property {GPUTexture} texture its premultiplied pixels, with mips
  * @property {GPUTexture} surroundings what Highlights and Shadows compare each pixel with (see develop.wgsl)
- * @property {() => void} destroy frees both
+ * @property {GPUTexture} claritySurroundings what Clarity compares each pixel with
+ * @property {() => void} destroy frees all three
  */
 
 /** Starts WebGPU. Resolves to null if this computer doesn't support it. */
@@ -91,18 +97,19 @@ export async function createPipeline() {
     pass.end();
   }
 
-  // Makes the surroundings (see develop.wgsl) of a photo's `texture`, blurred over `scale` of its short side. Submit
-  // the texture's mips first, as this reads one. The caller destroys the texture this returns.
-  function buildSurroundings(texture, scale) {
+  // Makes the surroundings (see develop.wgsl) of a photo's `texture`, blurred over `scale` of its short side, keeping
+  // edges whose variance passes `edgeVariance`. Submit the texture's mips first, as this reads one. The caller destroys
+  // the texture this returns.
+  function buildSurroundings(texture, scale, edgeVariance = EDGE_VARIANCE) {
     const { width, height } = texture;
     const level = surroundingsLevel(width, height, scale);
     const reduced = [Math.max(1, width >> level), Math.max(1, height >> level)];
     const usage = GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT;
     const [sums, otherSums] = [0, 1].map(() => device.createTexture({ size: reduced, format: SUMS_FORMAT, usage }));
     const surroundings = device.createTexture({ size: reduced, format: SURROUNDINGS_FORMAT, usage });
-    const scaleBuffer = device.createBuffer({ size: 4, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
-    device.queue.writeBuffer(scaleBuffer, 0, new Float32Array([scale]));
-    const extraEntries = [{ binding: 6, resource: { buffer: scaleBuffer } }];
+    const blurBuffer = device.createBuffer({ size: 8, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    device.queue.writeBuffer(blurBuffer, 0, new Float32Array([scale, edgeVariance]));
+    const extraEntries = [{ binding: 6, resource: { buffer: blurBuffer } }];
     // Each pass reads what the one before it wrote.
     const chain = [
       texture.createView({ baseMipLevel: level, mipLevelCount: 1 }),
@@ -113,7 +120,7 @@ export async function createPipeline() {
     device.queue.submit([encoder.finish()]);
     sums.destroy();
     otherSums.destroy();
-    scaleBuffer.destroy();
+    blurBuffer.destroy();
     return surroundings;
   }
 
@@ -125,6 +132,7 @@ export async function createPipeline() {
     return [
       { binding: 2, resource: { buffer: uniforms } },
       { binding: 3, resource: photo.surroundings.createView() },
+      { binding: 7, resource: photo.claritySurroundings.createView() },
     ];
   }
 
@@ -247,15 +255,18 @@ export async function createPipeline() {
       original.destroy();
 
       const surroundings = buildSurroundings(texture, HIGHLIGHTS_SHADOWS_SCALE);
+      const claritySurroundings = buildSurroundings(texture, CLARITY_SCALE, CLARITY_EDGE_VARIANCE);
 
       const photo = {
         width,
         height,
         texture,
         surroundings,
+        claritySurroundings,
         destroy() {
           texture.destroy();
           surroundings.destroy();
+          claritySurroundings.destroy();
         },
       };
       if (await device.popErrorScope()) {

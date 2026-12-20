@@ -504,7 +504,7 @@ const exposureBox = () => box('Exposure');
 // Every Adjustment, top to bottom, with what its number box shows by default.
 const defaults = {
   Temp: '0', Tint: '0', Exposure: '0.00', Contrast: '0', Highlights: '0', Shadows: '0', Whites: '0', Blacks: '0', Vibrance: '0', Saturation: '0',
-  'Sharpening Amount': '0', 'Sharpening Radius': '1.0', 'Noise Reduction Luminance': '0', 'Noise Reduction Color': '0',
+  Clarity: '0', 'Sharpening Amount': '0', 'Sharpening Radius': '1.0', 'Noise Reduction Luminance': '0', 'Noise Reduction Color': '0',
   'Vignette Amount': '0', 'Vignette Midpoint': '50', 'Vignette Roundness': '0', 'Vignette Feather': '50',
   'Grain Amount': '0', 'Grain Size': '25', 'Grain Roughness': '50',
 };
@@ -514,7 +514,7 @@ const decimalsOf = (label) => (defaults[label].split('.')[1] ?? '').length;
 const defaultValue = (label) => String(Math.round(Number(defaults[label]) * 10 ** decimalsOf(label)));
 
 // The Panel each Adjustment is in.
-const panelOf = (label) => (/^(Sharpening|Noise Reduction|Vignette|Grain)/.test(label) ? 'Effects' : 'Basic');
+const panelOf = (label) => (/^(Clarity|Sharpening|Noise Reduction|Vignette|Grain)/.test(label) ? 'Effects' : 'Basic');
 const panelMenu = () => page.getByRole('combobox', { name: 'Panel' });
 async function showPanelOf(label) {
   await panelMenu().selectOption(panelOf(label));
@@ -577,7 +577,7 @@ test('the Panel menu shows Basic or Effects, one Panel of Adjustments at a time'
   expect(await panelMenu().boundingBox()).toEqual(menuBox); // stays put while the sliders scroll
 
   await panelMenu().selectOption('Effects'); // works before a Document is open
-  await expect(headings).toHaveText(['Sharpening', 'Noise Reduction', 'Vignette', 'Grain']);
+  await expect(headings).toHaveText(['Detail', 'Sharpening', 'Noise Reduction', 'Vignette', 'Grain']);
   await expect(slider('Exposure')).toBeHidden();
   await expect(slider('Vignette Amount')).toBeVisible();
 
@@ -841,6 +841,57 @@ test('Highlights and Shadows export the same pixels as when they were tuned, to 
 
   const expected = await readImage(fixture('highlights-shadows.png'));
   expect(await (await readImage(inFolder('exported.png'))).differenceFrom(expected)).toBeLessThanOrEqual(1);
+});
+
+// Columns 8 px wide, narrower than Clarity's surroundings, in mid grey and a lighter grey, or in two shades of one colour.
+const columnsOf = (dark, light) => Array.from({ length: 50 }, (_, i) => [i * 8, 0, 8, 300, i % 2 ? light : dark]);
+// The centres of the two columns either side of the photo's centre.
+const twoColumns = async () => [await canvasPixel(-4, 0), await canvasPixel(4, 0)];
+
+test('+Clarity raises the difference between a mid-grey column and its neighbour, and -Clarity lowers it', async () => {
+  await openDrawn('columns.png', columnsOf('#777777', '#8c8c8c'));
+  const [[grey], [lighter]] = await twoColumns();
+
+  await enter('Clarity', '+100');
+  await expect(box('Clarity')).toHaveValue('+100');
+  const [[clearGrey], [clearLighter]] = await twoColumns();
+  expect(clearLighter - clearGrey).toBeGreaterThan(lighter - grey + 6);
+
+  await enter('Clarity', '-100');
+  const [[softGrey], [softLighter]] = await twoColumns();
+  expect(softLighter - softGrey).toBeLessThan(lighter - grey - 6);
+});
+
+// Lightroom-like strength leaves a thin band right beside a strong edge (up to about 20 levels at ±100), a trade-off
+// the user accepted. This keeps it thin: two blur radii (5 px here) away, each side looks like the rest of its square.
+test('Clarity leaves only a thin band along a strong edge', async () => {
+  await openDrawn('squares.png', [[0, 0, 200, 300, '#464646'], [200, 0, 200, 300, '#c8c8c8']]);
+  for (const text of ['+100', '-100']) {
+    await enter('Clarity', text);
+    expect(Math.abs((await canvasPixel(-10, 0))[0] - (await canvasPixel(-100, 0))[0])).toBeLessThanOrEqual(3);
+    expect(Math.abs((await canvasPixel(10, 0))[0] - (await canvasPixel(100, 0))[0])).toBeLessThanOrEqual(3);
+  }
+});
+
+test('Clarity changes the brightness of colours but keeps their hue', async () => {
+  await openDrawn('columns.png', columnsOf('#9a5a3c', '#b06a48'));
+  // The hue of an [r, g, b] in degrees, as a colour picker shows it.
+  const hue = ([r, g, b]) => {
+    const peak = Math.max(r, g, b);
+    const chroma = peak - Math.min(r, g, b);
+    const sector = peak === r ? (g - b) / chroma : peak === g ? (b - r) / chroma + 2 : (r - g) / chroma + 4;
+    return (60 * sector + 360) % 360;
+  };
+  const before = await twoColumns();
+
+  for (const text of ['+100', '-100']) {
+    await enter('Clarity', text);
+    const after = await twoColumns();
+    for (const i of [0, 1]) {
+      expect(Math.abs(after[i][0] - before[i][0])).toBeGreaterThan(3);
+      expect(Math.abs(hue(after[i]) - hue(before[i]))).toBeLessThanOrEqual(2);
+    }
+  }
 });
 
 // The grey patch fills patches.png's top-left quarter, so it reaches from near the photo's centre to its corner.
@@ -1720,7 +1771,7 @@ test('a photo bigger than the Canvas exports at full resolution', async () => {
 
 test('the exported file matches the Canvas, with every Adjustment changed', async () => {
   await openPatches();
-  const changes = [['Temp', '40'], ['Tint', '-30'], ['Exposure', '-0.7'], ['Contrast', '25'], ['Highlights', '-30'], ['Shadows', '40'], ['Whites', '30'], ['Blacks', '-20'], ['Vibrance', '50'], ['Saturation', '-40'], ['Sharpening Amount', '80'], ['Sharpening Radius', '2.0'], ['Noise Reduction Luminance', '60'], ['Noise Reduction Color', '50'], ['Vignette Amount', '-60'], ['Vignette Midpoint', '30'], ['Vignette Roundness', '40'], ['Vignette Feather', '70'], ['Grain Amount', '30'], ['Grain Size', '100'], ['Grain Roughness', '70']];
+  const changes = [['Temp', '40'], ['Tint', '-30'], ['Exposure', '-0.7'], ['Contrast', '25'], ['Highlights', '-30'], ['Shadows', '40'], ['Whites', '30'], ['Blacks', '-20'], ['Vibrance', '50'], ['Saturation', '-40'], ['Clarity', '40'], ['Sharpening Amount', '80'], ['Sharpening Radius', '2.0'], ['Noise Reduction Luminance', '60'], ['Noise Reduction Color', '50'], ['Vignette Amount', '-60'], ['Vignette Midpoint', '30'], ['Vignette Roundness', '40'], ['Vignette Feather', '70'], ['Grain Amount', '30'], ['Grain Size', '100'], ['Grain Roughness', '70']];
   for (const [label, text] of changes) {
     await enter(label, text);
   }
@@ -2321,7 +2372,7 @@ test('changing an Adjustment while hovering updates the values', async () => {
 
 test('the values match the same pixel in an exported PNG, with every Adjustment changed', async () => {
   await openPatches();
-  const changes = [['Temp', '40'], ['Tint', '-30'], ['Exposure', '-0.7'], ['Contrast', '25'], ['Highlights', '-30'], ['Shadows', '40'], ['Whites', '30'], ['Blacks', '-20'], ['Vibrance', '50'], ['Saturation', '-40'], ['Sharpening Amount', '80'], ['Sharpening Radius', '2.0'], ['Noise Reduction Luminance', '60'], ['Noise Reduction Color', '50'], ['Vignette Amount', '-60'], ['Vignette Midpoint', '30'], ['Vignette Roundness', '40'], ['Vignette Feather', '70'], ['Grain Amount', '30'], ['Grain Size', '100'], ['Grain Roughness', '70']];
+  const changes = [['Temp', '40'], ['Tint', '-30'], ['Exposure', '-0.7'], ['Contrast', '25'], ['Highlights', '-30'], ['Shadows', '40'], ['Whites', '30'], ['Blacks', '-20'], ['Vibrance', '50'], ['Saturation', '-40'], ['Clarity', '40'], ['Sharpening Amount', '80'], ['Sharpening Radius', '2.0'], ['Noise Reduction Luminance', '60'], ['Noise Reduction Color', '50'], ['Vignette Amount', '-60'], ['Vignette Midpoint', '30'], ['Vignette Roundness', '40'], ['Vignette Feather', '70'], ['Grain Amount', '30'], ['Grain Size', '100'], ['Grain Roughness', '70']];
   for (const [label, text] of changes) {
     await enter(label, text);
   }

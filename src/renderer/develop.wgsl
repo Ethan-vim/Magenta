@@ -19,6 +19,7 @@ struct Uniforms {
   blacks: f32, // -100…100
   vibrance: f32, // -100…100
   saturation: f32, // -100…100
+  clarity: f32, // -100…100
   sharpeningAmount: f32, // 0…150
   sharpeningRadius: f32, // tenths of a photo px, 5…30
   noiseReductionLuminance: f32, // 0…100
@@ -38,7 +39,9 @@ struct Uniforms {
 @group(0) @binding(0) var source: texture_2d<f32>;
 @group(0) @binding(1) var sourceSampler: sampler;
 @group(0) @binding(2) var<uniform> uniforms: Uniforms;
-@group(0) @binding(3) var surroundings: texture_2d<f32>; // made by the guided filter below, when the photo opens
+// Made by the guided filter below, when the photo opens: for Highlights and Shadows, and at a smaller scale for Clarity.
+@group(0) @binding(3) var surroundings: texture_2d<f32>;
+@group(0) @binding(7) var claritySurroundings: texture_2d<f32>;
 
 struct Varyings {
   @builtin(position) position: vec4f,
@@ -78,9 +81,11 @@ fn luminance(colour: vec3f) -> f32 {
 // alpha, so transparent pixels don't count.
 
 const DARKEST = 1.0 / 4096; // log2 is -12 here; luminance below this counts as this
-@group(0) @binding(6) var<uniform> blurScale: f32; // the blur's radius, as a fraction of the short side
-// The variance, in stops², above which the blur keeps an edge instead of smoothing it: about 0.3 stops either way.
-const EDGE_VARIANCE = 0.1;
+struct Blur {
+  scale: f32, // the blur's radius, as a fraction of the short side
+  edgeVariance: f32, // the variance, in stops², above which the blur keeps an edge instead of smoothing it
+}
+@group(0) @binding(6) var<uniform> blur: Blur;
 
 fn logLuminance(colour: vec3f) -> f32 {
   return log2(max(luminance(colour), DARKEST));
@@ -90,7 +95,7 @@ fn logLuminance(colour: vec3f) -> f32 {
 // as transparent. `fromPhoto` reads `source` as premultiplied photo pixels, for the first pass.
 fn boxMean(position: vec4f, step: vec2i, fromPhoto: bool) -> vec4f {
   let size = vec2i(textureDimensions(source));
-  let radius = max(1, i32(round(f32(min(size.x, size.y)) * blurScale)));
+  let radius = max(1, i32(round(f32(min(size.x, size.y)) * blur.scale)));
   var sum = vec4f(0);
   for (var i = -radius; i <= radius; i++) {
     let at = vec2i(position.xy) + step * i;
@@ -121,7 +126,7 @@ fn surroundingsDown(in: Varyings) -> @location(0) vec4f {
   if (sums.x == 0) { return vec4f(0); } // nothing opaque nearby
   let mean = sums.y / sums.x;
   let variance = max(sums.z / sums.x - mean * mean, 0);
-  let a = variance / (variance + EDGE_VARIANCE);
+  let a = variance / (variance + blur.edgeVariance);
   return sums.x * vec4f(a, mean * (1 - a), 1, 0); // weighted by alpha for the next two passes
 }
 
@@ -289,6 +294,20 @@ fn developed(photo: vec4f, uv: vec2f) -> vec3f {
 
   // A power curve on luminance, scaling all three channels alike to keep the hue. max() avoids infinity at black.
   colour *= pow(max(luminance(colour), 0.00000001) / MID_GREY, exp2(uniforms.contrast / 100) - 1);
+
+  // Clarity scales each pixel's difference in stops from its mid-scale surroundings: +100 doubles it, -100 removes it.
+  // The steps so far move a pixel and its surroundings alike, so that is the original pixel's difference. The
+  // surroundings keep only edges of about a stop or more, so a strong edge gets a thin band beside it, not a wide halo.
+  // Only in the midtones, so lights and darks don't clip, and on all three channels alike to keep the hue. Skipped at
+  // 0 so an untouched photo isn't rounded through it.
+  if (uniforms.clarity != 0) {
+    let sums = textureSampleLevel(claritySurroundings, sourceSampler, uv, 0);
+    let coefficients = sums.xy / max(sums.z, 0.00001);
+    let guide = logLuminance(original);
+    let detail = guide - coefficients.x * guide - coefficients.y;
+    let tone = clamp(pow(luminance(colour), 1 / 2.2), 0, 1);
+    colour *= exp2(uniforms.clarity / 100 * detail * 4 * tone * (1 - tone));
+  }
 
   // Vibrance scales saturation by how muted the pixel is: + strengthens weak colours most, − mutes strong ones most.
   // Greys have no saturation to scale, so they stay grey.
