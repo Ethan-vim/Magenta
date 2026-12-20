@@ -19,6 +19,8 @@ struct Uniforms {
   blacks: f32, // -100…100
   vibrance: f32, // -100…100
   saturation: f32, // -100…100
+  sharpeningAmount: f32, // 0…150
+  sharpeningRadius: f32, // tenths of a photo px, 5…30
   noiseReductionLuminance: f32, // 0…100
   noiseReductionColor: f32, // 0…100
   vignetteAmount: f32, // -100…100, darker to lighter edges
@@ -28,6 +30,9 @@ struct Uniforms {
   grainAmount: f32, // 0…100
   grainSize: f32, // 0…100, fine to coarse
   grainRoughness: f32, // 0…100, even to clumpy
+  // After the Develop settings, the photo's own size in px, for the detail pre-pass.
+  photoWidth: f32,
+  photoHeight: f32,
 }
 
 @group(0) @binding(0) var source: texture_2d<f32>;
@@ -144,11 +149,11 @@ fn surroundingLogLuminance(uv: vec2f, original: vec3f, colour: vec3f) -> f32 {
   return blurred + log2(max(luminance(colour), 1e-8) / max(luminance(original), 1e-8));
 }
 
-// The detail pre-pass: Noise reduction, before every other Adjustment, on the original pixels. It writes a cleaned copy
-// of the photo that developed() then reads in their place; pipeline.js skips it while both sliders are 0. Distances are
-// in photo pixels: on a shrunk Canvas the copy is the size shown, read from the mip level shown, so the smoothing
-// mostly vanishes there, as it does in a shrunk Export. Neighbours count by their alpha, so transparent ones don't
-// darken or lighten a pixel, and each pixel keeps its own alpha.
+// The detail pre-pass: Noise reduction, then Sharpening, before every other Adjustment, on the original pixels. Each
+// writes a copy of the photo, cleaned then sharpened, that developed() then reads in their place; pipeline.js skips each
+// while its sliders are 0. Distances are in photo pixels: on a shrunk Canvas the copies are the size shown, read from
+// the mip level shown, so the smoothing and sharpening mostly vanish there, as they do in a shrunk Export. Neighbours
+// count by their alpha, so transparent ones don't darken or lighten a pixel, and each pixel keeps its own alpha.
 
 const NOISE_RADIUS = 2; // Luminance compares a 5 × 5 square of neighbours
 const NOISE_FALLOFF = 1.5; // the Gaussian falloff of their weight with distance, in photo px
@@ -219,6 +224,30 @@ fn reduceNoise(in: Varyings) -> @location(0) vec4f {
     colour = colourOf(sum);
   }
   return vec4f(colour * brightness * photo.a, photo.a);
+}
+
+const SHARPEN_SAMPLES = 4; // Sharpening's blur takes a 9 × 9 grid of samples, half a Radius apart, out to 2 Radii
+
+// Sharpening: an unsharp mask on perceptual brightness only, so it adds no colour fringes. Radius is the standard
+// deviation of the Gaussian blur, in photo px; Amount is how much of the difference from it is added back.
+@fragment
+fn sharpen(in: Varyings) -> @location(0) vec4f {
+  let photoSize = vec2f(uniforms.photoWidth, uniforms.photoHeight);
+  let radius = uniforms.sharpeningRadius / 10;
+  let pixel = textureSample(source, sourceSampler, in.uv);
+  let own = perceptual(pixel);
+  var sums = vec2f(0); // of weight × alpha × perceptual brightness, and of weight × alpha
+  for (var y = -SHARPEN_SAMPLES; y <= SHARPEN_SAMPLES; y++) {
+    for (var x = -SHARPEN_SAMPLES; x <= SHARPEN_SAMPLES; x++) {
+      let offset = vec2f(f32(x), f32(y)) * radius / 2;
+      let neighbour = textureSample(source, sourceSampler, in.uv + offset / photoSize);
+      let weight = exp(-dot(offset, offset) / (2 * radius * radius)) * neighbour.a;
+      sums += weight * vec2f(perceptual(neighbour), 1);
+    }
+  }
+  let blurred = sums.x / max(sums.y, 0.00001);
+  let sharpened = max(own + uniforms.sharpeningAmount / 100 * (own - blurred), 0);
+  return vec4f(colourOf(pixel.rgb) * pow(sharpened, 2.2) * pixel.a, pixel.a);
 }
 
 // One of the photo's pixels through the Develop settings, without its alpha. The Canvas and Export share this,
@@ -365,7 +394,7 @@ fn develop(in: Varyings) -> @location(0) vec4f {
 // among them, so this checks one photo pixel at full resolution instead.
 // shortcut: checks one photo pixel per Canvas pixel, so clipped ones scattered among many show only in part, check them
 // all if users notice. A pixel clipped at both ends (in different channels) shows as highlights.
-// shortcut: with Noise reduction on, a shrunk Canvas reads the pre-pass's copy at the size shown, so this checks its
+// shortcut: with the detail pre-pass on, a shrunk Canvas reads its copy at the size shown, so this checks its
 // pixels rather than full-resolution ones; clean a full-size copy for the overlay if users notice the difference.
 fn clippingMark(uv: vec2f, colour: vec3f) -> vec3f {
   let size = textureDimensions(source);

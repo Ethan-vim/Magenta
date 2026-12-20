@@ -10,7 +10,7 @@ const SURROUNDINGS_SHORT_SIDE = 256;
 // Its sums of squares need more precision than ADR 0001's half floats have. Only kept while the photo opens.
 const SUMS_FORMAT = 'rgba32float';
 const SURROUNDINGS_FORMAT = 'rgba16float';
-const DETAIL_FORMAT = 'rgba16float'; // the detail pre-pass's copy of the photo
+const DETAIL_FORMAT = 'rgba16float'; // the detail pre-pass's copies of the photo
 // The Histogram's 4 channels × 256 bins, each a 64-bit count in two 32-bit words, in pixels × 255.
 const HISTOGRAM_BINS = 256;
 const HISTOGRAM_SIZE = 4 * HISTOGRAM_BINS * 2 * 4;
@@ -51,6 +51,7 @@ export async function createPipeline() {
     renderPipeline('coefficientsDown', SURROUNDINGS_FORMAT),
   ];
   const reduceNoise = renderPipeline('reduceNoise', DETAIL_FORMAT);
+  const sharpen = renderPipeline('sharpen', DETAIL_FORMAT);
   const develop = renderPipeline('develop', CANVAS_VIEW_FORMAT);
   // JPEG has no transparency, so there the photo goes on white.
   const exportPipelines = {
@@ -65,9 +66,9 @@ export async function createPipeline() {
 
   const sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear' });
   // The Uniforms struct in develop.wgsl: the Canvas's 13 numbers (checker colours, origin, square size, Clipping
-  // overlay), then one per Adjustment, padded to a multiple of 16 bytes.
+  // overlay), then one per Adjustment, then the photo's width and height, padded to a multiple of 16 bytes.
   const canvasUniformCount = 13;
-  const uniformsSize = Math.ceil((canvasUniformCount + ADJUSTMENTS.length) / 4) * 16;
+  const uniformsSize = Math.ceil((canvasUniformCount + ADJUSTMENTS.length + 2) / 4) * 16;
   const uniforms = device.createBuffer({ size: uniformsSize, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
 
   // Runs `pipeline` from the `source` view into the `target` view, clearing the target outside `viewport`.
@@ -92,24 +93,33 @@ export async function createPipeline() {
   // group entries that developed() in develop.wgsl needs besides the photo and sampler. Submit before writing again.
   function developEntries(photo, developSettings, canvasValues) {
     const adjustments = ADJUSTMENTS.map(({ key }) => developSettings[key]);
-    device.queue.writeBuffer(uniforms, 0, new Float32Array([...canvasValues, ...adjustments]));
+    device.queue.writeBuffer(uniforms, 0, new Float32Array([...canvasValues, ...adjustments, photo.width, photo.height]));
     return [
       { binding: 2, resource: { buffer: uniforms } },
       { binding: 3, resource: photo.surroundings.createView() },
     ];
   }
 
-  // The detail pre-pass (see develop.wgsl). While Noise reduction is on, encodes a cleaned copy of `photo`, `size`
-  // ([w, h]) big, for the develop step to read in its place, and returns it for the caller to destroy once submitted.
-  // Otherwise returns the photo's own texture. Reads the Uniforms, so write them before submitting.
+  // The detail pre-pass (see develop.wgsl). Encodes a copy of `photo`, `size` ([w, h]) big, cleaned while Noise
+  // reduction is on, then a sharpened copy of that while Sharpening is. Returns the copies, for the caller to destroy
+  // once submitted, and the last one, or the photo's own texture, for the develop step to read in its place. Reads the
+  // Uniforms, so write them before submitting.
   function detailed(encoder, photo, developSettings, size) {
-    if (!developSettings.noiseReductionLuminance && !developSettings.noiseReductionColor) return photo.texture;
+    const { noiseReductionLuminance, noiseReductionColor, sharpeningAmount } = developSettings;
+    const passes = [];
+    if (noiseReductionLuminance || noiseReductionColor) passes.push(reduceNoise);
+    if (sharpeningAmount) passes.push(sharpen);
     const usage = GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT;
-    const cleaned = device.createTexture({ size, format: DETAIL_FORMAT, usage });
     const extraEntries = [{ binding: 2, resource: { buffer: uniforms } }];
-    renderPass(encoder, reduceNoise, photo.texture.createView(), cleaned.createView(), { extraEntries });
-    // Sharpening (#53) goes here, as a second pass from `cleaned` into a sharpened copy.
-    return cleaned;
+    const copies = [];
+    let source = photo.texture;
+    for (const pipeline of passes) {
+      const copy = device.createTexture({ size, format: DETAIL_FORMAT, usage });
+      renderPass(encoder, pipeline, source.createView(), copy.createView(), { extraEntries });
+      copies.push(copy);
+      source = copy;
+    }
+    return { source, copies };
   }
 
   // Runs `pipeline`, which uses the Uniforms: `canvasValues` for the Canvas's numbers before the Develop settings. The
@@ -117,10 +127,10 @@ export async function createPipeline() {
   function renderDocument(pipeline, photo, developSettings, canvasValues, target, size, viewport) {
     const extraEntries = developEntries(photo, developSettings, canvasValues);
     const encoder = device.createCommandEncoder();
-    const source = detailed(encoder, photo, developSettings, size);
+    const { source, copies } = detailed(encoder, photo, developSettings, size);
     renderPass(encoder, pipeline, source.createView(), target, { viewport, extraEntries });
     device.queue.submit([encoder.finish()]);
-    if (source !== photo.texture) source.destroy();
+    for (const copy of copies) copy.destroy();
   }
 
   // Runs `pipeline` over `photo` through `developSettings` in `workgroups` ([x, y]), with `canvasValues` for the
@@ -128,13 +138,13 @@ export async function createPipeline() {
   // shortcut: runs the detail pre-pass over the whole photo at full resolution each time, even to read one pixel; keep
   // its copy between calls, or clean only around the pixel, if the Histogram or the RGB values lag on large photos.
   async function compute(pipeline, photo, developSettings, canvasValues, workgroups, binding, size) {
-    // The pre-pass's copy is bigger than the photo's own texture; if it doesn't fit, the GPU skips the work and the
+    // The pre-pass's copies are bigger than the photo's own texture; if they don't fit, the GPU skips the work and the
     // result would read as zeros, so fail instead.
     device.pushErrorScope('out-of-memory');
     const output = device.createBuffer({ size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
     const readable = device.createBuffer({ size, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
     const encoder = device.createCommandEncoder();
-    const source = detailed(encoder, photo, developSettings, [photo.width, photo.height]);
+    const { source, copies } = detailed(encoder, photo, developSettings, [photo.width, photo.height]);
     const entries = [
       { binding: 0, resource: source.createView() },
       { binding: 1, resource: sampler },
@@ -149,7 +159,7 @@ export async function createPipeline() {
     encoder.copyBufferToBuffer(output, 0, readable, 0, size);
     // Submitted before anything is awaited, so the photo may be destroyed meanwhile.
     device.queue.submit([encoder.finish()]);
-    if (source !== photo.texture) source.destroy();
+    for (const copy of copies) copy.destroy();
     // Popped before anything is awaited, so it holds only this call's errors, not those of another running meanwhile.
     const memoryError = device.popErrorScope();
     try {

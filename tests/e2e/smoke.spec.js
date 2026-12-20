@@ -504,15 +504,17 @@ const exposureBox = () => box('Exposure');
 // Every Adjustment, top to bottom, with what its number box shows by default.
 const defaults = {
   Temp: '0', Tint: '0', Exposure: '0.00', Contrast: '0', Highlights: '0', Shadows: '0', Whites: '0', Blacks: '0', Vibrance: '0', Saturation: '0',
-  'Noise Reduction Luminance': '0', 'Noise Reduction Color': '0',
+  'Sharpening Amount': '0', 'Sharpening Radius': '1.0', 'Noise Reduction Luminance': '0', 'Noise Reduction Color': '0',
   'Vignette Amount': '0', 'Vignette Midpoint': '50', 'Vignette Roundness': '0', 'Vignette Feather': '50',
   'Grain Amount': '0', 'Grain Size': '25', 'Grain Roughness': '50',
 };
-// What an Adjustment's slider holds by default.
-const defaultValue = (label) => String(Number(defaults[label]));
+// How many decimals an Adjustment's number box shows.
+const decimalsOf = (label) => (defaults[label].split('.')[1] ?? '').length;
+// What an Adjustment's slider holds by default: its value without the point, as Exposure's hundredths.
+const defaultValue = (label) => String(Math.round(Number(defaults[label]) * 10 ** decimalsOf(label)));
 
 // The Panel each Adjustment is in.
-const panelOf = (label) => (/^(Noise Reduction|Vignette|Grain)/.test(label) ? 'Effects' : 'Basic');
+const panelOf = (label) => (/^(Sharpening|Noise Reduction|Vignette|Grain)/.test(label) ? 'Effects' : 'Basic');
 const panelMenu = () => page.getByRole('combobox', { name: 'Panel' });
 async function showPanelOf(label) {
   await panelMenu().selectOption(panelOf(label));
@@ -575,7 +577,7 @@ test('the Panel menu shows Basic or Effects, one Panel of Adjustments at a time'
   expect(await panelMenu().boundingBox()).toEqual(menuBox); // stays put while the sliders scroll
 
   await panelMenu().selectOption('Effects'); // works before a Document is open
-  await expect(headings).toHaveText(['Noise Reduction', 'Vignette', 'Grain']);
+  await expect(headings).toHaveText(['Sharpening', 'Noise Reduction', 'Vignette', 'Grain']);
   await expect(slider('Exposure')).toBeHidden();
   await expect(slider('Vignette Amount')).toBeVisible();
 
@@ -652,7 +654,7 @@ test('the Adjustments leave the checkerboard behind transparent pixels alone', a
 
   // Contrast is lowered because that's what brightens darks, and transparent pixels are black to the Adjustments.
   // +Blacks and +Shadows too, as they lift black.
-  for (const [label, text] of [['Temp', '100'], ['Tint', '100'], ['Exposure', '5'], ['Contrast', '-100'], ['Highlights', '-100'], ['Shadows', '100'], ['Whites', '100'], ['Blacks', '100'], ['Vibrance', '100'], ['Saturation', '100'], ['Noise Reduction Luminance', '100'], ['Noise Reduction Color', '100'], ['Vignette Amount', '100'], ['Vignette Midpoint', '0'], ['Vignette Roundness', '-100'], ['Vignette Feather', '0'], ['Grain Amount', '100'], ['Grain Size', '0'], ['Grain Roughness', '100']]) {
+  for (const [label, text] of [['Temp', '100'], ['Tint', '100'], ['Exposure', '5'], ['Contrast', '-100'], ['Highlights', '-100'], ['Shadows', '100'], ['Whites', '100'], ['Blacks', '100'], ['Vibrance', '100'], ['Saturation', '100'], ['Sharpening Amount', '150'], ['Sharpening Radius', '3'], ['Noise Reduction Luminance', '100'], ['Noise Reduction Color', '100'], ['Vignette Amount', '100'], ['Vignette Midpoint', '0'], ['Vignette Roundness', '-100'], ['Vignette Feather', '0'], ['Grain Amount', '100'], ['Grain Size', '0'], ['Grain Roughness', '100']]) {
     await enter(label, text);
     await expect(slider(label)).not.toHaveValue(defaultValue(label));
   }
@@ -923,12 +925,17 @@ async function redDeviation(fromDx, toDx, dy) {
   return Math.sqrt(reds.reduce((sum, red) => sum + (red - mean) ** 2, 0) / reds.length);
 }
 
-// The Rec.709 luminance, in linear light, of an sRGB pixel.
-function linearLuminance(pixel) {
-  const [r, g, b] = pixel.slice(0, 3).map((level) => {
+// The [r, g, b], in linear light, of an sRGB pixel.
+function linearChannels(pixel) {
+  return pixel.slice(0, 3).map((level) => {
     const value = level / 255;
     return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
   });
+}
+
+// The Rec.709 luminance, in linear light, of an sRGB pixel.
+function linearLuminance(pixel) {
+  const [r, g, b] = linearChannels(pixel);
   return 0.2126 * r + 0.7152 * g + 0.0722 * b;
 }
 
@@ -975,6 +982,68 @@ test('Noise Reduction Color keeps a bright colour from bleeding across an edge i
   const [redAfter, tanAfter] = await sides();
   expectClose(redAfter, red, 6);
   expectClose(tanAfter, tan, 6);
+});
+
+// A dark and a light grey meeting at the centre.
+const openEdge = () => openDrawn('edge.png', [[0, 0, 200, 300, '#404040'], [200, 0, 200, 300, '#c0c0c0']]);
+
+test('Sharpening Amount raises the contrast across an edge, and a larger Radius widens it', async () => {
+  await openEdge();
+  // The red levels 1 and 4 px either side of the edge, and far from it.
+  const levels = () => Promise.all([-4, -1, 1, 4, -100].map(async (dx) => (await canvasPixel(dx, 0))[0]));
+  const [dark4, dark1, light1, light4, far] = await levels();
+
+  await enter('Sharpening Amount', '100');
+
+  const sharpened = await levels();
+  expect(sharpened[1]).toBeLessThan(dark1 - 10);
+  expect(sharpened[2]).toBeGreaterThan(light1 + 10);
+  expectClose([sharpened[0], sharpened[3], sharpened[4]], [dark4, light4, far], 2); // out of a 1 px Radius's reach
+
+  await enter('Sharpening Radius', '3');
+
+  const wider = await levels();
+  expect(wider[0]).toBeLessThan(dark4 - 5);
+  expect(wider[3]).toBeGreaterThan(light4 + 5);
+  expectClose([wider[4]], [far], 1);
+});
+
+test('Sharpening Radius changes nothing while Sharpening Amount is 0', async () => {
+  await openEdge();
+  const before = await rowRuns(-10, 10);
+
+  await enter('Sharpening Radius', '3');
+
+  await expect(box('Sharpening Radius')).toHaveValue('3.0');
+  expect(await rowRuns(-10, 10)).toEqual(before);
+});
+
+test('Sharpening changes only brightness, so it adds no colour fringes along an edge', async () => {
+  await openDrawn('colour-edge.png', [[0, 0, 200, 300, '#b03030'], [200, 0, 200, 300, '#30a0d0']]);
+  const sides = () => Promise.all([-1, 1].map((dx) => canvasPixel(dx, 0)));
+  // Each channel's share of the pixel's linear light, which brightening or darkening the pixel leaves alone.
+  const shares = (pixel) => linearChannels(pixel).map((channel, _, all) => channel / (all[0] + all[1] + all[2]));
+  const before = await sides();
+
+  await enter('Sharpening Amount', '150');
+
+  for (const [i, pixel] of (await sides()).entries()) {
+    expect(Math.abs(linearLuminance(pixel) / linearLuminance(before[i]) - 1)).toBeGreaterThan(0.1); // sharpened
+    expectClose(shares(pixel), shares(before[i]), 0.03);
+  }
+});
+
+test('Sharpening works on the pixels Noise reduction already cleaned', async () => {
+  const noise = noisyPatch([40, 130, 120, 40], (random) => Array(3).fill(Math.round(104 + 48 * random())));
+  await openDrawn('noisy.png', [[0, 0, 400, 300, '#808080'], ...noise]);
+  const noisy = await redDeviation(-150, -50, 0);
+
+  await enter('Noise Reduction Luminance', '100');
+  await enter('Sharpening Amount', '150');
+
+  // Sharpening the original pixels would make the noise stronger than it was.
+  await expect(box('Sharpening Amount')).toHaveValue('150');
+  expect(await redDeviation(-150, -50, 0)).toBeLessThan(noisy * 0.75);
 });
 
 test('Saturation makes colours more vivid, or turns the Document black and white', async () => {
@@ -1453,7 +1522,7 @@ test('Arrow Up and Down step every Adjustment by 1, or by 10 with Shift', async 
     await showPanelOf(label);
     const start = Number(defaultValue(label));
     const sign = Number(await slider(label).getAttribute('min')) < 0 ? '+' : '';
-    const shown = (step) => (label === 'Exposure' ? `+0.${step}` : `${sign}${start + step}`);
+    const shown = (step) => sign + ((start + step) / 10 ** decimalsOf(label)).toFixed(decimalsOf(label));
     await box(label).press('Shift+ArrowUp');
     await expect(box(label)).toHaveValue(shown(10));
     await box(label).press('ArrowUp');
@@ -1632,7 +1701,7 @@ test('a photo bigger than the Canvas exports at full resolution', async () => {
 
 test('the exported file matches the Canvas, with every Adjustment changed', async () => {
   await openPatches();
-  const changes = [['Temp', '40'], ['Tint', '-30'], ['Exposure', '-0.7'], ['Contrast', '25'], ['Highlights', '-30'], ['Shadows', '40'], ['Whites', '30'], ['Blacks', '-20'], ['Vibrance', '50'], ['Saturation', '-40'], ['Noise Reduction Luminance', '60'], ['Noise Reduction Color', '50'], ['Vignette Amount', '-60'], ['Vignette Midpoint', '30'], ['Vignette Roundness', '40'], ['Vignette Feather', '70'], ['Grain Amount', '30'], ['Grain Size', '100'], ['Grain Roughness', '70']];
+  const changes = [['Temp', '40'], ['Tint', '-30'], ['Exposure', '-0.7'], ['Contrast', '25'], ['Highlights', '-30'], ['Shadows', '40'], ['Whites', '30'], ['Blacks', '-20'], ['Vibrance', '50'], ['Saturation', '-40'], ['Sharpening Amount', '80'], ['Sharpening Radius', '2.0'], ['Noise Reduction Luminance', '60'], ['Noise Reduction Color', '50'], ['Vignette Amount', '-60'], ['Vignette Midpoint', '30'], ['Vignette Roundness', '40'], ['Vignette Feather', '70'], ['Grain Amount', '30'], ['Grain Size', '100'], ['Grain Roughness', '70']];
   for (const [label, text] of changes) {
     await enter(label, text);
   }
@@ -2233,7 +2302,7 @@ test('changing an Adjustment while hovering updates the values', async () => {
 
 test('the values match the same pixel in an exported PNG, with every Adjustment changed', async () => {
   await openPatches();
-  const changes = [['Temp', '40'], ['Tint', '-30'], ['Exposure', '-0.7'], ['Contrast', '25'], ['Highlights', '-30'], ['Shadows', '40'], ['Whites', '30'], ['Blacks', '-20'], ['Vibrance', '50'], ['Saturation', '-40'], ['Noise Reduction Luminance', '60'], ['Noise Reduction Color', '50'], ['Vignette Amount', '-60'], ['Vignette Midpoint', '30'], ['Vignette Roundness', '40'], ['Vignette Feather', '70'], ['Grain Amount', '30'], ['Grain Size', '100'], ['Grain Roughness', '70']];
+  const changes = [['Temp', '40'], ['Tint', '-30'], ['Exposure', '-0.7'], ['Contrast', '25'], ['Highlights', '-30'], ['Shadows', '40'], ['Whites', '30'], ['Blacks', '-20'], ['Vibrance', '50'], ['Saturation', '-40'], ['Sharpening Amount', '80'], ['Sharpening Radius', '2.0'], ['Noise Reduction Luminance', '60'], ['Noise Reduction Color', '50'], ['Vignette Amount', '-60'], ['Vignette Midpoint', '30'], ['Vignette Roundness', '40'], ['Vignette Feather', '70'], ['Grain Amount', '30'], ['Grain Size', '100'], ['Grain Roughness', '70']];
   for (const [label, text] of changes) {
     await enter(label, text);
   }
@@ -2272,6 +2341,30 @@ test('with Noise reduction, the Clipping overlay, the RGB values and the Histogr
 
   await openFile(inFolder('exported.png')); // at the defaults
   await expect.poll(histogramColumns).toEqual(reduced);
+});
+
+test('with Sharpening, the Clipping overlay, the RGB values and the Histogram match the exported PNG', async () => {
+  // A light grey with a darker bar 10 px wide left of the centre; Sharpening pushes the grey beside it to white.
+  await openDrawn('light-bar.png', [[0, 0, 400, 300, '#f0f0f0'], [140, 0, 10, 300, '#a0a0a0']]);
+  await triangle('Highlight').click();
+  const marked = async () => (await rowRuns(-70, -40, 0)).runs.filter((run) => mark(run.rgba) === 'red').length;
+  expect(await marked()).toBe(0);
+
+  await enter('Sharpening Amount', '150');
+  await enter('Sharpening Radius', '2');
+  await exportTo(inFolder('exported.png'));
+  const png = await readImage(inFolder('exported.png'));
+
+  expect(Math.max(...(await png.pixel(138, 150)).slice(0, 3))).toBe(255);
+  await expect.poll(marked).toBeGreaterThan(0);
+  for (const [dx, dy] of [[-63, 0], [-61, 5], [-55, -10], [-49, 0], [-48, 20], [-30, 0]]) {
+    await hover(dx, dy);
+    await expect.poll(readoutValues, `at ${dx}, ${dy}`).toEqual(percentages(await png.pixel(200 + dx, 150 + dy)));
+  }
+  const sharpened = await histogramColumns();
+
+  await openFile(inFolder('exported.png')); // at the defaults
+  await expect.poll(histogramColumns).toEqual(sharpened);
 });
 
 test('moving the cursor quickly never leaves values for an earlier position on screen', async () => {

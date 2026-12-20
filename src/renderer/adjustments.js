@@ -12,6 +12,8 @@ export const ADJUSTMENTS = [
   { key: 'blacks', label: 'Blacks', panel: 'Basic', group: 'Tone', min: -100, max: 100, default: 0, step: 1, decimals: 0 },
   { key: 'vibrance', label: 'Vibrance', panel: 'Basic', group: 'Presence', min: -100, max: 100, default: 0, step: 1, decimals: 0 },
   { key: 'saturation', label: 'Saturation', panel: 'Basic', group: 'Presence', min: -100, max: 100, default: 0, step: 1, decimals: 0 },
+  { key: 'sharpeningAmount', label: 'Sharpening Amount', panel: 'Effects', group: 'Sharpening', min: 0, max: 150, default: 0, step: 1, decimals: 0 },
+  { key: 'sharpeningRadius', label: 'Sharpening Radius', panel: 'Effects', group: 'Sharpening', min: 5, max: 30, default: 10, step: 1, decimals: 1 },
   { key: 'noiseReductionLuminance', label: 'Noise Reduction Luminance', panel: 'Effects', group: 'Noise Reduction', min: 0, max: 100, default: 0, step: 1, decimals: 0 },
   { key: 'noiseReductionColor', label: 'Noise Reduction Color', panel: 'Effects', group: 'Noise Reduction', min: 0, max: 100, default: 0, step: 1, decimals: 0 },
   { key: 'vignetteAmount', label: 'Vignette Amount', panel: 'Effects', group: 'Vignette', min: -100, max: 100, default: 0, step: 1, decimals: 0 },
