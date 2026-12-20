@@ -28,8 +28,15 @@ export const ADJUSTMENTS = [
   { key: 'grainRoughness', label: 'Grain Roughness', panel: 'Effects', group: 'Grain', min: 0, max: 100, default: 50, step: 1, decimals: 0 },
 ];
 
+/** Every Adjustment at its default, and the Tone Curve's Point, Red, Green and Blue Curves (see tone-curve.js) as straight lines. */
 export function defaultDevelopSettings() {
-  return Object.fromEntries(ADJUSTMENTS.map((adjustment) => [adjustment.key, adjustment.default]));
+  return {
+    ...Object.fromEntries(ADJUSTMENTS.map((adjustment) => [adjustment.key, adjustment.default])),
+    pointCurve: [[0, 0], [255, 255]],
+    redCurve: [[0, 0], [255, 255]],
+    greenCurve: [[0, 0], [255, 255]],
+    blueCurve: [[0, 0], [255, 255]],
+  };
 }
 
 export function clamp({ min, max }, value) {

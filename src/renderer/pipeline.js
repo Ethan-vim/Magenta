@@ -1,5 +1,6 @@
 // Loads photos onto the GPU and draws them through their Develop settings. The shaders are in develop.wgsl.
 import { ADJUSTMENTS } from './adjustments.js';
+import { CURVE_TABLE_SIZE, CURVES, curvesTable, isStraight } from './tone-curve.js';
 
 const PHOTO_FORMAT = 'rgba8unorm-srgb';
 const CANVAS_FORMAT = 'bgra8unorm';
@@ -85,10 +86,19 @@ export async function createPipeline() {
 
   const sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear' });
   // The Uniforms struct in develop.wgsl: the Canvas's 13 numbers (checker colours, origin, square size, Clipping
-  // overlay), then one per Adjustment, then the photo's width and height, padded to a multiple of 16 bytes.
+  // overlay), then one per Adjustment, then the photo's width and height and whether the Tone Curve is on, padded to
+  // a multiple of 16 bytes.
   const canvasUniformCount = 13;
-  const uniformsSize = Math.ceil((canvasUniformCount + ADJUSTMENTS.length + 2) / 4) * 16;
+  const uniformsSize = Math.ceil((canvasUniformCount + ADJUSTMENTS.length + 3) / 4) * 16;
   const uniforms = device.createBuffer({ size: uniformsSize, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  // The Tone Curve's lookup texture (see curvesTable()), and the curves it was last baked from.
+  const toneCurve = device.createTexture({
+    dimension: '1d',
+    size: [CURVE_TABLE_SIZE],
+    format: 'rgba32float',
+    usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+  });
+  let bakedCurves = null;
 
   // Runs `pipeline` from the `source` view into the `target` view, clearing the target outside `viewport`.
   function renderPass(encoder, pipeline, source, target, { viewport, extraEntries = [] } = {}) {
@@ -160,7 +170,15 @@ export async function createPipeline() {
   // group entries that developed() in develop.wgsl needs besides the photo and sampler. Submit before writing again.
   function developEntries(photo, developSettings, canvasValues) {
     const adjustments = ADJUSTMENTS.map(({ key }) => developSettings[key]);
-    device.queue.writeBuffer(uniforms, 0, new Float32Array([...canvasValues, ...adjustments, photo.width, photo.height]));
+    const curves = Object.fromEntries(CURVES.map(({ key }) => [key, developSettings[key]]));
+    const curveOn = !Object.values(curves).every(isStraight);
+    device.queue.writeBuffer(uniforms, 0, new Float32Array([...canvasValues, ...adjustments, photo.width, photo.height, +curveOn]));
+    // Baked only when a curve changes; the queue keeps each submission's table in order with the uniforms.
+    const key = JSON.stringify(curves);
+    if (curveOn && key !== bakedCurves) {
+      device.queue.writeTexture({ texture: toneCurve }, curvesTable(curves), {}, [CURVE_TABLE_SIZE]);
+      bakedCurves = key;
+    }
     return [
       { binding: 2, resource: { buffer: uniforms } },
       { binding: 3, resource: photo.surroundings.createView() },
@@ -168,6 +186,7 @@ export async function createPipeline() {
       { binding: 8, resource: photo.fineSurroundings.createView() },
       { binding: 9, resource: photo.darkChannel.createView() },
       { binding: 10, resource: { buffer: photo.haze } },
+      { binding: 11, resource: toneCurve.createView() },
     ];
   }
 

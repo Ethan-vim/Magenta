@@ -1,8 +1,9 @@
 import { ADJUSTMENTS, clamp, defaultDevelopSettings, format, parse } from './adjustments.js';
+import { createToneCurve } from './tone-curve.js';
 
 /**
- * Fills `fieldset` with a slider and a number box for every Adjustment, one Panel at a time as the Panel menu picks.
- * Calls `onChange` with the new Develop settings whenever the user changes one.
+ * Fills `fieldset` with a slider and a number box for every Adjustment, one Panel at a time as the Panel menu picks,
+ * and the Tone Curve at the bottom of Basic. Calls `onChange` with the new Develop settings whenever the user changes one.
  */
 export function createInspector(fieldset, onChange) {
   let developSettings = defaultDevelopSettings();
@@ -72,13 +73,22 @@ export function createInspector(fieldset, onChange) {
     return show;
   });
 
+  const toneCurve = createToneCurve(panels.get('Basic'), fieldset, (key, points) => {
+    developSettings = { ...developSettings, [key]: points };
+    onChange(developSettings);
+  });
+
   return {
     /** Shows a newly opened Document's Develop settings, and lets the user change them. */
     open(settings) {
       developSettings = settings;
       for (const show of showRows) show();
       fieldset.disabled = false;
+      toneCurve.show(settings);
     },
+
+    /** Draws the Histogram's counts behind the Tone Curve, or nothing for null. */
+    showCounts: toneCurve.showCounts,
   };
 }
 

@@ -36,6 +36,7 @@ struct Uniforms {
   // After the Develop settings, the photo's own size in px, for the detail pre-pass.
   photoWidth: f32,
   photoHeight: f32,
+  toneCurveOn: f32, // 1 while any of the Tone Curve's curves isn't a straight line, else 0
 }
 
 @group(0) @binding(0) var source: texture_2d<f32>;
@@ -282,6 +283,18 @@ fn sharpen(in: Varyings) -> @location(0) vec4f {
   return vec4f(colourOf(pixel.rgb) * pow(sharpened, 2.2) * pixel.a, pixel.a);
 }
 
+// The Tone Curve, baked by pipeline.js (see curvesTable() in tone-curve.js): for inputs evenly from 0 to 1, the Red,
+// Green and Blue Curves' outputs in red, green and blue, and the Point Curve's in alpha.
+@group(0) @binding(11) var toneCurve: texture_1d<f32>;
+
+// The Tone Curve's 4 curves at the sRGB-encoded `level`, 0…1, between the two nearest entries of its table.
+fn toneCurveAt(level: f32) -> vec4f {
+  let place = level * f32(textureDimensions(toneCurve) - 1);
+  let below = u32(place);
+  let above = min(below + 1, textureDimensions(toneCurve) - 1);
+  return mix(textureLoad(toneCurve, below, 0), textureLoad(toneCurve, above, 0), fract(place));
+}
+
 // One of the photo's pixels through the Develop settings, without its alpha. The Canvas and Export share this,
 // so they can't look different.
 fn developed(photo: vec4f, uv: vec2f) -> vec3f {
@@ -360,6 +373,22 @@ fn developed(photo: vec4f, uv: vec2f) -> vec3f {
   if (uniforms.texture != 0) {
     let detail = logLuminance(colour) - surroundingLogLuminance(fineSurroundings, uv, original, colour);
     colour *= exp2(uniforms.texture / 100 * detail);
+  }
+
+  // The Tone Curve, on the sRGB-encoded levels the Histogram counts. First the Point Curve, keeping hue the way the DNG
+  // SDK's RefBaselineRGBTone does: the brightest and darkest channels go through the curve, and the middle one keeps its
+  // place between them, so a grey simply goes through it. Then the Red, Green and Blue Curves, each on its own channel,
+  // which shift colour on purpose. Skipped while all 4 are straight lines so an untouched photo isn't rounded through it.
+  // shortcut: colours past white count as white here, so they lose their extra brightness; extend the curve past 1 if
+  // highlight recovery after a curve looks wrong.
+  if (uniforms.toneCurveOn != 0) {
+    let encoded = encodeSrgb(clamp(colour, vec3f(0), vec3f(1)));
+    let high = max(encoded.r, max(encoded.g, encoded.b));
+    let low = min(encoded.r, min(encoded.g, encoded.b));
+    let place = (encoded - low) / max(high - low, 1e-6);
+    let curvedLow = toneCurveAt(low).a;
+    let pointCurved = curvedLow + (toneCurveAt(high).a - curvedLow) * place;
+    colour = decodeSrgb(vec3f(toneCurveAt(pointCurved.r).r, toneCurveAt(pointCurved.g).g, toneCurveAt(pointCurved.b).b));
   }
 
   // Vibrance scales saturation by how muted the pixel is: + strengthens weak colours most, − mutes strong ones most.
@@ -489,6 +518,10 @@ fn photoPixel(in: Varyings) -> vec4f {
 // Export's target stores values as they are, so its entry points convert to sRGB themselves.
 fn encodeSrgb(colour: vec3f) -> vec3f {
   return select(1.055 * pow(colour, vec3f(1 / 2.4)) - 0.055, colour * 12.92, colour <= vec3f(0.0031308));
+}
+
+fn decodeSrgb(colour: vec3f) -> vec3f {
+  return select(pow((colour + 0.055) / 1.055, vec3f(2.4)), colour / 12.92, colour <= vec3f(0.04045));
 }
 
 @fragment

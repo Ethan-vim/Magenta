@@ -590,7 +590,7 @@ test('the Adjustments are disabled and skipped by Tab until a Document is open',
 test('the Panel menu shows Basic or Effects, one Panel of Adjustments at a time', async () => {
   const headings = page.getByRole('heading', { level: 3 });
   await expect(panelMenu().getByRole('option')).toHaveText(['Basic', 'Effects']);
-  await expect(headings).toHaveText(['White balance', 'Tone', 'Presence']);
+  await expect(headings).toHaveText(['White balance', 'Tone', 'Presence', 'Tone Curve']);
   await expect(slider('Vignette Amount')).toBeHidden();
   const menuBox = await panelMenu().boundingBox();
   await page.locator('.inspector-scroll').evaluate((scroll) => scroll.scrollTo(0, scroll.scrollHeight));
@@ -603,7 +603,7 @@ test('the Panel menu shows Basic or Effects, one Panel of Adjustments at a time'
   await expect(slider('Vignette Amount')).toBeVisible();
 
   await panelMenu().selectOption('Basic');
-  await expect(headings).toHaveText(['White balance', 'Tone', 'Presence']);
+  await expect(headings).toHaveText(['White balance', 'Tone', 'Presence', 'Tone Curve']);
 
   await panelMenu().selectOption('Effects');
   await openPatches(); // keeps the Panel
@@ -1460,17 +1460,17 @@ test('a Clipping triangle lights only for what the selected Histogram tab graphs
   await openDrawn('red.png', [[0, 0, 400, 300, '#ff4040']]);
   const { shadow: dim } = await triangleColours();
 
-  await page.getByRole('tab', { name: 'Red' }).click();
+  await histogramTab('Red').click();
   await expect.poll(() => triangleColour('Highlight')).toBe(RED);
   for (const tab of ['Green', 'Blue', 'Luminance']) {
-    await page.getByRole('tab', { name: tab }).click();
+    await histogramTab(tab).click();
     await expect.poll(() => triangleColour('Highlight')).toBe(dim);
   }
   await expect(triangle('Highlight')).toHaveAccessibleDescription('No clipping');
 
   // Luminance itself at pure black and white lights both, in white.
   await openDrawn('black-and-white.png', [[0, 0, 200, 300, '#000000'], [200, 0, 200, 300, '#ffffff']]);
-  await expect(page.getByRole('tab', { name: 'Luminance' })).toHaveAttribute('aria-selected', 'true');
+  await expect(histogramTab('Luminance')).toHaveAttribute('aria-selected', 'true');
   expect(await triangleColours()).toEqual({ shadow: WHITE, highlight: WHITE });
   await expect(triangle('Shadow')).toHaveAccessibleDescription('Clipping in luminance');
 });
@@ -1869,6 +1869,8 @@ test('the exported file matches the Canvas, with every Adjustment changed', asyn
   for (const [label, text] of changes) {
     await enter(label, text);
   }
+  await changePointCurve();
+  await changeChannelCurves();
 
   await exportTo(inFolder('exported.png'));
   await exportTo(inFolder('exported.jpg'));
@@ -2235,7 +2237,7 @@ test('the exported line stays until the next Export starts or another photo open
   await expect(revealButton()).toBeHidden();
 });
 
-const histogramTab = (name) => page.getByRole('tab', { name });
+const histogramTab = (name) => page.getByRole('tab', { name, exact: true }); // not the Tone Curve's Red Curve tab
 const histogramTabs = ['All channels', 'Luminance', 'Red', 'Green', 'Blue'];
 
 // The colour the Histogram is drawn in at its bottom row, in the column of its tallest bar.
@@ -2323,6 +2325,10 @@ test('in the smallest window the Histogram fits, the Adjustments scroll, and Exp
   await exportTo(inFolder(`${'a-very-long-name-'.repeat(10)}.png`));
   await changeWindow({ size: [800, 500] }); // the minimum size set in src/main/main.js
 
+  await curveGraph().scrollIntoViewIfNeeded();
+  await expect(curveGraph()).toBeInViewport({ ratio: 1 });
+  await expect(page.getByRole('heading', { name: 'Tone Curve' })).toBeInViewport({ ratio: 1 });
+  for (const name of curveTabs) await expect(curveTab(name)).toBeInViewport({ ratio: 1 });
   await slider('Saturation').scrollIntoViewIfNeeded();
 
   await expect(histogram()).toBeInViewport({ ratio: 1 });
@@ -2470,6 +2476,8 @@ test('the values match the same pixel in an exported PNG, with every Adjustment 
   for (const [label, text] of changes) {
     await enter(label, text);
   }
+  await changePointCurve();
+  await changeChannelCurves();
   await exportTo(inFolder('exported.png'));
   const png = await readImage(inFolder('exported.png'));
 
@@ -2611,4 +2619,241 @@ test('resizing the window under a still cursor never leaves the values of the pi
   const shown = (await rgbReadout().isVisible()) ? await readoutValues() : null;
   expect([null, white]).toContainEqual(shown);
   expect(shown).not.toEqual(grey);
+});
+
+// The Tone Curve, at the bottom of Basic.
+const curveGraph = () => page.getByRole('group', { name: /^(Point|Red|Green|Blue) Curve$/ });
+const controlPoints = () => curveGraph().getByRole('slider');
+const controlPoint = (n) => page.getByRole('slider', { name: `Control point ${n}`, exact: true });
+const curveReadout = () => page.locator('.tone-curve-readout');
+const curveTab = (name) => page.getByRole('tab', { name: `${name} Curve` });
+const curveTabs = ['Point', 'Red', 'Green', 'Blue'];
+
+// The page position of the levels (input, output) on the Point Curve's graph, scrolled into view.
+async function onGraph(input, output) {
+  await panelMenu().selectOption('Basic');
+  await curveGraph().scrollIntoViewIfNeeded();
+  const { x, y, width, height } = await curveGraph().locator('canvas').boundingBox();
+  return [x + (input / 255) * width, y + (1 - output / 255) * height];
+}
+
+// A control point's [input, output], from its accessible value.
+async function pointLevels(n) {
+  return (await controlPoint(n).getAttribute('aria-valuetext')).match(/\d+/g).map(Number);
+}
+
+// Bends the Point Curve: a control point added in its middle and raised 50 levels.
+async function changePointCurve() {
+  await page.mouse.click(...(await onGraph(128, 128)));
+  await expect(controlPoints()).toHaveCount(3);
+  for (let i = 0; i < 5; i++) await page.keyboard.press('Shift+ArrowUp');
+}
+
+// Bends the `name` Curve (Point, Red, Green or Blue): its middle moved up by `tens` × 10 levels, or down for a negative
+// `tens`, with a control point added there if there isn't one.
+async function bendCurve(name, tens) {
+  await panelMenu().selectOption('Basic');
+  await curveTab(name).click();
+  await page.mouse.click(...(await onGraph(128, 128)));
+  await expect(controlPoints()).toHaveCount(3);
+  for (let i = 0; i < Math.abs(tens); i++) await page.keyboard.press(tens > 0 ? 'Shift+ArrowUp' : 'Shift+ArrowDown');
+}
+
+// Bends the Red, Green and Blue Curves, each a different way.
+async function changeChannelCurves() {
+  await bendCurve('Red', 3);
+  await bendCurve('Green', -2);
+  await bendCurve('Blue', 2);
+}
+
+test('the Tone Curve is disabled until a Document is open, and opening another photo resets it', async () => {
+  await expect(controlPoints()).toHaveCount(2);
+  await expect(controlPoint(1)).toHaveAttribute('tabindex', '-1');
+  await page.mouse.click(...(await onGraph(128, 128)));
+  await expect(controlPoints()).toHaveCount(2);
+
+  await openPatches();
+  await expect(controlPoint(1)).toHaveAttribute('tabindex', '0');
+  await changePointCurve();
+  await changeChannelCurves();
+
+  await openFile(fixture('opaque.jpg'));
+  for (const name of curveTabs) {
+    await curveTab(name).click();
+    await expect(controlPoints()).toHaveCount(2);
+    await expect(controlPoint(2)).toHaveAttribute('aria-valuetext', 'Input 255, Output 255');
+  }
+  const [r] = await canvasPixel(-100, 0); // opaque.jpg's orange half, as it is
+  expect(r).toBeGreaterThan(200);
+});
+
+test('dragging the middle of the Point Curve down darkens a mid grey, and up lightens it, showing its Input and Output', async () => {
+  await openDrawn('grey.png', [[0, 0, 400, 300, '#808080']]);
+  const [before] = await canvasPixel(0, 0);
+  await page.mouse.move(...(await onGraph(128, 128)));
+  await expect(curveReadout()).toHaveText(/^Input 12[789] {3}Output 12[789]$/);
+
+  await page.mouse.down();
+  await page.mouse.move(...(await onGraph(128, 90)), { steps: 5 });
+  await expect(controlPoints()).toHaveCount(3);
+  const [input, output] = await pointLevels(2);
+  expect(Math.abs(input - 128)).toBeLessThanOrEqual(1);
+  expect(Math.abs(output - 90)).toBeLessThanOrEqual(1);
+  await expect(curveReadout()).toHaveText(`Input ${input}   Output ${output}`);
+  const [darker] = await canvasPixel(0, 0);
+  expect(Math.abs(darker - output)).toBeLessThanOrEqual(2);
+
+  await page.mouse.move(...(await onGraph(128, 170)), { steps: 5 });
+  const [lighter] = await canvasPixel(0, 0);
+  expect(lighter).toBeGreaterThan(before + 30);
+  await page.mouse.up();
+});
+
+test("a strongly bent Point Curve keeps a colour's hue, and keeps a grey grey", async () => {
+  await openDrawn('colours.png', [[0, 0, 200, 300, 'rgb(200, 120, 60)'], [200, 0, 200, 300, '#404040']]);
+  const before = await canvasPixel(-100, 0);
+  const [greyBefore] = await canvasPixel(100, 0);
+
+  await changePointCurve();
+
+  const after = await canvasPixel(-100, 0);
+  expect(after[2]).toBeGreaterThan(before[2] + 20);
+  expect(Math.abs(orangeHue(after) - orangeHue(before))).toBeLessThanOrEqual(1);
+  const grey = await canvasPixel(100, 0);
+  expect(grey[0]).toBeGreaterThan(greyBefore + 20);
+  expectClose(grey, [grey[0], grey[0], grey[0]], 1);
+});
+
+test('control points are added by clicking the curve, moved with the keyboard, and removed, up to 16', async () => {
+  await openPatches();
+  await page.mouse.click(...(await onGraph(100, 200))); // off the curve: nothing
+  await expect(controlPoints()).toHaveCount(2);
+  await page.mouse.click(...(await onGraph(64, 64)));
+  await expect(controlPoints()).toHaveCount(3);
+  await expect(controlPoint(2)).toBeFocused();
+  const [input, output] = await pointLevels(2);
+
+  await page.keyboard.press('ArrowUp');
+  await page.keyboard.press('Shift+ArrowUp');
+  await page.keyboard.press('ArrowRight');
+  await expect(controlPoint(2)).toHaveAttribute('aria-valuetext', `Input ${input + 1}, Output ${output + 11}`);
+  await page.keyboard.press('Tab');
+  await expect(controlPoint(3)).toBeFocused();
+  await page.keyboard.press('Shift+Tab');
+  await page.keyboard.press('Delete');
+  await expect(controlPoints()).toHaveCount(2);
+  await expect(controlPoint(1)).toBeFocused();
+  await page.keyboard.press('Delete'); // an end point stays
+  await expect(controlPoints()).toHaveCount(2);
+
+  for (let input = 15; input < 255; input += 15) await page.mouse.click(...(await onGraph(input, input)));
+  await expect(controlPoints()).toHaveCount(16); // 14 of the 16 clicks added one
+
+  await controlPoint(5).dblclick();
+  await expect(controlPoints()).toHaveCount(15);
+  // Dragged off the graph, a point is removed, but an end point only moves, sideways as well as up and down.
+  await controlPoint(5).hover();
+  await page.mouse.down();
+  const [right] = await onGraph(300, 0);
+  await page.mouse.move(right, (await controlPoint(5).boundingBox()).y, { steps: 5 });
+  await page.mouse.up();
+  await expect(controlPoints()).toHaveCount(14);
+  await controlPoint(1).hover();
+  await page.mouse.down();
+  await page.mouse.move(...(await onGraph(10, 20)), { steps: 3 });
+  await page.mouse.move(...(await onGraph(-60, 20)), { steps: 3 });
+  await page.mouse.up();
+  await expect(controlPoints()).toHaveCount(14);
+  expect((await pointLevels(1))[0]).toBe(0);
+  expect(Math.abs((await pointLevels(1))[1] - 20)).toBeLessThanOrEqual(1);
+});
+
+test('the Histogram, the RGB values and the Clipping overlay follow the Point Curve', async () => {
+  await openDrawn('greys.png', [[0, 0, 200, 300, '#404040'], [200, 0, 200, 300, '#d0d0d0']]);
+  expect(ends(await countedColumns()).white).toBe(0);
+  await hover(-100, 0);
+  await expect(rgbReadout()).toHaveText('R \u200725.1 %  G \u200725.1 %  B \u200725.1 %');
+
+  // The white end point moved left to 200: dark grey 64 becomes 82, and light grey 208 clips.
+  await controlPoint(2).focus();
+  for (let i = 0; i < 5; i++) await page.keyboard.press('Shift+ArrowLeft');
+  await expect(controlPoint(2)).toHaveAttribute('aria-valuetext', 'Input 205, Output 255');
+  for (let i = 0; i < 5; i++) await page.keyboard.press('ArrowLeft');
+
+  await expect(rgbReadout()).toHaveText('R \u200732.2 %  G \u200732.2 %  B \u200732.2 %');
+  await expect.poll(async () => ends(await histogramColumns()).white).toBeGreaterThan(0);
+  await expect.poll(() => triangleColour('Highlight')).toBe(WHITE);
+  await page.keyboard.press('k'); // works with a control point focused, as it isn't a text box
+  await expect(triangle('Highlight')).toHaveAttribute('aria-pressed', 'true');
+  expect(mark(await canvasPixel(100, 0))).toBe('red');
+  expect(mark(await canvasPixel(-100, 0))).toBe(null);
+});
+
+test('the Tone Curve tabs pick which curve the graph edits, move with the arrow keys, Home and End, and change nothing on the Canvas', async () => {
+  for (const name of curveTabs) await expect(curveTab(name)).toBeDisabled();
+  await expect(curveTab('Point')).toHaveAttribute('aria-selected', 'true');
+
+  await openPatches();
+  await changePointCurve();
+  const before = await Promise.all([greyPatch(), whitePatch(), redPatch(), bluePatch()]);
+  await curveTab('Point').focus();
+  await page.keyboard.press('ArrowRight');
+  await expect(curveTab('Red')).toBeFocused();
+  await expect(curveTab('Red')).toHaveAttribute('aria-selected', 'true');
+  await expect(curveTab('Point')).toHaveAttribute('aria-selected', 'false');
+  await expect(page.getByRole('group', { name: 'Red Curve' })).toBeVisible();
+  await expect(controlPoints()).toHaveCount(2); // the Red Curve's own, still straight
+
+  await page.keyboard.press('End');
+  await expect(curveTab('Blue')).toBeFocused();
+  await page.keyboard.press('ArrowRight'); // wraps round to the first
+  await expect(curveTab('Point')).toHaveAttribute('aria-selected', 'true');
+  await page.keyboard.press('ArrowLeft');
+  await expect(curveTab('Blue')).toHaveAttribute('aria-selected', 'true');
+  await page.keyboard.press('Home');
+  await expect(curveTab('Point')).toBeFocused();
+  await expect(controlPoints()).toHaveCount(3);
+  expect(await Promise.all([greyPatch(), whitePatch(), redPatch(), bluePatch()])).toEqual(before);
+});
+
+for (const [name, channel, raised, lowered] of [['Red', 0, 'red', 'cyan'], ['Green', 1, 'green', 'magenta'], ['Blue', 2, 'blue', 'yellow']]) {
+  test(`raising the ${name} Curve's middle tints a grey ${raised}, lowering it tints it ${lowered}, and the other channels stay`, async () => {
+    await openDrawn('grey.png', [[0, 0, 400, 300, '#808080']]);
+    const grey = await canvasPixel(0, 0);
+    const others = [0, 1, 2].filter((i) => i !== channel);
+
+    await bendCurve(name, 3);
+    const up = await canvasPixel(0, 0);
+    expect(up[channel]).toBeGreaterThan(grey[channel] + 20);
+    for (const i of others) expect(Math.abs(up[i] - grey[i])).toBeLessThanOrEqual(1);
+
+    for (let i = 0; i < 6; i++) await page.keyboard.press('Shift+ArrowDown');
+    const down = await canvasPixel(0, 0);
+    expect(down[channel]).toBeLessThan(grey[channel] - 20);
+    for (const i of others) expect(Math.abs(down[i] - grey[i])).toBeLessThanOrEqual(1);
+  });
+}
+
+test('the Histogram, the RGB values and the Clipping overlay follow the Red Curve', async () => {
+  await openDrawn('greys.png', [[0, 0, 200, 300, '#404040'], [200, 0, 200, 300, '#d0d0d0']]);
+  await panelMenu().selectOption('Basic');
+  await curveTab('Red').click();
+  await hover(-100, 0);
+  await expect(rgbReadout()).toHaveText('R \u200725.1 %  G \u200725.1 %  B \u200725.1 %');
+
+  // The Red Curve's white end point moved left to 200: red 64 becomes 82, and the light grey's red clips.
+  await controlPoint(2).focus();
+  for (let i = 0; i < 5; i++) await page.keyboard.press('Shift+ArrowLeft');
+  for (let i = 0; i < 5; i++) await page.keyboard.press('ArrowLeft');
+  await expect(controlPoint(2)).toHaveAttribute('aria-valuetext', 'Input 200, Output 255');
+
+  await expect(rgbReadout()).toHaveText('R \u200732.2 %  G \u200725.1 %  B \u200725.1 %');
+  await expect.poll(() => triangleColour('Highlight')).toBe(RED);
+  await histogramTab('Red').click();
+  await expect.poll(async () => ends(await histogramColumns()).white).toBeGreaterThan(0);
+  await histogramTab('Green').click();
+  expect(ends(await histogramColumns()).white).toBe(0);
+  await page.keyboard.press('k');
+  expect(mark(await canvasPixel(100, 0))).toBe('red');
+  expect(mark(await canvasPixel(-100, 0))).toBe(null);
 });

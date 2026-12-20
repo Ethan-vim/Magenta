@@ -15,6 +15,7 @@ test('Develop settings start with every Adjustment at its default', () => {
     texture: 0, clarity: 0, dehaze: 0, sharpeningAmount: 0, sharpeningRadius: 10, noiseReductionLuminance: 0, noiseReductionColor: 0,
     vignetteAmount: 0, vignetteMidpoint: 50, vignetteRoundness: 0, vignetteFeather: 50,
     grainAmount: 0, grainSize: 25, grainRoughness: 50,
+    pointCurve: [[0, 0], [255, 255]], redCurve: [[0, 0], [255, 255]], greenCurve: [[0, 0], [255, 255]], blueCurve: [[0, 0], [255, 255]],
   });
   assert.notEqual(defaultDevelopSettings(), defaultDevelopSettings());
 });
