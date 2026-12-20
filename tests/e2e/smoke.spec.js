@@ -504,14 +504,14 @@ const exposureBox = () => box('Exposure');
 // Every Adjustment, top to bottom, with what its number box shows by default.
 const defaults = {
   Temp: '0', Tint: '0', Exposure: '0.00', Contrast: '0', Highlights: '0', Shadows: '0', Whites: '0', Blacks: '0', Vibrance: '0', Saturation: '0',
-  'Vignette Amount': '0', 'Vignette Midpoint': '50', 'Vignette Roundness': '0', 'Vignette Feather': '50',
+  Texture: '0', 'Vignette Amount': '0', 'Vignette Midpoint': '50', 'Vignette Roundness': '0', 'Vignette Feather': '50',
   'Grain Amount': '0', 'Grain Size': '25', 'Grain Roughness': '50',
 };
 // What an Adjustment's slider holds by default.
 const defaultValue = (label) => String(Number(defaults[label]));
 
 // The Panel each Adjustment is in.
-const panelOf = (label) => (label.startsWith('Vignette') || label.startsWith('Grain') ? 'Effects' : 'Basic');
+const panelOf = (label) => (/^(Texture|Vignette|Grain)/.test(label) ? 'Effects' : 'Basic');
 const panelMenu = () => page.getByRole('combobox', { name: 'Panel' });
 async function showPanelOf(label) {
   await panelMenu().selectOption(panelOf(label));
@@ -574,7 +574,7 @@ test('the Panel menu shows Basic or Effects, one Panel of Adjustments at a time'
   expect(await panelMenu().boundingBox()).toEqual(menuBox); // stays put while the sliders scroll
 
   await panelMenu().selectOption('Effects'); // works before a Document is open
-  await expect(headings).toHaveText(['Vignette', 'Grain']);
+  await expect(headings).toHaveText(['Detail', 'Vignette', 'Grain']);
   await expect(slider('Exposure')).toBeHidden();
   await expect(slider('Vignette Amount')).toBeVisible();
 
@@ -651,7 +651,7 @@ test('the Adjustments leave the checkerboard behind transparent pixels alone', a
 
   // Contrast is lowered because that's what brightens darks, and transparent pixels are black to the Adjustments.
   // +Blacks and +Shadows too, as they lift black.
-  for (const [label, text] of [['Temp', '100'], ['Tint', '100'], ['Exposure', '5'], ['Contrast', '-100'], ['Highlights', '-100'], ['Shadows', '100'], ['Whites', '100'], ['Blacks', '100'], ['Vibrance', '100'], ['Saturation', '100'], ['Vignette Amount', '100'], ['Vignette Midpoint', '0'], ['Vignette Roundness', '-100'], ['Vignette Feather', '0'], ['Grain Amount', '100'], ['Grain Size', '0'], ['Grain Roughness', '100']]) {
+  for (const [label, text] of [['Temp', '100'], ['Tint', '100'], ['Exposure', '5'], ['Contrast', '-100'], ['Highlights', '-100'], ['Shadows', '100'], ['Whites', '100'], ['Blacks', '100'], ['Vibrance', '100'], ['Saturation', '100'], ['Texture', '100'], ['Vignette Amount', '100'], ['Vignette Midpoint', '0'], ['Vignette Roundness', '-100'], ['Vignette Feather', '0'], ['Grain Amount', '100'], ['Grain Size', '0'], ['Grain Roughness', '100']]) {
     await enter(label, text);
     await expect(slider(label)).not.toHaveValue(defaultValue(label));
   }
@@ -838,6 +838,42 @@ test('Highlights and Shadows export the same pixels as when they were tuned, to 
 
   const expected = await readImage(fixture('highlights-shadows.png'));
   expect(await (await readImage(inFolder('exported.png'))).differenceFrom(expected)).toBeLessThanOrEqual(1);
+});
+
+// How far apart the lightest and darkest red levels are along a row of the Canvas, between two offsets from its centre.
+async function redSpread(fromDx, toDx, dy) {
+  const reds = (await rowRuns(fromDx, toDx, dy)).runs.map(({ rgba: [r] }) => r);
+  return Math.max(...reds) - Math.min(...reds);
+}
+
+// The hue of an sRGB colour whose red is highest and blue lowest, like orange, in degrees.
+const orangeHue = ([r, g, b]) => (60 * (g - b)) / (r - b);
+
+test('Texture raises the contrast of fine stripes but barely moves a broad gradient, and keeps their hue', async () => {
+  // Faint 2 px stripes, grey above and orange below, beside a broad grey gradient.
+  const stripes = (y, a, b) => Array.from({ length: 100 }, (_, i) => [i * 2, y, 2, 150, i % 2 ? b : a]);
+  const gradient = Array.from({ length: 200 }, (_, i) => {
+    const level = Math.round(70 + i * 0.4);
+    return [200 + i, 0, 1, 300, `rgb(${level}, ${level}, ${level})`];
+  });
+  await openDrawn('texture.png', [...stripes(0, '#787878', '#888888'), ...stripes(150, '#b4643c', '#c8703f'), ...gradient]);
+  const greyStripes = () => redSpread(-150, -50, -75);
+  const orangeStripes = () => redSpread(-150, -50, 75);
+  const [before, orangeBefore] = [await greyStripes(), await orangeStripes()];
+  const [slope] = await canvasPixel(100, 0);
+  const orange = await canvasPixel(-99, 75);
+
+  await enter('Texture', '+100');
+  await expect(box('Texture')).toHaveValue('+100');
+  expect(await greyStripes()).toBeGreaterThan(before + 4);
+  expect(await orangeStripes()).toBeGreaterThan(orangeBefore + 4);
+  expect(Math.abs((await canvasPixel(100, 0))[0] - slope)).toBeLessThanOrEqual(2);
+  expect(Math.abs(orangeHue(await canvasPixel(-99, 75)) - orangeHue(orange))).toBeLessThanOrEqual(3);
+
+  await enter('Texture', '-100');
+  expect(await greyStripes()).toBeLessThan(before - 4);
+  expect(Math.abs((await canvasPixel(100, 0))[0] - slope)).toBeLessThanOrEqual(2);
+  expect(Math.abs(orangeHue(await canvasPixel(-99, 75)) - orangeHue(orange))).toBeLessThanOrEqual(3);
 });
 
 // The grey patch fills patches.png's top-left quarter, so it reaches from near the photo's centre to its corner.
@@ -1459,7 +1495,7 @@ test('double-clicking the label or the slider resets an Adjustment', async () =>
     await expect(slider('Exposure')).toHaveValue('0');
     expect(await greyPatch()).toEqual(before);
   }
-  for (const name of ['Highlights', 'Shadows', 'Whites', 'Blacks', 'Vignette Amount', 'Vignette Midpoint', 'Vignette Roundness', 'Vignette Feather', 'Grain Amount', 'Grain Size', 'Grain Roughness']) {
+  for (const name of ['Highlights', 'Shadows', 'Whites', 'Blacks', 'Texture', 'Vignette Amount', 'Vignette Midpoint', 'Vignette Roundness', 'Vignette Feather', 'Grain Amount', 'Grain Size', 'Grain Roughness']) {
     const nameLabel = page.locator('.adjustment label', { hasText: name });
     await showPanelOf(name);
     for (const doubleClick of [() => nameLabel.dblclick(), () => slider(name).dblclick({ position: { x: 20, y: 8 } })]) {
@@ -1580,7 +1616,7 @@ test('a photo bigger than the Canvas exports at full resolution', async () => {
 
 test('the exported file matches the Canvas, with every Adjustment changed', async () => {
   await openPatches();
-  const changes = [['Temp', '40'], ['Tint', '-30'], ['Exposure', '-0.7'], ['Contrast', '25'], ['Highlights', '-30'], ['Shadows', '40'], ['Whites', '30'], ['Blacks', '-20'], ['Vibrance', '50'], ['Saturation', '-40'], ['Vignette Amount', '-60'], ['Vignette Midpoint', '30'], ['Vignette Roundness', '40'], ['Vignette Feather', '70'], ['Grain Amount', '30'], ['Grain Size', '100'], ['Grain Roughness', '70']];
+  const changes = [['Temp', '40'], ['Tint', '-30'], ['Exposure', '-0.7'], ['Contrast', '25'], ['Highlights', '-30'], ['Shadows', '40'], ['Whites', '30'], ['Blacks', '-20'], ['Vibrance', '50'], ['Saturation', '-40'], ['Texture', '60'], ['Vignette Amount', '-60'], ['Vignette Midpoint', '30'], ['Vignette Roundness', '40'], ['Vignette Feather', '70'], ['Grain Amount', '30'], ['Grain Size', '100'], ['Grain Roughness', '70']];
   for (const [label, text] of changes) {
     await enter(label, text);
   }
@@ -2181,7 +2217,7 @@ test('changing an Adjustment while hovering updates the values', async () => {
 
 test('the values match the same pixel in an exported PNG, with every Adjustment changed', async () => {
   await openPatches();
-  const changes = [['Temp', '40'], ['Tint', '-30'], ['Exposure', '-0.7'], ['Contrast', '25'], ['Highlights', '-30'], ['Shadows', '40'], ['Whites', '30'], ['Blacks', '-20'], ['Vibrance', '50'], ['Saturation', '-40'], ['Vignette Amount', '-60'], ['Vignette Midpoint', '30'], ['Vignette Roundness', '40'], ['Vignette Feather', '70'], ['Grain Amount', '30'], ['Grain Size', '100'], ['Grain Roughness', '70']];
+  const changes = [['Temp', '40'], ['Tint', '-30'], ['Exposure', '-0.7'], ['Contrast', '25'], ['Highlights', '-30'], ['Shadows', '40'], ['Whites', '30'], ['Blacks', '-20'], ['Vibrance', '50'], ['Saturation', '-40'], ['Texture', '60'], ['Vignette Amount', '-60'], ['Vignette Midpoint', '30'], ['Vignette Roundness', '40'], ['Vignette Feather', '70'], ['Grain Amount', '30'], ['Grain Size', '100'], ['Grain Roughness', '70']];
   for (const [label, text] of changes) {
     await enter(label, text);
   }

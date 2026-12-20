@@ -19,6 +19,7 @@ struct Uniforms {
   blacks: f32, // -100…100
   vibrance: f32, // -100…100
   saturation: f32, // -100…100
+  texture: f32, // -100…100, smoother to more detailed
   vignetteAmount: f32, // -100…100, darker to lighter edges
   vignetteMidpoint: f32, // 0…100, lower reaches further into the middle
   vignetteRoundness: f32, // -100…100, rounded rectangle to circle
@@ -31,7 +32,9 @@ struct Uniforms {
 @group(0) @binding(0) var source: texture_2d<f32>;
 @group(0) @binding(1) var sourceSampler: sampler;
 @group(0) @binding(2) var<uniform> uniforms: Uniforms;
-@group(0) @binding(3) var surroundings: texture_2d<f32>; // made by the guided filter below, when the photo opens
+// Made by the guided filter below, when the photo opens: for Highlights and Shadows, and at a small scale for Texture.
+@group(0) @binding(3) var surroundings: texture_2d<f32>;
+@group(0) @binding(7) var fineSurroundings: texture_2d<f32>;
 
 struct Varyings {
   @builtin(position) position: vec4f,
@@ -130,10 +133,10 @@ fn coefficientsDown(in: Varyings) -> @location(0) vec4f {
   return boxMean(in.position, vec2i(0, 1), false);
 }
 
-// The log2 luminance of the surroundings of the pixel at `uv`, once `colour` (the original pixel `original` as it is
-// now) has been through the steps so far.
-fn surroundingLogLuminance(uv: vec2f, original: vec3f, colour: vec3f) -> f32 {
-  let sums = textureSampleLevel(surroundings, sourceSampler, uv, 0);
+// The log2 luminance of the pixel at `uv`'s surroundings in `blur`, once `colour` (the original pixel `original` as it
+// is now) has been through the steps so far.
+fn surroundingLogLuminance(blur: texture_2d<f32>, uv: vec2f, original: vec3f, colour: vec3f) -> f32 {
+  let sums = textureSampleLevel(blur, sourceSampler, uv, 0);
   let coefficients = sums.xy / max(sums.z, 0.00001);
   let blurred = coefficients.x * logLuminance(original) + coefficients.y;
   // White balance and Exposure scale the luminance, which moves its log, and so the blur, by as much. This takes this
@@ -162,7 +165,7 @@ fn developed(photo: vec4f, uv: vec2f) -> vec3f {
   // grey to 4 stops above, past white, where Exposure may have pushed it. Skipped at 0 so an untouched photo isn't
   // rounded through it.
   if (uniforms.highlights != 0 || uniforms.shadows != 0) {
-    let surrounding = surroundingLogLuminance(uv, original, colour) - log2(MID_GREY);
+    let surrounding = surroundingLogLuminance(surroundings, uv, original, colour) - log2(MID_GREY);
     let stops = 1.5 * (uniforms.highlights / 100 * smoothstep(0, 4, surrounding)
       + uniforms.shadows / 100 * (1 - smoothstep(-3, 0, surrounding)));
     colour *= exp2(stops);
@@ -181,6 +184,15 @@ fn developed(photo: vec4f, uv: vec2f) -> vec3f {
 
   // A power curve on luminance, scaling all three channels alike to keep the hue. max() avoids infinity at black.
   colour *= pow(max(luminance(colour), 0.00000001) / MID_GREY, exp2(uniforms.contrast / 100) - 1);
+
+  // Texture scales how far each pixel's brightness stands from its fine surroundings, in stops: +100 doubles fine detail
+  // like skin and fabric, -100 smooths it away, and broad shapes and strong edges, which the surroundings follow, stay.
+  // Tuned by eye against Lightroom. All three channels alike, to keep the hue. Skipped at 0 so an untouched photo isn't
+  // rounded through it.
+  if (uniforms.texture != 0) {
+    let detail = logLuminance(colour) - surroundingLogLuminance(fineSurroundings, uv, original, colour);
+    colour *= exp2(uniforms.texture / 100 * detail);
+  }
 
   // Vibrance scales saturation by how muted the pixel is: + strengthens weak colours most, − mutes strong ones most.
   // Greys have no saturation to scale, so they stay grey.

@@ -7,6 +7,8 @@ const CANVAS_VIEW_FORMAT = 'bgra8unorm-srgb'; // makes the hardware encode linea
 const JPEG_QUALITY = 0.92;
 // The surroundings' blur radius for Highlights and Shadows, as a fraction of the photo's short side.
 const HIGHLIGHTS_SHADOWS_SCALE = 1 / 40;
+// Texture's, small enough for skin and fabric.
+const TEXTURE_SCALE = 1 / 300;
 // The guided filter's least blur radius in pixels of its working size: 1/40 of the 256 px Highlights and Shadows use.
 const SURROUNDINGS_RADIUS = 6.4;
 // Its sums of squares need more precision than ADR 0001's half floats have. Only kept while the photo opens.
@@ -23,7 +25,8 @@ const HISTOGRAM_TILE = 64; // the side of the square each workgroup counts
  * @property {number} height
  * @property {GPUTexture} texture its premultiplied pixels, with mips
  * @property {GPUTexture} surroundings what Highlights and Shadows compare each pixel with (see develop.wgsl)
- * @property {() => void} destroy frees both
+ * @property {GPUTexture} fineSurroundings what Texture compares each pixel with
+ * @property {() => void} destroy frees them all
  */
 
 /** Starts WebGPU. Resolves to null if this computer doesn't support it. */
@@ -122,6 +125,7 @@ export async function createPipeline() {
     return [
       { binding: 2, resource: { buffer: uniforms } },
       { binding: 3, resource: photo.surroundings.createView() },
+      { binding: 7, resource: photo.fineSurroundings.createView() },
     ];
   }
 
@@ -209,15 +213,18 @@ export async function createPipeline() {
       original.destroy();
 
       const surroundings = buildSurroundings(texture, HIGHLIGHTS_SHADOWS_SCALE);
+      const fineSurroundings = buildSurroundings(texture, TEXTURE_SCALE);
 
       const photo = {
         width,
         height,
         texture,
         surroundings,
+        fineSurroundings,
         destroy() {
           texture.destroy();
           surroundings.destroy();
+          fineSurroundings.destroy();
         },
       };
       if (await device.popErrorScope()) {
