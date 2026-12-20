@@ -1,4 +1,4 @@
-import { fit } from './fit.js';
+import { fit, photoPixelAt } from './fit.js';
 
 /** Checkerboard square size in CSS px. */
 const CHECKER_SQUARE_SIZE = 8;
@@ -6,8 +6,10 @@ const CHECKER_SQUARE_SIZE = 8;
 /**
  * Runs everything in `region`, the Canvas: the Document, the checkerboard behind it and the empty state.
  * If `pipeline` is null, it says that this computer's graphics aren't supported, and returns null.
+ * @param {(pixel: { x: number, y: number } | null) => void} onHover called as the cursor moves, with the photo pixel
+ *   under it, or null when it's off the photo
  */
-export function createCanvas(region, pipeline) {
+export function createCanvas(region, pipeline, onHover) {
   const emptyState = region.querySelector('.canvas-empty');
   if (!pipeline) {
     emptyState.hidden = true;
@@ -37,8 +39,17 @@ export function createCanvas(region, pipeline) {
   new ResizeObserver(([entry]) => {
     const { inlineSize, blockSize } = entry.devicePixelContentBoxSize[0];
     surfaceSize = { width: inlineSize, height: blockSize };
+    onHover(null); // the photo moved under the cursor, so the pixel it was over may not be there any more
     if (shown) draw();
   }).observe(surface, { box: 'device-pixel-content-box' });
+
+  surface.addEventListener('pointermove', (event) => {
+    if (!shown) return;
+    const { width, height } = shown.photo;
+    const rect = fit(width, height, surfaceSize.width, surfaceSize.height, devicePixelRatio);
+    onHover(photoPixelAt(rect, width, height, event.offsetX * devicePixelRatio, event.offsetY * devicePixelRatio));
+  });
+  surface.addEventListener('pointerleave', () => onHover(null));
 
   function draw() {
     const { width, height } = surfaceSize;

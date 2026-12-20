@@ -1,7 +1,8 @@
 // The Histogram at the top of the Inspector, counted on the GPU. Its tabs pick the graph: red, green and blue drawn
 // over each other (All), or one of luminance, red, green or blue alone. Its Clipping triangles light up for the
 // channels the tab graphs that clip at the black end (shadows) or white end (highlights), in their colour, and turn the
-// Canvas's Clipping overlay on and off. Under it, the photo's camera info and size.
+// Canvas's Clipping overlay on and off. Under it, the photo's camera info and size, or while the cursor is over the
+// photo, the RGB values of the pixel under it in place of the camera info.
 
 /** The counts each tab draws, by the tab's id after `histogram-`. */
 const TAB_CHANNELS = {
@@ -30,6 +31,7 @@ export function createHistogram(surface, pipeline, onClippingOverlay) {
   const triangles = { shadows: container.querySelector('#clipping-shadows'), highlights: container.querySelector('#clipping-highlights') };
   const cameraInfoLine = container.querySelector('#camera-info');
   const sizeLine = container.querySelector('#photo-size');
+  const readoutLine = container.querySelector('#rgb-readout');
   /** The channels the selected tab draws. Not saved, so a restart is back on All. */
   let channels = TAB_CHANNELS.all;
 
@@ -80,6 +82,32 @@ export function createHistogram(surface, pipeline, onClippingOverlay) {
   let shownPhoto = null;
   /** Its latest counts ({ red, green, blue, luminance }), or null until the first count lands. */
   let counts = null;
+  /** Its Develop settings. */
+  let shownSettings = null;
+  /** The photo pixel under the cursor ({ x, y }), or null. */
+  let hovered = null;
+  /** The newest read of the hovered pixel, or null. A read that lands after a newer one was asked for is dropped. */
+  let reading = null;
+
+  const read = latestOnly(async (job) => {
+    if (job !== reading) return; // already replaced, and maybe its photo destroyed
+    const levels = await pipeline.pixel(job.photo, job.developSettings, job.x, job.y);
+    if (job === reading) showReadout(levels);
+  });
+
+  function readHovered() {
+    reading = hovered && { photo: shownPhoto, developSettings: shownSettings, ...hovered };
+    if (reading) read(reading);
+    else showReadout(null);
+  }
+
+  /** Shows `levels` ([red, green, blue, alpha], 0 to 255) in place of the camera info, or brings that back for null or a fully transparent pixel. */
+  function showReadout(levels) {
+    const on = levels !== null && levels[3] > 0;
+    if (on) readoutLine.textContent = rgbText(levels);
+    readoutLine.hidden = !on;
+    cameraInfoLine.hidden = on;
+  }
 
   const count = latestOnly(async ({ photo, developSettings }) => {
     const counted = await pipeline.histogram(photo, developSettings);
@@ -143,8 +171,17 @@ export function createHistogram(surface, pipeline, onClippingOverlay) {
         // The title shows all of a line that's too long for the Inspector.
         cameraInfoLine.textContent = cameraInfoLine.title = cameraInfoText(cameraInfo);
         sizeLine.textContent = `${photo.width}\u202f×\u202f${photo.height} px`; // narrow spaces, so the × sits close
+        hovered = null; // until the cursor moves over the new photo
       }
+      shownSettings = developSettings;
       count({ photo, developSettings });
+      readHovered();
+    },
+
+    /** Shows the RGB values of `pixel` ({ x, y } in the photo) in place of the camera info, or brings that back for null. */
+    hover(pixel) {
+      hovered = pixel;
+      readHovered();
     },
   };
 }
@@ -183,6 +220,16 @@ export function cameraInfoText({ iso, focalLength, aperture, exposureTime }) {
   ]
     .filter(Boolean)
     .join('   ');
+}
+
+/**
+ * The RGB readout, such as `R 45.2 %  G 40.1 %  B 38.0 %`, from [red, green, blue] levels 0 to 255. Each value is padded
+ * to the width of `100.0` with figure spaces, which are as wide as a tabular digit, so the line never changes width.
+ * @param {number[]} levels
+ */
+export function rgbText([red, green, blue]) {
+  const percent = (level) => ((level / 255) * 100).toFixed(1).padStart(5, '\u2007');
+  return `R ${percent(red)} %  G ${percent(green)} %  B ${percent(blue)} %`;
 }
 
 /** How much each level within 2 of a bin counts towards its bar. */

@@ -13,3 +13,13 @@ export function fit(documentW, documentH, canvasW, canvasH, pixelRatio) {
     h: Math.round(h),
   };
 }
+
+/**
+ * The photo pixel ({ x, y }) under the point (px, py) on the Canvas, in device px, with a Document of
+ * documentW × documentH drawn at `rect` (from fit()). Null on the empty Canvas around it.
+ */
+export function photoPixelAt(rect, documentW, documentH, px, py) {
+  const x = Math.floor(((px - rect.x) / rect.w) * documentW);
+  const y = Math.floor(((py - rect.y) / rect.h) * documentH);
+  return x >= 0 && x < documentW && y >= 0 && y < documentH ? { x, y } : null;
+}

@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { barHeights, cameraInfoText, clipping, latestOnly } = require('../../src/renderer/histogram.js');
+const { barHeights, cameraInfoText, clipping, latestOnly, rgbText } = require('../../src/renderer/histogram.js');
 
 // A channel of 256 bins, all 0 except `counts`, given as { bin: count }.
 const channel = (counts) => Float64Array.from({ length: 256 }, (_, bin) => counts[bin] ?? 0);
@@ -147,4 +147,14 @@ test('aperture shows one decimal without a trailing .0, and focal length whole m
   assert.equal(cameraInfoText({ aperture: 5.95 }), 'ƒ/6');
   assert.equal(cameraInfoText({ focalLength: 35 }), '35 mm');
   assert.equal(cameraInfoText({ focalLength: 23.6 }), '24 mm');
+});
+
+test('the RGB readout gives each channel as a percentage with one decimal', () => {
+  assert.equal(rgbText([115, 102, 95, 255]), 'R \u200745.1 %  G \u200740.0 %  B \u200737.3 %');
+  assert.equal(rgbText([255, 0, 13, 255]), 'R 100.0 %  G \u2007\u20070.0 %  B \u2007\u20075.1 %');
+});
+
+test('the RGB readout keeps the same number of characters for any values, padding with figure spaces', () => {
+  const lengths = [[0, 0, 0], [5, 50, 255], [255, 255, 255]].map((levels) => rgbText([...levels, 255]).length);
+  assert.deepEqual(new Set(lengths).size, 1);
 });
