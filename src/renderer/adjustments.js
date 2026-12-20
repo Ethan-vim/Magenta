@@ -14,6 +14,7 @@ export const ADJUSTMENTS = [
   { key: 'saturation', label: 'Saturation', panel: 'Basic', group: 'Presence', min: -100, max: 100, default: 0, step: 1, decimals: 0 },
   { key: 'texture', label: 'Texture', panel: 'Effects', group: 'Detail', min: -100, max: 100, default: 0, step: 1, decimals: 0 },
   { key: 'clarity', label: 'Clarity', panel: 'Effects', group: 'Detail', min: -100, max: 100, default: 0, step: 1, decimals: 0 },
+  { key: 'dehaze', label: 'Dehaze', panel: 'Effects', group: 'Detail', min: -100, max: 100, default: 0, step: 1, decimals: 0 },
   { key: 'sharpeningAmount', label: 'Sharpening Amount', panel: 'Effects', group: 'Sharpening', min: 0, max: 150, default: 0, step: 1, decimals: 0 },
   { key: 'sharpeningRadius', label: 'Sharpening Radius', panel: 'Effects', group: 'Sharpening', min: 5, max: 30, default: 10, step: 1, decimals: 1 },
   { key: 'noiseReductionLuminance', label: 'Noise Reduction Luminance', panel: 'Effects', group: 'Noise Reduction', min: 0, max: 100, default: 0, step: 1, decimals: 0 },
