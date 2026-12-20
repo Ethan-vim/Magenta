@@ -2093,3 +2093,168 @@ test('the camera info and upright size show under the Histogram, and only the si
   await expect(cameraInfo()).toHaveText('');
   await expect(photoSize()).toHaveText('400\u202f×\u202f300 px');
 });
+
+// RGB readout
+
+const rgbReadout = () => page.locator('#rgb-readout');
+
+// Moves the cursor to an offset (in CSS px) from the Canvas's centre. A 400×300 photo shows at 100%, so it's over
+// photo pixel (200 + dx, 150 + dy).
+async function hover(dx, dy) {
+  const { x, y, width, height } = await page.locator('#document-canvas').boundingBox();
+  await page.mouse.move(x + width / 2 + dx, y + height / 2 + dy);
+}
+
+// The readout's three percentages, as written.
+async function readoutValues() {
+  return (await rgbReadout().textContent()).match(/\d+\.\d/g);
+}
+
+// The percentages an exported file's RGBA `pixel` gives, as the readout writes them.
+const percentages = (pixel) => pixel.slice(0, 3).map((level) => ((level / 255) * 100).toFixed(1));
+
+test('hovering a patch of known colour shows its RGB percentages in place of the camera info, and the size stays', async () => {
+  await openFile(await writeRotated('portrait.jpg'));
+  await expect(rgbReadout()).toBeHidden();
+  await openDrawn('known.png', [[0, 0, 400, 300, '#73665f']]); // 115, 102, 95
+
+  await hover(0, 0);
+  await expect(rgbReadout()).toHaveText('R \u200745.1 %  G \u200740.0 %  B \u200737.3 %');
+  await expect(photoSize()).toHaveText('400\u202f×\u202f300 px');
+});
+
+test('leaving the photo, or hovering a fully transparent pixel, brings back the camera info', async () => {
+  // portrait.jpg is 300×400 upright, so it shows at 100% with its centre over the Canvas's centre.
+  await openFile(await writeRotated('portrait.jpg'));
+  await hover(0, 0);
+  await expect(rgbReadout()).toBeVisible();
+  await expect(cameraInfo()).toBeHidden();
+
+  await hover(-250, 0); // the empty Canvas beside the photo
+  await expect(rgbReadout()).toBeHidden();
+  await expect(cameraInfo()).toHaveText('ISO 100   35 mm   ƒ/2.8   1/250 sec');
+  await expect(photoSize()).toBeVisible();
+
+  await hover(0, 0);
+  await expect(rgbReadout()).toBeVisible();
+  await page.mouse.move(5, 5); // off the Canvas
+  await expect(rgbReadout()).toBeHidden();
+  await expect(cameraInfo()).toBeVisible();
+
+  await openDrawn('half.png', [[200, 0, 200, 300, '#3050a0']]); // the left half fully transparent
+  await hover(100, 0);
+  await expect(rgbReadout()).toBeVisible();
+  await hover(-100, 0);
+  await expect(rgbReadout()).toBeHidden();
+});
+
+test('changing an Adjustment while hovering updates the values', async () => {
+  await openPatches();
+  await hover(-100, -75); // the grey patch
+  await expect(rgbReadout()).toBeVisible();
+  const before = await readoutValues();
+
+  await enter('Exposure', '1');
+  await expect.poll(readoutValues).not.toEqual(before);
+  const [r] = await readoutValues();
+  expect(Number(r)).toBeGreaterThan(Number(before[0]));
+});
+
+test('the values match the same pixel in an exported PNG, with every Adjustment changed', async () => {
+  await openPatches();
+  const changes = [['Temp', '40'], ['Tint', '-30'], ['Exposure', '-0.7'], ['Contrast', '25'], ['Highlights', '-30'], ['Shadows', '40'], ['Whites', '30'], ['Blacks', '-20'], ['Vibrance', '50'], ['Saturation', '-40'], ['Vignette Amount', '-60'], ['Vignette Midpoint', '30'], ['Vignette Roundness', '40'], ['Vignette Feather', '70'], ['Grain Amount', '30'], ['Grain Size', '100'], ['Grain Roughness', '70']];
+  for (const [label, text] of changes) {
+    await enter(label, text);
+  }
+  await exportTo(inFolder('exported.png'));
+  const png = await readImage(inFolder('exported.png'));
+
+  // One point in each patch, and a corner the Vignette darkens.
+  for (const [dx, dy] of [[-100, -75], [100, -75], [-100, 75], [100, 75], [-195, -145]]) {
+    await hover(dx, dy);
+    const expected = percentages(await png.pixel(200 + dx, 150 + dy));
+    await expect.poll(readoutValues, `at ${dx}, ${dy}`).toEqual(expected);
+  }
+});
+
+test('moving the cursor quickly never leaves values for an earlier position on screen', async () => {
+  await openPatches();
+  await hover(-100, 75); // red
+  await expect(rgbReadout()).toBeVisible();
+  const red = await readoutValues();
+  await hover(100, 75); // blue
+  await expect.poll(readoutValues).not.toEqual(red);
+  const blue = await readoutValues();
+  await page.mouse.move(5, 5);
+  await expect(rgbReadout()).toBeHidden();
+
+  // Every read now lands a second late, so the ones for earlier positions land after the cursor has moved on.
+  await page.evaluate(() => {
+    const mapAsync = GPUBuffer.prototype.mapAsync;
+    GPUBuffer.prototype.mapAsync = function (...args) {
+      return mapAsync.apply(this, args).then(() => new Promise((resolve) => setTimeout(resolve, 1000)));
+    };
+  });
+  await hover(-100, 75);
+  await hover(-100, -75);
+  await hover(100, -75);
+  await hover(100, 75);
+  for (let i = 0; i < 30; i++) {
+    const values = (await rgbReadout().isVisible()) ? await readoutValues() : null;
+    expect([null, blue]).toContainEqual(values);
+    await page.waitForTimeout(100);
+  }
+  await expect.poll(readoutValues).toEqual(blue);
+
+  // Leaving while a read is still on its way keeps the camera info.
+  await hover(-100, 75);
+  await page.mouse.move(5, 5);
+  for (let i = 0; i < 25; i++) {
+    await expect(rgbReadout()).toBeHidden();
+    await page.waitForTimeout(100);
+  }
+});
+
+test('the readout keeps its size and place as the numbers change, and does not move the size line', async () => {
+  await openDrawn('levels.png', [[0, 0, 100, 300, '#000000'], [100, 0, 100, 300, '#0a0a0a'], [200, 0, 100, 300, '#7f3a05'], [300, 0, 100, 300, '#ffffff']]);
+  await expect(photoSize()).toBeVisible();
+  const sizeBefore = await photoSize().boundingBox();
+
+  const boxes = [];
+  for (const dx of [-150, -50, 50, 150]) {
+    const before = await rgbReadout().isVisible() ? await rgbReadout().textContent() : null;
+    await hover(dx, 0);
+    await expect(rgbReadout()).not.toHaveText(before ?? '');
+    boxes.push(await rgbReadout().boundingBox());
+    expect(await photoSize().boundingBox()).toEqual(sizeBefore);
+  }
+  for (const box of boxes) expect(box).toEqual(boxes[0]);
+});
+
+test('opening another photo while the cursor rests on the Canvas brings back the camera info', async () => {
+  await openPatches();
+  await hover(150, 100); // photo pixel (350, 250), outside the next photo
+  await expect(rgbReadout()).toBeVisible();
+
+  await openFile(await writeRotated('portrait.jpg')); // 300×400
+  await expect(rgbReadout()).toBeHidden();
+  await expect(cameraInfo()).toHaveText('ISO 100   35 mm   ƒ/2.8   1/250 sec');
+});
+
+test('resizing the window under a still cursor never leaves the values of the pixel that was under it', async () => {
+  await openPatches();
+  await hover(100, -75); // white
+  await expect(rgbReadout()).toBeVisible();
+  const white = await readoutValues();
+  await hover(-100, -75); // grey
+  await expect.poll(readoutValues).not.toEqual(white);
+  const grey = await readoutValues();
+
+  // The Canvas narrows by 300 px, so the photo moves 150 px left and the white patch comes under the cursor.
+  const [width, height] = await electronApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getSize());
+  await changeWindow({ size: [width - 300, height] });
+  await page.waitForTimeout(500);
+  const shown = (await rgbReadout().isVisible()) ? await readoutValues() : null;
+  expect([null, white]).toContainEqual(shown);
+  expect(shown).not.toEqual(grey);
+});

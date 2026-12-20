@@ -59,6 +59,7 @@ export async function createPipeline() {
     layout: 'auto',
     compute: { module, entryPoint: 'countHistogram', constants: { HISTOGRAM_TILE } },
   });
+  const readPixel = device.createComputePipeline({ layout: 'auto', compute: { module, entryPoint: 'readPixel' } });
 
   const sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear' });
   // The Uniforms struct in develop.wgsl: the Canvas's 13 numbers (checker colours, origin, square size, Clipping
@@ -102,6 +103,35 @@ export async function createPipeline() {
     const encoder = device.createCommandEncoder();
     renderPass(encoder, pipeline, photo.texture.createView(), target, { viewport, extraEntries });
     device.queue.submit([encoder.finish()]);
+  }
+
+  // Runs `pipeline` over `photo` through `developSettings` in `workgroups` ([x, y]), with `canvasValues` for the
+  // Canvas's numbers. It writes `size` bytes to binding `binding`, which this resolves to.
+  async function compute(pipeline, photo, developSettings, canvasValues, workgroups, binding, size) {
+    const output = device.createBuffer({ size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
+    const readable = device.createBuffer({ size, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+    const entries = [
+      { binding: 0, resource: photo.texture.createView() },
+      { binding: 1, resource: sampler },
+      ...developEntries(photo, developSettings, canvasValues),
+      { binding, resource: { buffer: output } },
+    ];
+    const encoder = device.createCommandEncoder();
+    const pass = encoder.beginComputePass();
+    pass.setPipeline(pipeline);
+    pass.setBindGroup(0, device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries }));
+    pass.dispatchWorkgroups(...workgroups);
+    pass.end();
+    encoder.copyBufferToBuffer(output, 0, readable, 0, size);
+    // Submitted before anything is awaited, so the photo may be destroyed meanwhile.
+    device.queue.submit([encoder.finish()]);
+    try {
+      await readable.mapAsync(GPUMapMode.READ);
+      return readable.getMappedRange().slice(0);
+    } finally {
+      output.destroy();
+      readable.destroy();
+    }
   }
 
   function configure(surface) {
@@ -217,43 +247,29 @@ export async function createPipeline() {
      * each by its alpha. Resolves to { red, green, blue, luminance }, each 256 counts from black to white.
      */
     async histogram(photo, developSettings) {
-      const counts = device.createBuffer({
-        size: HISTOGRAM_SIZE,
-        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
-      });
-      const readable = device.createBuffer({
-        size: HISTOGRAM_SIZE,
-        usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
-      });
       const noCheckerboard = new Array(canvasUniformCount).fill(0);
-      const entries = [
-        { binding: 0, resource: photo.texture.createView() },
-        { binding: 1, resource: sampler },
-        ...developEntries(photo, developSettings, noCheckerboard),
-        { binding: 4, resource: { buffer: counts } },
-      ];
-      const encoder = device.createCommandEncoder();
-      const pass = encoder.beginComputePass();
-      pass.setPipeline(countHistogram);
-      pass.setBindGroup(0, device.createBindGroup({ layout: countHistogram.getBindGroupLayout(0), entries }));
-      pass.dispatchWorkgroups(Math.ceil(photo.width / HISTOGRAM_TILE), Math.ceil(photo.height / HISTOGRAM_TILE));
-      pass.end();
-      encoder.copyBufferToBuffer(counts, 0, readable, 0, HISTOGRAM_SIZE);
-      // Submitted before anything is awaited, so the photo may be destroyed meanwhile.
-      device.queue.submit([encoder.finish()]);
-      try {
-        await readable.mapAsync(GPUMapMode.READ);
-        const words = new Uint32Array(readable.getMappedRange());
-        const channel = (c) =>
-          Float64Array.from({ length: HISTOGRAM_BINS }, (_, bin) => {
-            const i = 2 * (c * HISTOGRAM_BINS + bin);
-            return (words[i + 1] * 2 ** 32 + words[i]) / 255;
-          });
-        return { red: channel(0), green: channel(1), blue: channel(2), luminance: channel(3) };
-      } finally {
-        counts.destroy();
-        readable.destroy();
-      }
+      const workgroups = [Math.ceil(photo.width / HISTOGRAM_TILE), Math.ceil(photo.height / HISTOGRAM_TILE)];
+      const words = new Uint32Array(
+        await compute(countHistogram, photo, developSettings, noCheckerboard, workgroups, 4, HISTOGRAM_SIZE),
+      );
+      const channel = (c) =>
+        Float64Array.from({ length: HISTOGRAM_BINS }, (_, bin) => {
+          const i = 2 * (c * HISTOGRAM_BINS + bin);
+          return (words[i + 1] * 2 ** 32 + words[i]) / 255;
+        });
+      return { red: channel(0), green: channel(1), blue: channel(2), luminance: channel(3) };
+    },
+
+    /**
+     * Reads `photo`'s pixel at (x, y) through `developSettings`, as an Export writes it. Resolves to its
+     * [red, green, blue, alpha] levels, 0 to 255.
+     */
+    // shortcut: a semi-transparent pixel's colour can be a level off the PNG's, which rounds it premultiplied.
+    async pixel(photo, developSettings, x, y) {
+      const values = new Array(canvasUniformCount).fill(0);
+      values.splice(8, 2, x, y); // the origin: after the two checker colours
+      const read = new Float32Array(await compute(readPixel, photo, developSettings, values, [1, 1], 5, 16));
+      return Array.from(read, (value) => Math.round(Math.min(Math.max(value, 0), 1) * 255));
     },
   };
 }

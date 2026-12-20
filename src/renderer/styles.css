@@ -389,7 +389,8 @@ kbd {
 }
 
 .histogram-info {
-  /* Two lines tall even with one or none, so the Inspector doesn't move between photos; one line sits in the middle. */
+  /* Two lines tall even with one or none, so the Inspector doesn't move between photos. An empty camera info line
+     keeps its place, so the size line doesn't move when the RGB readout takes it. */
   display: flex;
   flex-direction: column;
   justify-content: center;
@@ -400,6 +401,7 @@ kbd {
 }
 
 .histogram-line {
+  min-height: 1lh; /* empty, too */
   margin: 0;
   overflow: hidden;
   white-space: pre; /* keeps the wide gaps in the camera info */
@@ -407,7 +409,20 @@ kbd {
 }
 
 .histogram-line:empty {
-  display: none;
+  visibility: hidden;
+}
+
+/* In the camera info's place while the cursor is over the photo: a box whose border and padding overlap the space
+   around the line instead of moving it. Its text never changes width (see rgbText()). */
+.rgb-readout {
+  align-self: flex-start;
+  margin: -1px -5px; /* minus the border and padding, so the text lines up with the size line */
+  padding: 0 4px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--canvas-bg);
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
 }
 
 /* Export */

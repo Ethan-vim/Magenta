@@ -3,7 +3,7 @@
 struct Uniforms {
   checkerLight: vec4f,
   checkerDark: vec4f,
-  origin: vec2f, // the Document's top-left corner on the Canvas, in device px
+  origin: vec2f, // the Document's top-left corner on the Canvas, in device px; for readPixel, the photo pixel to read
   checkerSize: f32, // device px
   // The Clipping overlay: 1 to mark it, else 0. Export leaves both at 0, and its entry points never mark anyway.
   markShadows: f32,
@@ -364,4 +364,17 @@ fn countHistogram(
     let low = atomicAdd(&histogram[2 * i], count);
     if (low > 0xffffffffu - count) { atomicAdd(&histogram[2 * i + 1], 1u); } // the low word wrapped: carry
   }
+}
+
+// The RGB readout: the photo pixel at `uniforms.origin`, through the Develop settings and encoded as sRGB like an
+// Export, and its alpha.
+@group(0) @binding(5) var<storage, read_write> readout: vec4f;
+
+@compute @workgroup_size(1)
+fn readPixel() {
+  let size = textureDimensions(source);
+  let at = vec2u(uniforms.origin);
+  let photo = textureLoad(source, at, 0);
+  // The uv Export's fragments get, at the pixel's centre.
+  readout = vec4f(encodeSrgb(developed(photo, (vec2f(at) + 0.5) / vec2f(size))), photo.a);
 }
