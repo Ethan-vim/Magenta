@@ -12,6 +12,7 @@ export const ADJUSTMENTS = [
   { key: 'blacks', label: 'Blacks', panel: 'Basic', group: 'Tone', min: -100, max: 100, default: 0, step: 1, decimals: 0 },
   { key: 'vibrance', label: 'Vibrance', panel: 'Basic', group: 'Presence', min: -100, max: 100, default: 0, step: 1, decimals: 0 },
   { key: 'saturation', label: 'Saturation', panel: 'Basic', group: 'Presence', min: -100, max: 100, default: 0, step: 1, decimals: 0 },
+  { key: 'clarity', label: 'Clarity', panel: 'Effects', group: 'Detail', min: -100, max: 100, default: 0, step: 1, decimals: 0 },
   { key: 'vignetteAmount', label: 'Vignette Amount', panel: 'Effects', group: 'Vignette', min: -100, max: 100, default: 0, step: 1, decimals: 0 },
   { key: 'vignetteMidpoint', label: 'Vignette Midpoint', panel: 'Effects', group: 'Vignette', min: 0, max: 100, default: 50, step: 1, decimals: 0 },
   { key: 'vignetteRoundness', label: 'Vignette Roundness', panel: 'Effects', group: 'Vignette', min: -100, max: 100, default: 0, step: 1, decimals: 0 },
