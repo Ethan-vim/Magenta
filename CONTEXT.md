@@ -19,15 +19,23 @@ _Avoid_: Adjustments panel, sidebar, properties panel
 ### Editing
 
 **Adjustment**:
-One setting that changes how the Document looks, such as Exposure, Contrast or Vignette Midpoint, with a value the user chooses. Most Adjustments are one slider in the Inspector; a curve of the Tone Curve is one Adjustment whose value is its control points. Every Adjustment belongs to one Panel, and within a Panel sits under a heading such as Tone or Vignette; a heading is only a label, not a thing the user works with.
+One setting that changes how the Document looks, such as Exposure, Contrast or Vignette Midpoint, with a value the user chooses. Most Adjustments are one slider in the Inspector; a curve of the Tone Curve is one Adjustment whose value is its control points. Every Adjustment belongs to one Module, and within a Module may sit under a heading such as Tone or Vignette; a heading is only a label, not a thing the user works with.
 _Avoid_: Filter, effect, edit, tool
 
-**Panel**:
-A named set of Adjustments that the Inspector shows one at a time, such as Basic or Effects. The user picks which Panel to see; picking one changes nothing about the Document.
-_Avoid_: Tab, section, group
+**Module**:
+A named, collapsible block of related Adjustments in the Inspector: Basic, Tone Curve, Local contrast, Detail and Effects. Collapsed, it shows only its name. Which Modules the user has added, and which are collapsed, is the app's layout, not part of any Document. Removing a Module from Main sets its Adjustments back to their defaults.
+_Avoid_: Panel, tab, section, group, plugin
+
+**Main**:
+The Inspector tab that shows the Modules the user has added, always in the same order. Only Modules in Main change the Document.
+_Avoid_: Workspace, active modules, stack
+
+**Module library**:
+The Inspector tab, labelled Modules, that lists every Module, where the user searches for one by its name or its Adjustments' names and adds it to Main.
+_Avoid_: Catalogue, browser, store
 
 **Tone Curve**:
-The part of the Basic Panel that remaps the Document's brightness levels through curves drawn on a graph: the Parametric curve, shaped by its Region sliders and split points, then the Point Curve, which moves all three colour channels alike and keeps hues, then the Red, Green and Blue Curves, each moving its own channel. A curve left as a straight line changes nothing.
+The Module that remaps the Document's brightness levels through curves drawn on a graph: the Point Curve, which moves all three colour channels alike and keeps hues, then the Red, Green and Blue Curves, each moving its own channel. A curve left as a straight line changes nothing.
 _Avoid_: Curves, levels, LUT
 
 **Control point**:
