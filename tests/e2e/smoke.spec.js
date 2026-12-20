@@ -821,6 +821,25 @@ for (const name of ['transparent.png', 'hidden-white.png']) {
   });
 }
 
+// highlights-shadows.png is this test's export from before the surroundings could be built at other scales (28f6690).
+// The tests above only check which way Highlights and Shadows go, so this catches Clarity, Texture or Dehaze moving them.
+test('Highlights and Shadows export the same pixels as when they were tuned, to within a level', async () => {
+  // Blocks smaller and larger than the blur, in many colours, beside a partly transparent strip. 520 px wide, so the
+  // blur works on a reduced mip level.
+  const blocks = Array.from({ length: 80 }, (_, i) => [
+    (i * 97) % 500, (i * 61) % 680, 4 + ((i * 13) % 90), 4 + ((i * 29) % 120),
+    `rgb(${(i * 53) % 256}, ${(i * 101) % 256}, ${(i * 151) % 256})`,
+  ]);
+  await openDrawn('blocks.png', [[40, 0, 480, 700, '#606060'], ...blocks], [520, 700]);
+  await enter('Highlights', '-100');
+  await enter('Shadows', '+100');
+
+  await exportTo(inFolder('exported.png'));
+
+  const expected = await readImage(fixture('highlights-shadows.png'));
+  expect(await (await readImage(inFolder('exported.png'))).differenceFrom(expected)).toBeLessThanOrEqual(1);
+});
+
 // The grey patch fills patches.png's top-left quarter, so it reaches from near the photo's centre to its corner.
 const nearCentre = () => canvasPixel(-10, -8);
 const nearCorner = () => canvasPixel(-196, -146);
