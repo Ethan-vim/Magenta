@@ -19,8 +19,10 @@ const TAB_CHANNELS = {
  * @param {Awaited<ReturnType<typeof import('./pipeline.js').createPipeline>>} pipeline
  * @param {(overlay: { shadows: boolean, highlights: boolean }) => void} onClippingOverlay called when a triangle, J
  *   or K turns the Clipping overlay on or off
+ * @param {(luminance: Float64Array | null) => void} onCounted called with the luminance counts when a count lands,
+ *   and with null when another photo replaces them
  */
-export function createHistogram(surface, pipeline, onClippingOverlay) {
+export function createHistogram(surface, pipeline, onClippingOverlay, onCounted) {
   const context = surface.getContext('2d');
   const style = getComputedStyle(surface);
   const colours = Object.fromEntries(
@@ -114,6 +116,7 @@ export function createHistogram(surface, pipeline, onClippingOverlay) {
     if (photo !== shownPhoto) return; // the photo was replaced meanwhile
     counts = counted;
     draw();
+    onCounted(counts.luminance);
   });
 
   new ResizeObserver(([entry]) => {
@@ -168,6 +171,7 @@ export function createHistogram(surface, pipeline, onClippingOverlay) {
         shownPhoto = photo;
         counts = null;
         draw();
+        onCounted(null);
         // The title shows all of a line that's too long for the Inspector.
         cameraInfoLine.textContent = cameraInfoLine.title = cameraInfoText(cameraInfo);
         sizeLine.textContent = `${photo.width}\u202f×\u202f${photo.height} px`; // narrow spaces, so the × sits close
