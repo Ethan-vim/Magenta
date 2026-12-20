@@ -1,7 +1,16 @@
-// The Tone Curve section at the bottom of the Basic Panel: the Point Curve, drawn over the Histogram's luminance, whose
-// control points the user places, drags and removes with the mouse or the keyboard. Points are [input, output] pairs
-// of whole sRGB levels, 0…255, sorted by input. develop.wgsl applies the curve through the table curveTable() bakes.
-import { barHeights } from './histogram.js';
+// The Tone Curve section at the bottom of the Basic Panel: tabs that pick the Point, Red, Green or Blue Curve, and a
+// graph that draws the picked curve over the Histogram's counts for its channel, whose control points the user places,
+// drags and removes with the mouse or the keyboard. Points are [input, output] pairs of whole sRGB levels, 0…255,
+// sorted by input. develop.wgsl applies the curves through the table curvesTable() bakes.
+import { barHeights, selectableTabs } from './histogram.js';
+
+/** The Tone Curve's curves: their Develop settings key, name, tab text, and the Histogram counts drawn behind them. */
+export const CURVES = [
+  { key: 'pointCurve', name: 'Point Curve', tab: 'Point', channel: 'luminance' },
+  { key: 'redCurve', name: 'Red Curve', tab: 'R', channel: 'red' },
+  { key: 'greenCurve', name: 'Green Curve', tab: 'G', channel: 'green' },
+  { key: 'blueCurve', name: 'Blue Curve', tab: 'B', channel: 'blue' },
+];
 
 const MOST_POINTS = 16;
 export const CURVE_TABLE_SIZE = 4096;
@@ -68,31 +77,52 @@ export function curveTable(points) {
   );
 }
 
+/**
+ * The Tone Curve's lookup texture, as develop.wgsl reads it: for each of the 4096 inputs, the Red, Green and Blue
+ * Curves' outputs in red, green and blue, and the Point Curve's in alpha.
+ */
+export function curvesTable({ pointCurve, redCurve, greenCurve, blueCurve }) {
+  const tables = [redCurve, greenCurve, blueCurve, pointCurve].map(curveTable);
+  return Float32Array.from({ length: CURVE_TABLE_SIZE * 4 }, (_, i) => tables[i % 4][Math.floor(i / 4)]);
+}
+
 /** Whether the curve through `points` is the diagonal from black to white, which changes nothing. */
 export function isStraight(points) {
   return points[0][0] === 0 && points.at(-1)[0] === 255 && points.every(([input, output]) => input === output);
 }
 
 /**
- * Adds the Tone Curve section to `panel`. Calls `onChange` with the new points whenever the user changes them. It is
- * disabled while `fieldset` is.
+ * Adds the Tone Curve section to `panel`. Calls `onChange` with the changed curve's Develop settings key and its new
+ * points whenever the user changes them. It is disabled while `fieldset` is.
  */
 export function createToneCurve(panel, fieldset, onChange) {
   const section = element('section', { className: 'adjustment-group' });
   const heading = element('h3', { className: 'inspector-title', textContent: 'Tone Curve' });
-  const graph = element('div', { className: 'tone-curve-graph', role: 'group', ariaLabel: 'Point Curve' });
+  // In the Histogram's style. Which tab is picked isn't saved, so a restart is back on Point.
+  const tabRow = element('div', { className: 'histogram-tabs tone-curve-tabs', role: 'tablist', ariaLabel: 'Curves' });
+  const graph = element('div', { className: 'tone-curve-graph', id: 'tone-curve-graph', role: 'group' });
+  const tabs = CURVES.map(({ name, tab }, i) => {
+    const button = element('button', { type: 'button', role: 'tab', ariaLabel: name, ariaSelected: String(i === 0), tabIndex: i ? -1 : 0, textContent: tab });
+    button.setAttribute('aria-controls', graph.id);
+    return button;
+  });
   const surface = element('canvas', { ariaHidden: 'true' });
   const readout = element('p', { className: 'tone-curve-readout', hidden: true });
+  tabRow.append(...tabs);
   graph.append(surface, readout);
-  section.append(heading, graph);
+  section.append(heading, tabRow, graph);
   panel.append(section);
 
   const context = surface.getContext('2d');
   const style = getComputedStyle(surface);
+  /** Every curve's points, by its Develop settings key. */
+  let curves = Object.fromEntries(CURVES.map(({ key }) => [key, [[0, 0], [255, 255]]]));
+  /** The curve being edited, one of CURVES, its points and the spline through them. Set by pick(). */
+  let picked;
   /** @type {number[][]} */
-  let points = [[0, 0], [255, 255]];
-  let curve = spline(points);
-  /** The Histogram's luminance counts, or null. */
+  let points;
+  let curve;
+  /** The Histogram's counts ({ red, green, blue, luminance }), or null. */
   let counts = null;
   /** The point being dragged: its index, the other points, and whether it's an end point. Or null. */
   let drag = null;
@@ -101,11 +131,23 @@ export function createToneCurve(panel, fieldset, onChange) {
   const pointElements = [];
 
   function change(newPoints) {
-    points = newPoints;
+    points = curves[picked.key] = newPoints;
     curve = spline(points);
     render();
-    onChange(points);
+    onChange(picked.key, points);
   }
+
+  /** Shows the curve `picked` in the graph, in its own colour. */
+  function pick(newPicked) {
+    drag = null; // or a drag still held would write the old curve's points into this one
+    picked = newPicked;
+    graph.ariaLabel = picked.name;
+    graph.style.color = `var(--tone-curve-${picked.channel})`; // the curve and its points
+    points = curves[picked.key];
+    curve = spline(points);
+    render();
+  }
+  selectableTabs(tabs, (tab) => pick(CURVES[tabs.indexOf(tab)]));
 
   /** The levels under the pointer, unrounded, and how far outside the graph it is in CSS px. */
   function levelsAt(event) {
@@ -226,8 +268,8 @@ export function createToneCurve(panel, fieldset, onChange) {
     const { width, height } = surface;
     context.clearRect(0, 0, width, height);
     if (counts) {
-      const bars = barHeights([counts])[0];
-      context.fillStyle = style.getPropertyValue('--tone-curve-histogram');
+      const bars = barHeights([counts[picked.channel]])[0];
+      context.fillStyle = style.getPropertyValue(`--tone-curve-histogram-${picked.channel}`);
       context.beginPath();
       context.moveTo(0, height);
       bars.forEach((bar, bin) => {
@@ -249,7 +291,7 @@ export function createToneCurve(panel, fieldset, onChange) {
       context.lineTo(width, down);
     }
     context.stroke();
-    context.strokeStyle = style.getPropertyValue('--text');
+    context.strokeStyle = style.color;
     context.lineWidth = 1.5 * devicePixelRatio;
     context.beginPath();
     for (let x = 0; x <= width; x++) {
@@ -259,19 +301,18 @@ export function createToneCurve(panel, fieldset, onChange) {
     context.stroke();
   }
 
-  render();
+  pick(CURVES[0]);
 
   return {
-    /** Shows a newly opened Document's `points`, and lets the user change them if `fieldset` is now enabled. */
-    show(newPoints) {
-      points = newPoints;
-      curve = spline(points);
-      render();
+    /** Shows a newly opened Document's curves from its `developSettings`, and lets the user change them if `fieldset` is now enabled. */
+    show(developSettings) {
+      curves = Object.fromEntries(CURVES.map(({ key }) => [key, developSettings[key]]));
+      pick(picked);
     },
 
-    /** Draws the Histogram's luminance `luminanceCounts` behind the curve, or nothing for null. */
-    showCounts(luminanceCounts) {
-      counts = luminanceCounts;
+    /** Draws the Histogram's `newCounts` ({ red, green, blue, luminance }) behind the curve, or nothing for null. */
+    showCounts(newCounts) {
+      counts = newCounts;
       draw();
     },
   };

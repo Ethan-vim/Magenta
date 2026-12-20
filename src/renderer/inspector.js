@@ -73,8 +73,8 @@ export function createInspector(fieldset, onChange) {
     return show;
   });
 
-  const toneCurve = createToneCurve(panels.get('Basic'), fieldset, (pointCurve) => {
-    developSettings = { ...developSettings, pointCurve };
+  const toneCurve = createToneCurve(panels.get('Basic'), fieldset, (key, points) => {
+    developSettings = { ...developSettings, [key]: points };
     onChange(developSettings);
   });
 
@@ -84,10 +84,10 @@ export function createInspector(fieldset, onChange) {
       developSettings = settings;
       for (const show of showRows) show();
       fieldset.disabled = false;
-      toneCurve.show(settings.pointCurve);
+      toneCurve.show(settings);
     },
 
-    /** Draws the Histogram's luminance `counts` behind the Tone Curve, or nothing for null. */
+    /** Draws the Histogram's counts behind the Tone Curve, or nothing for null. */
     showCounts: toneCurve.showCounts,
   };
 }

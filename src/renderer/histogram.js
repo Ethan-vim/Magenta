@@ -19,8 +19,8 @@ const TAB_CHANNELS = {
  * @param {Awaited<ReturnType<typeof import('./pipeline.js').createPipeline>>} pipeline
  * @param {(overlay: { shadows: boolean, highlights: boolean }) => void} onClippingOverlay called when a triangle, J
  *   or K turns the Clipping overlay on or off
- * @param {(luminance: Float64Array | null) => void} onCounted called with the luminance counts when a count lands,
- *   and with null when another photo replaces them
+ * @param {(counts: Record<string, Float64Array> | null) => void} onCounted called with the counts ({ red, green, blue,
+ *   luminance }) when a count lands, and with null when another photo replaces them
  */
 export function createHistogram(surface, pipeline, onClippingOverlay, onCounted) {
   const context = surface.getContext('2d');
@@ -37,27 +37,10 @@ export function createHistogram(surface, pipeline, onClippingOverlay, onCounted)
   /** The channels the selected tab draws. Not saved, so a restart is back on All. */
   let channels = TAB_CHANNELS.all;
 
-  function select(tab) {
-    for (const each of tabs) {
-      each.setAttribute('aria-selected', String(each === tab));
-      each.tabIndex = each === tab ? 0 : -1;
-    }
+  selectableTabs(tabs, (tab) => {
     channels = TAB_CHANNELS[tab.id.replace('histogram-', '')];
     draw(); // from the counts already made
-  }
-
-  for (const tab of tabs) {
-    tab.addEventListener('click', () => select(tab));
-    tab.addEventListener('keydown', (event) => {
-      const i = tabs.indexOf(tab);
-      const to = { ArrowLeft: i - 1, ArrowRight: i + 1, Home: 0, End: tabs.length - 1 }[event.key];
-      if (to === undefined) return;
-      event.preventDefault();
-      const next = tabs[(to + tabs.length) % tabs.length];
-      next.focus();
-      select(next);
-    });
-  }
+  });
 
   /** Which Clipping the Canvas marks. Not saved, so a restart turns both off. */
   const overlay = { shadows: false, highlights: false };
@@ -116,7 +99,7 @@ export function createHistogram(surface, pipeline, onClippingOverlay, onCounted)
     if (photo !== shownPhoto) return; // the photo was replaced meanwhile
     counts = counted;
     draw();
-    onCounted(counts.luminance);
+    onCounted(counts);
   });
 
   new ResizeObserver(([entry]) => {
@@ -191,6 +174,35 @@ export function createHistogram(surface, pipeline, onClippingOverlay, onCounted)
 }
 
 const RGB = ['red', 'green', 'blue'];
+
+/**
+ * Makes `tabs`, buttons with the tab role, select on a click, and move the selection with the arrow keys, Home and
+ * End, wrapping round. Calls `onSelect` with the newly selected tab.
+ * @param {HTMLButtonElement[]} tabs
+ * @param {(tab: HTMLButtonElement) => void} onSelect
+ */
+export function selectableTabs(tabs, onSelect) {
+  function select(tab) {
+    for (const each of tabs) {
+      each.setAttribute('aria-selected', String(each === tab));
+      each.tabIndex = each === tab ? 0 : -1;
+    }
+    onSelect(tab);
+  }
+
+  for (const tab of tabs) {
+    tab.addEventListener('click', () => select(tab));
+    tab.addEventListener('keydown', (event) => {
+      const i = tabs.indexOf(tab);
+      const to = { ArrowLeft: i - 1, ArrowRight: i + 1, Home: 0, End: tabs.length - 1 }[event.key];
+      if (to === undefined) return;
+      event.preventDefault();
+      const next = tabs[(to + tabs.length) % tabs.length];
+      next.focus();
+      select(next);
+    });
+  }
+}
 
 /** More than this share of a channel's pixels must sit at an end for it to clip there, so a few stray ones don't. */
 const CLIPPING_SHARE = 0.0001;

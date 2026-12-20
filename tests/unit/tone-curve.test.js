@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 // tone-curve.js is an ES module (the renderer folder is "type": "module"); require() of ESM needs Node 22+.
-const { spline, curveTable, isStraight } = require('../../src/renderer/tone-curve.js');
+const { spline, curveTable, curvesTable, isStraight } = require('../../src/renderer/tone-curve.js');
 
 const sCurve = [[0, 0], [32, 22], [64, 56], [128, 128], [192, 196], [255, 255]];
 
@@ -60,4 +60,15 @@ test('only a curve along the diagonal from black to white counts as straight', (
   assert.ok(!isStraight([[0, 20], [255, 235]])); // a straight line, but not the diagonal
   assert.ok(!isStraight([[10, 10], [255, 255]])); // flat below 10
   assert.ok(!isStraight(sCurve));
+});
+
+test('the lookup texture holds the Red, Green and Blue Curves in red, green and blue, and the Point Curve in alpha', () => {
+  const straight = [[0, 0], [255, 255]];
+  const raised = [[0, 0], [128, 178], [255, 255]];
+  const table = curvesTable({ pointCurve: sCurve, redCurve: raised, greenCurve: straight, blueCurve: sCurve });
+  assert.equal(table.length, 4096 * 4);
+  const [point, red, green] = [curveTable(sCurve), curveTable(raised), curveTable(straight)];
+  for (const i of [0, 1000, 2048, 4095]) {
+    assert.deepEqual(Array.from(table.slice(i * 4, i * 4 + 4)), [red[i], green[i], point[i], point[i]], `entry ${i}`);
+  }
 });

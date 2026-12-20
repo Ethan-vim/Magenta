@@ -15,7 +15,15 @@
   --histogram-green: #288c28;
   --histogram-blue: #28288c;
   --histogram-luminance: #8c8c8c;
-  --tone-curve-histogram: #3f3f3f;
+  /* The Tone Curve's curves, and the Histogram's counts behind them, dimmed so the curve stands out. */
+  --tone-curve-luminance: var(--text);
+  --tone-curve-red: #f05a5a;
+  --tone-curve-green: #50c850;
+  --tone-curve-blue: #6e8cff;
+  --tone-curve-histogram-luminance: #3f3f3f;
+  --tone-curve-histogram-red: #502a2a;
+  --tone-curve-histogram-green: #2a4a2a;
+  --tone-curve-histogram-blue: #30306c;
 
   --inspector-width: 280px;
   --radius: 6px;
@@ -281,11 +289,26 @@ kbd {
 
 /* Tone Curve */
 
-/* Square, the Inspector's width, but no taller than the scrolling area minus the heading, so it can always be seen whole. */
+/* Square, the Inspector's width, but no taller than the scrolling area minus the heading and tabs, so it can always be
+   seen whole. The tabs take its width. */
+.tone-curve-tabs,
+.tone-curve-graph {
+  width: min(100%, 100cqh - 47px);
+  margin-inline: auto;
+}
+
+/* Never narrower than its tabs, even when the graph is. */
+.histogram-tabs.tone-curve-tabs {
+  min-width: max-content;
+  padding: 0 0 4px;
+}
+
+.tone-curve-tabs [role='tab']:not(:first-child) {
+  flex: 0 0 24px;
+}
+
 .tone-curve-graph {
   position: relative;
-  width: min(100%, 100cqh - 26px);
-  margin-inline: auto;
   aspect-ratio: 1;
   border: 1px solid var(--border);
   background: var(--canvas-bg);
@@ -321,7 +344,7 @@ kbd {
   height: 9px;
   border: 1px solid var(--canvas-bg);
   border-radius: 50%;
-  background: var(--text);
+  background: currentColor; /* the curve's colour */
   transform: translate(-50%, -50%);
 }
 
