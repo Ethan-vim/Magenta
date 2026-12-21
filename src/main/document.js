@@ -53,6 +53,9 @@ function createDocumentFile({ showOpenDialog, showErrorBox }) {
       return { id, name: file.name, bytes, cameraInfo: readCameraInfo(file.exif) };
     },
 
+    /** The file with this ID, { name, path, exif }, or undefined if the renderer has reported on it or on a newer one. */
+    waiting: (id) => waiting.get(id),
+
     /** The renderer is now showing the Document from this file. */
     opened(id) {
       current = settle(id) ?? current;
