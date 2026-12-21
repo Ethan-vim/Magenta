@@ -14,12 +14,12 @@ Greys only, with no accent colour, as colour in the controls changes how the pho
 | ---------------- | --------- | ------------------------------------------------ |
 | `--app-bg`       | `#1e1e1e` | Window background (also `backgroundColor` in `src/main/main.js`; keep the two in step) |
 | `--canvas-bg`    | `#505050` | Canvas area behind the Document                  |
-| `--well-bg`      | `#2a2a2a` | What is sunk into the Inspector: the Histogram, the Tone Curve's graph, number and search boxes |
+| `--well-bg`      | `#2a2a2a` | What is sunk into the Inspector: the Histogram, the Tone Curve's graph, the search box |
 | `--inspector-bg` | `#303030` | Inspector panel; resting button background       |
 | `--module-bg`    | `#424242` | Module boxes and Module library rows             |
 | `--module-header-bg` | `#4c4c4c` | Module headers                               |
 | `--module-edge`  | `#222222` | Outline of a Module box, and the line under its header |
-| `--border`       | `#565656` | Dividers, button and number box borders; slider tracks; button hover background |
+| `--border`       | `#565656` | Dividers, button borders; slider tracks; button hover background |
 | `--text`         | `#e6e6e6` | Primary text; link buttons; focus ring; slider thumbs |
 | `--text-muted`   | `#b0b0b0` | Hints, placeholders, section headings, the exported line; button hover and key-cap borders. Hints on the Canvas use `--text`, as this is too dark there |
 | `--checker-light` | `= --border` | Light squares of the transparency checkerboard |
@@ -40,7 +40,7 @@ Greys only, with no accent colour, as colour in the controls changes how the pho
 ## Layout
 
 - Two columns, full height: the Canvas takes the remaining width on the left, and the Inspector is on the right with a 1px `--border` line on its left. The Inspector starts at `--inspector-width` (330px), and the user drags that line to resize it, from 280px up to where the Canvas is 400px wide. An invisible 8px strip over the line (`.inspector-edge`) shows the resize cursor. Double-clicking it goes back to 330px. Sliders and Module boxes take the extra width; labels and number boxes don't.
-- Spacing between and around elements is in multiples of 4px (4, 8, 12, 16, 20). The exceptions are key caps (1px × 6px padding), number boxes (2px × 4px) and Module headers (6px × 8px).
+- Spacing between and around elements is in multiples of 4px (4, 8, 12, 16, 20). The exceptions are key caps (1px × 6px padding), number boxes (3px × 0) and Module headers (6px × 8px).
 - The page never scrolls; panels manage their own overflow.
 - Text in the chrome isn't selectable (`user-select: none`).
 
@@ -51,9 +51,9 @@ Greys only, with no accent colour, as colour in the controls changes how the pho
 - **Histogram** (`.histogram`): fixed to the top of the Inspector over a 1px `--border` line, so it stays visible while the Adjustments scroll. A 128px-tall `--well-bg` band edge to edge, with square corners and no padding, empty until a photo's first count lands. Red, green and blue are drawn as steps, one per level, added together.
 - **Export area** (`.export`): fixed to the bottom of the Inspector under a 1px `--border` line, with 16px padding, so it stays visible while the Adjustments scroll. A full-width button that reads "Export", or "Exporting…" while it works. Once done, a line 8px above it says what was exported in `--text-muted` (`role="status"`), with a link button on its right. A long name is shortened with an ellipsis, never the link.
 - **Module box** (`.module`): a `--module-bg` box with a 1px `--module-edge` outline and `--radius` corners, 8px from the Inspector's edges and from the next one, with 8px padding around its Adjustments. The Histogram and Export stay edge to edge, as they aren't Modules. The scrollbar lies in the 8px on the right: a 4px `--border` thumb, `--text-muted` on hover.
-- **Adjustment row** (`.adjustment`): one line with the label (76px), the slider and the number box (48px), 8px apart. The label leaves out its heading's words ("Amount" under Vignette), but the slider's accessible name keeps them. Rows are 4px apart and groups 12px apart, each group under a section heading. Built from the definitions in `src/renderer/adjustments.js`; don't write rows by hand.
+- **Adjustment row** (`.adjustment`): one line of 11px text with the label (64px), the slider and the number box (32px), 8px apart. The label leaves out its heading's words ("Amount" under Vignette), but the slider's accessible name keeps them. Rows are 4px apart and groups 12px apart, each group under a section heading. Built from the definitions in `src/renderer/adjustments.js`; don't write rows by hand.
   - Slider: a 4px rounded track with an upright 8px × 14px `--text` thumb, like a mixing desk's fader. The track is `--border`, or a `--track-*` gradient where the Adjustment has a colour direction to hint at.
-  - Number box: right-aligned, `--well-bg` with a 1px `--border` outline and `--radius` corners. Values are signed (`+1.25`, `0.00`, `-1.25`, or whole numbers such as `+12`) in equal-width digits so they don't jitter while dragging.
+  - Number box: right-aligned plain text with no outline or background, so only the focus ring shows it can be typed in. Values are signed (`+1.25`, `0.00`, `-1.25`, or whole numbers such as `+12`) in equal-width digits so they don't jitter while dragging.
   - Disabled (no Document open): the whole fieldset fades to 40% opacity, with no hover effects.
 - **Inspector tabs** (`.inspector-tabs`): MAIN and MODULES, in the Histogram tabs' style but uppercase, over a 1px `--border` line, so they stay visible while the Modules scroll.
 - **Module header** (`.module-header`): a `--module-header-bg` bar with a chevron and the 13px, weight 600 name, which collapse the Module, and on the right a 10px cross that removes it, at 60% opacity until hovered or focused.
