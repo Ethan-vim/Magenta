@@ -176,11 +176,14 @@ export function createToneCurve(container, fieldset, onChange) {
       if (!onCurve || points.length >= MOST_POINTS || points[index]?.[0] === at) return;
       change(points.toSpliced(index, 0, [at, level(curve(at))]));
     }
-    event.preventDefault(); // keeps focus where it is until the point takes it
     pointElements[index].focus();
     drag = { index, others: points.toSpliced(index, 1), end: index === 0 || index === points.length - 1 };
     graph.setPointerCapture(event.pointerId);
     showReadout(...points[index]);
+  });
+
+  graph.addEventListener('mousedown', (event) => {
+    if (drag) event.preventDefault(); // or it takes focus from the point
   });
 
   graph.addEventListener('pointermove', (event) => {

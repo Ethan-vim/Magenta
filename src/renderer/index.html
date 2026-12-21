@@ -11,14 +11,24 @@
   </head>
   <body>
     <main class="workspace">
-      <section class="canvas" aria-label="Canvas">
-        <canvas id="document-canvas"></canvas>
-        <div class="canvas-empty">
-          <button type="button" class="button-primary" id="open-image">Open image</button>
-          <p class="hint">or press <kbd id="open-shortcut">Ctrl+O</kbd></p>
-        </div>
-        <p class="hint" id="unsupported" hidden>This computer's graphics aren't supported. Magenta needs WebGPU.</p>
-      </section>
+      <div class="canvas-column">
+        <section class="canvas" aria-label="Canvas">
+          <canvas id="document-canvas"></canvas>
+          <div class="canvas-empty">
+            <button type="button" class="button-primary" id="open-image">Open image</button>
+            <p class="hint">or press <kbd id="open-shortcut">Ctrl+O</kbd></p>
+          </div>
+          <p class="hint" id="unsupported" hidden>This computer's graphics aren't supported. Magenta needs WebGPU.</p>
+        </section>
+        <section class="toolbar" aria-label="Toolbar">
+          <button type="button" class="toolbar-button" id="undo" aria-label="Undo" title="Undo (Ctrl+Z)" disabled>
+            <svg width="16" height="16" aria-hidden="true"><path d="M6 3L2.5 6.5L6 10M3 6.5h7a3.25 3.25 0 0 1 0 6.5H6.5" /></svg>
+          </button>
+          <button type="button" class="toolbar-button" id="redo" aria-label="Redo" title="Redo (Ctrl+Shift+Z)" disabled>
+            <svg width="16" height="16" aria-hidden="true"><path d="M10 3l3.5 3.5L10 10M13 6.5H6a3.25 3.25 0 0 0 0 6.5h3.5" /></svg>
+          </button>
+        </section>
+      </div>
       <aside class="inspector" aria-label="Inspector">
         <div class="histogram">
           <div class="histogram-tabs" role="tablist" aria-label="Histogram channels">

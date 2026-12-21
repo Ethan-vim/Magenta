@@ -15,7 +15,7 @@ Greys only, with no accent colour, as colour in the controls changes how the pho
 | `--app-bg`       | `#1e1e1e` | Window background (also `backgroundColor` in `src/main/main.js`; keep the two in step) |
 | `--canvas-bg`    | `#505050` | Canvas area behind the Document                  |
 | `--well-bg`      | `#2a2a2a` | What is sunk into the Inspector: the Histogram, the Tone Curve's graph, the search box |
-| `--inspector-bg` | `#303030` | Inspector panel; resting button background       |
+| `--inspector-bg` | `#303030` | Inspector panel; Toolbar; resting button background |
 | `--module-bg`    | `#424242` | Module boxes and Module library rows             |
 | `--module-header-bg` | `#4c4c4c` | Module headers                               |
 | `--module-edge`  | `#222222` | Outline of a Module box, and the line under its header |
@@ -39,7 +39,7 @@ Greys only, with no accent colour, as colour in the controls changes how the pho
 
 ## Layout
 
-- Two columns, full height: the Canvas takes the remaining width on the left, and the Inspector is on the right with a 1px `--border` line on its left. The Inspector starts at `--inspector-width` (330px), and the user drags that line to resize it, from 280px up to where the Canvas is 400px wide. An invisible 8px strip over the line (`.inspector-edge`) shows the resize cursor. Double-clicking it goes back to 330px. Sliders and Module boxes take the extra width; labels and number boxes don't.
+- Two columns, full height: the Canvas takes the remaining width on the left with the Toolbar under it, and the Inspector is on the right with a 1px `--border` line on its left. The Inspector starts at `--inspector-width` (330px), and the user drags that line to resize it, from 280px up to where the Canvas is 400px wide. An invisible 8px strip over the line (`.inspector-edge`) shows the resize cursor. Double-clicking it goes back to 330px. Sliders and Module boxes take the extra width; labels and number boxes don't.
 - Spacing between and around elements is in multiples of 4px (4, 8, 12, 16, 20). The exceptions are key caps (1px × 6px padding), number boxes (3px × 0) and Module headers (6px × 8px).
 - The page never scrolls; panels manage their own overflow.
 - Text in the chrome isn't selectable (`user-select: none`).
@@ -48,6 +48,8 @@ Greys only, with no accent colour, as colour in the controls changes how the pho
 
 - **Button** (`.button-primary`): 8px × 20px padding, `--radius` (3px) corners, 1px `--border` outline on `--inspector-bg`, weight 500. On hover the background becomes `--border` and the outline `--text-muted`, with a 120ms ease. Disabled, it fades to 40% opacity with no hover effect.
 - **Link button** (`.button-link`): a `<button>` that reads as a link: underlined `--text` with no background, outline or padding. For a small action that belongs to a line of text.
+- **Toolbar** (`.toolbar`): one 28px-tall `--inspector-bg` row under the Canvas only, with a 1px `--border` line on top and 4px of padding at the sides. It has to fit a 400px wide Canvas.
+  - Icon button (`.toolbar-button`): 28px × 24px with no outline or background, and a 16px icon drawn in 1.5px `--text` lines. On hover its background becomes `--border`. Disabled, it fades to 40% opacity with no hover effect. It has an accessible name, and a tooltip with its shortcut in the platform's own form: `Undo (⌘Z)`.
 - **Histogram** (`.histogram`): fixed to the top of the Inspector over a 1px `--border` line, so it stays visible while the Adjustments scroll. A 128px-tall `--well-bg` band edge to edge, with square corners and no padding, empty until a photo's first count lands. Red, green and blue are drawn as steps, one per level, added together.
 - **Export area** (`.export`): fixed to the bottom of the Inspector under a 1px `--border` line, with 16px padding, so it stays visible while the Adjustments scroll. A full-width button that reads "Export", or "Exporting…" while it works. Once done, a line 8px above it says what was exported in `--text-muted` (`role="status"`), with a link button on its right. A long name is shortened with an ellipsis, never the link.
 - **Module box** (`.module`): a `--module-bg` box with a 1px `--module-edge` outline and `--radius` corners, 8px from the Inspector's edges and from the next one, with 8px padding around its Adjustments. The Histogram and Export stay edge to edge, as they aren't Modules. The scrollbar lies in the 8px on the right: a 4px `--border` thumb, `--text-muted` on hover.

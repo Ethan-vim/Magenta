@@ -17,7 +17,9 @@ const removeUserData = (folder) => fs.rm(folder, { recursive: true, force: true,
 // screen's own scale. Macs keep their own.
 const launch = (folder, { scale = 2, ...options } = {}) => {
   const scaleArgs = process.platform === 'darwin' ? [] : [`--force-device-scale-factor=${scale}`];
-  return electron.launch({ args: [path.join(__dirname, '..', '..'), `--user-data-dir=${folder}`, ...scaleArgs], ...options });
+  // In the background, or using the computer during a run takes focus from the window, which ends a test's drag.
+  const env = { ...process.env, MAGENTA_BACKGROUND: '1' };
+  return electron.launch({ args: [path.join(__dirname, '..', '..'), `--user-data-dir=${folder}`, ...scaleArgs], env, ...options });
 };
 
 async function start(options) {
@@ -172,7 +174,7 @@ test('app opens an empty Magenta window with Canvas and Inspector', async () => 
 
 test('in the background the window opens without focus, and closing it quits the app', async () => {
   const backgroundUserData = await makeUserData();
-  const backgroundApp = await launch(backgroundUserData, { env: { ...process.env, MAGENTA_BACKGROUND: '1' } });
+  const backgroundApp = await launch(backgroundUserData);
   try {
     await backgroundApp.firstWindow();
     const windowState = () =>
@@ -664,18 +666,6 @@ test('every Module shows in one list, and its header collapses and expands it on
   await expect(box('Exposure')).toHaveValue('+1.00');
 });
 
-// Replaces the native "Remove Detail?" dialog with one that records its options and answers with `button`.
-async function answerRemoveDialog(button) {
-  await electronApp.evaluate(({ dialog }, button) => {
-    globalThis.removeDialogs = [];
-    dialog.showMessageBox = async (_win, options) => {
-      globalThis.removeDialogs.push(options);
-      return { response: options.buttons.indexOf(button) };
-    };
-  }, button);
-}
-const removeDialogs = () => electronApp.evaluate(() => globalThis.removeDialogs.map(({ message, buttons }) => ({ message, buttons })));
-
 const headings = () => page.getByRole('heading', { level: 2 });
 const searchBox = () => page.getByRole('searchbox', { name: 'Search Modules' });
 const libraryRows = () => page.locator('.library li:visible');
@@ -701,8 +691,7 @@ test('the Main and Modules tabs switch the list, start on Main, and move with th
   await expect(searchBox()).toBeVisible();
 });
 
-test('before a photo opens, Modules at their defaults are removed without asking, and added back in their place', async () => {
-  await answerRemoveDialog('Cancel');
+test('before a photo opens, Modules are removed, and added back in their place', async () => {
   await removeButton('Detail').click();
   await expect(headings()).toHaveText(['Basic', 'Tone Curve', 'Local contrast', 'Effects']);
   await removeButton('Basic').press('Enter');
@@ -727,7 +716,7 @@ test('before a photo opens, Modules at their defaults are removed without asking
   await expect(headings()).toHaveText(['Basic', 'Detail']);
   await expect(page.getByText('No Modules added')).toBeHidden();
   await expect(slider('Exposure')).toBeDisabled();
-  expect(await removeDialogs()).toEqual([]);
+  await expect(undoButton()).toBeDisabled();
 
   // Opening photos keeps Main as it is.
   await openPatches();
@@ -739,38 +728,38 @@ test('before a photo opens, Modules at their defaults are removed without asking
   await expect(headings()).toHaveText(['Basic', 'Detail']);
 });
 
-test('removing a changed Module asks first, and resets it on the Canvas only if the user agrees', async () => {
+test('removing a changed Module resets it on the Canvas, and one Undo restores its values and its place in Main', async () => {
   await openPatches();
   const before = await greyPatch();
   await enter('Exposure', '1');
+  await enter('Contrast', '20');
   await enter('Sharpening Radius', '2');
-  const brighter = await greyPatch();
-  expect(brighter).not.toEqual(before);
+  const edited = await greyPatch();
+  expect(edited).not.toEqual(before);
 
-  await answerRemoveDialog('Cancel');
-  await removeButton('Detail').click();
-  await expect.poll(removeDialogs).toEqual([{ message: 'Remove Detail? Its 4 Adjustments go back to their defaults.', buttons: ['Remove', 'Cancel'] }]);
-  await removeButton('Basic').click();
-  await expect.poll(async () => (await removeDialogs()).at(-1).message).toBe('Remove Basic? Its 10 Adjustments go back to their defaults.');
-  await expect(headings()).toHaveText(moduleNames);
-  await expect(box('Exposure')).toHaveValue('+1.00');
-  expect(await greyPatch()).toEqual(brighter);
-
-  await answerRemoveDialog('Remove');
   await removeButton('Basic').click();
   await expect(headings()).toHaveText(moduleNames.slice(1));
   await expect.poll(greyPatch).toEqual(before);
 
-  // Back at its defaults, and the other Modules kept theirs.
-  await expandModuleOf('Exposure');
+  await undoButton().click();
   await expect(headings()).toHaveText(moduleNames);
+  await expect(box('Exposure')).toHaveValue('+1.00');
+  await expect(box('Contrast')).toHaveValue('+20');
+  await expect.poll(greyPatch).toEqual(edited);
+  await redoButton().click();
+  await expect(headings()).toHaveText(moduleNames.slice(1));
+  await expect.poll(greyPatch).toEqual(before);
+
+  // Added back it's at its defaults, and the other Modules kept theirs. Adding is no Step, so Undo takes back the removal.
+  await expandModuleOf('Exposure');
   await expect(box('Exposure')).toHaveValue('0.00');
   await expect(box('Sharpening Radius')).toHaveValue('2.0');
-  await enter('Exposure', '1');
-  await expect.poll(greyPatch).toEqual(brighter);
+  await undoButton().click();
+  await expect(headings()).toHaveText(moduleNames);
+  await expect(box('Exposure')).toHaveValue('+1.00');
 });
 
-test('the Module library removes Modules too, asking first if they are changed', async () => {
+test('the Module library removes Modules too, and Undo leaves the Modules added since in Main', async () => {
   await openPatches();
   const before = await greyPatch();
   await enter('Exposure', '1');
@@ -778,38 +767,63 @@ test('the Module library removes Modules too, asking first if they are changed',
   expect(brighter).not.toEqual(before);
   await inspectorTab('Modules').click();
 
-  await answerRemoveDialog('Cancel');
-  await removeButton('Detail').click(); // at its defaults, so no dialog
+  await removeButton('Detail').click(); // at its defaults
   await expect(addButton('Detail')).toBeFocused();
-  expect(await removeDialogs()).toEqual([]);
-  await removeButton('Basic').click();
-  await expect.poll(async () => (await removeDialogs()).map(({ message }) => message)).toEqual(['Remove Basic? Its 10 Adjustments go back to their defaults.']);
-  await expect(removeButton('Basic')).toBeVisible();
-  expect(await greyPatch()).toEqual(brighter);
-
-  await answerRemoveDialog('Remove');
   await removeButton('Basic').click();
   await expect(addButton('Basic')).toHaveText('Add');
   await expect(searchBox()).toBeVisible(); // still on Modules
   await expect.poll(greyPatch).toEqual(before);
+  await addButton('Detail').click();
   await inspectorTab('Main').click();
-  await expect(headings()).toHaveText(['Tone Curve', 'Local contrast', 'Effects']);
+  await expect(headings()).toHaveText(moduleNames.slice(1));
+
+  await undoButton().click();
+  await expect(headings()).toHaveText(moduleNames);
+  await expect.poll(greyPatch).toEqual(brighter);
 });
 
-test('removing a changed Tone Curve straightens its curves', async () => {
+test('a double-click removes only one Module, in Main and in the Module library', async () => {
+  await openPatches();
+  await enter('Exposure', '1');
+  await removeButton('Basic').dblclick(); // the next Module's cross moves under the cursor after the first click
+  await expect(headings()).toHaveText(moduleNames.slice(1));
+  await undoButton().click();
+  await expect(box('Exposure')).toHaveValue('+1.00');
+
+  await inspectorTab('Modules').click();
+  await removeButton('Basic').dblclick();
+  await expect(addButton('Basic')).toBeVisible(); // not added again without its values
+});
+
+test('Redo puts a Module back in Main when it changes one that was removed and added again', async () => {
+  await openPatches();
+  await removeButton('Detail').click();
+  await enter('Sharpening Amount', '50'); // adds Detail from the Module library first, which is no Step
+  await undoButton().click();
+  await undoButton().click();
+  await expect(undoButton()).toBeDisabled();
+
+  await redoButton().click();
+  await expect(headings()).toHaveText(moduleNames.filter((name) => name !== 'Detail'));
+  await redoButton().click();
+  await expect(headings()).toHaveText(moduleNames);
+  await expect(box('Sharpening Amount')).toHaveValue('50');
+});
+
+test('removing a changed Tone Curve straightens its curves, and Undo bends them again', async () => {
   await openPatches();
   const before = await greyPatch();
   await controlPoint(1).press('Shift+ArrowUp');
   await expect.poll(greyPatch).not.toEqual(before);
 
-  await answerRemoveDialog('Remove');
   await removeButton('Tone Curve').click();
   await expect(headings()).toHaveText(moduleNames.filter((name) => name !== 'Tone Curve'));
-  expect((await removeDialogs())[0].message).toBe('Remove Tone Curve? Its 4 Adjustments go back to their defaults.');
   await expect.poll(greyPatch).toEqual(before);
 
   await expandModuleOf('Tone Curve');
   await expect(controlPoint(1)).toHaveAttribute('aria-valuetext', 'Input 0, Output 0');
+  await undoButton().click();
+  await expect(controlPoint(1)).toHaveAttribute('aria-valuetext', 'Input 0, Output 10');
 });
 
 test('the Module layout survives a restart, and the app starts on Main again', async () => {
@@ -3216,4 +3230,198 @@ test('the Histogram, the RGB values and the Clipping overlay follow the Red Curv
   await page.keyboard.press('k');
   expect(mark(await canvasPixel(100, 0))).toBe('red');
   expect(mark(await canvasPixel(-100, 0))).toBe(null);
+});
+
+// Toolbar
+const toolbar = () => page.getByRole('region', { name: 'Toolbar' });
+const undoButton = () => toolbar().getByRole('button', { name: 'Undo' });
+const redoButton = () => toolbar().getByRole('button', { name: 'Redo' });
+
+// Native menus can't be clicked by Playwright, so click Edit → Undo or Redo from the main process.
+async function clickEdit(id) {
+  await electronApp.evaluate(({ Menu, BrowserWindow }, id) => {
+    Menu.getApplicationMenu().getMenuItemById(id).click(null, BrowserWindow.getAllWindows()[0]);
+  }, id);
+}
+
+test('the Toolbar is a thin row under the Canvas only, and fits it at 400px wide', async () => {
+  await changeWindow({ size: [800, 500] });
+  await dragInspectorEdge(-1000);
+  const row = await toolbar().boundingBox();
+  const canvas = await page.locator('.canvas').boundingBox();
+  const inspector = await page.locator('.inspector').boundingBox();
+  expect(row).toEqual({ x: 0, y: canvas.height, width: 400, height: 28 });
+  expect(canvas.width).toBe(400);
+  expect(inspector.height).toBe(await page.evaluate(() => innerHeight));
+  expect(await toolbar().evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+
+  const mac = process.platform === 'darwin';
+  await expect(undoButton()).toHaveAttribute('title', mac ? 'Undo (⌘Z)' : 'Undo (Ctrl+Z)');
+  await expect(redoButton()).toHaveAttribute('title', mac ? 'Redo (⇧⌘Z)' : 'Redo (Ctrl+Shift+Z)');
+});
+
+test('Undo takes back a whole slider drag, on the Canvas and in the Histogram too, and Redo brings it back', async () => {
+  await openPatches();
+  await expect(undoButton()).toBeDisabled();
+  await expect(redoButton()).toBeDisabled();
+  const atDefaults = await countedColumns();
+  await enter('Exposure', '-0.5');
+  await expect.poll(histogramColumns).not.toEqual(atDefaults);
+  const before = { grey: await greyPatch(), bars: await histogramColumns() };
+
+  const { x, y, width, height } = await exposureSlider().boundingBox();
+  await page.mouse.move(x + width * 0.45, y + height / 2);
+  await page.mouse.down();
+  await page.mouse.move(x + width * 0.6, y + height / 2, { steps: 3 });
+  for (let i = 0; i < 2; i++) await page.keyboard.press('j'); // the Clipping overlay on and off, still in the same drag
+  await page.mouse.move(x + width * 0.75, y + height / 2, { steps: 3 });
+  await page.mouse.up();
+  const dragged = await exposureBox().inputValue();
+  expect(dragged).toMatch(/^\+2/);
+  await expect.poll(greyPatch).not.toEqual(before.grey);
+  await expect.poll(histogramColumns).not.toEqual(before.bars);
+
+  await undoButton().click();
+  await expect(exposureBox()).toHaveValue('-0.50');
+  await expect(exposureSlider()).toHaveValue('-50');
+  await expect.poll(greyPatch).toEqual(before.grey);
+  await expect.poll(histogramColumns).toEqual(before.bars);
+  await redoButton().click();
+  await expect(exposureBox()).toHaveValue(dragged);
+  await expect(redoButton()).toBeDisabled();
+
+  // Edit → Undo and Redo do the same.
+  await clickEdit('edit-undo');
+  await expect(exposureBox()).toHaveValue('-0.50');
+  await clickEdit('edit-undo');
+  await expect(exposureBox()).toHaveValue('0.00');
+  await expect(undoButton()).toBeDisabled();
+  await clickEdit('edit-redo');
+  await expect(exposureBox()).toHaveValue('-0.50');
+});
+
+test('a typed value, a double-click reset and a held arrow key are one Step each', async () => {
+  await openPatches();
+  await enter('Exposure', '1');
+  // Clicks on the slider move it first, and are part of the reset.
+  await exposureSlider().dblclick({ position: { x: 20, y: 8 } });
+  await expect(exposureBox()).toHaveValue('0.00');
+  for (const target of [exposureSlider(), exposureBox()]) {
+    await target.focus();
+    for (let i = 0; i < 4; i++) await page.keyboard.down('ArrowUp'); // held: all but the first are repeats
+    await page.keyboard.up('ArrowUp');
+  }
+  await expect(exposureBox()).toHaveValue('+0.08');
+  await page.keyboard.press('ArrowUp');
+
+  for (const value of ['+0.08', '+0.04', '0.00', '+1.00', '0.00']) {
+    await page.keyboard.press('ControlOrMeta+z');
+    await expect(exposureBox()).toHaveValue(value);
+  }
+  await expect(undoButton()).toBeDisabled();
+  for (const value of ['+1.00', '0.00', '+0.04']) {
+    await page.keyboard.press('ControlOrMeta+Shift+z');
+    await expect(exposureBox()).toHaveValue(value);
+  }
+  if (process.platform !== 'darwin') {
+    await page.keyboard.press('Control+y');
+    await expect(exposureBox()).toHaveValue('+0.08');
+  }
+});
+
+test('a value typed in a box and the slider drag that leaves the box are two Steps', async () => {
+  await openPatches();
+  for (const name of ['Exposure', 'Contrast']) {
+    await exposureBox().fill('1');
+    await slider(name).hover({ position: { x: 20, y: 8 } });
+    await page.mouse.down();
+    await slider(name).hover({ position: { x: 40, y: 8 } });
+    await page.mouse.up();
+    await expect(box(name)).toHaveValue(/^-/);
+
+    await undoButton().click();
+    await expect(box('Contrast')).toHaveValue('0');
+    await expect(exposureBox()).toHaveValue('+1.00');
+    await undoButton().click();
+    await expect(exposureBox()).toHaveValue('0.00');
+    await expect(undoButton()).toBeDisabled();
+  }
+});
+
+test('a whole drag on a curve and a held arrow key on a control point are one Step each', async () => {
+  await openPatches();
+  const straight = await greyPatch();
+  await page.mouse.move(...(await onGraph(128, 128)));
+  await page.mouse.down(); // adds the control point that is dragged
+  await page.mouse.move(...(await onGraph(128, 180)), { steps: 5 });
+  await page.mouse.up();
+  const dragged = await pointLevels(2);
+  await expect.poll(greyPatch).not.toEqual(straight);
+  const bent = await greyPatch();
+  for (let i = 0; i < 4; i++) await page.keyboard.down('ArrowRight');
+  await page.keyboard.up('ArrowRight');
+  expect(await pointLevels(2)).toEqual([dragged[0] + 4, dragged[1]]);
+  await controlPoint(2).dblclick();
+  await expect(controlPoints()).toHaveCount(2);
+
+  await undoButton().click();
+  expect(await pointLevels(2)).toEqual([dragged[0] + 4, dragged[1]]);
+  await undoButton().click();
+  expect(await pointLevels(2)).toEqual(dragged);
+  await expect.poll(greyPatch).toEqual(bent);
+  await undoButton().click();
+  await expect(controlPoints()).toHaveCount(2);
+  await expect.poll(greyPatch).toEqual(straight);
+  await expect(undoButton()).toBeDisabled();
+});
+
+test('a new change after Undo disables Redo, and opening another photo disables both', async () => {
+  await openPatches();
+  await enter('Exposure', '1');
+  await enter('Contrast', '20');
+  await undoButton().click();
+  await expect(redoButton()).toBeEnabled();
+  await enter('Tint', '5');
+  await expect(redoButton()).toBeDisabled();
+
+  await undoButton().click();
+  await expect(undoButton()).toBeEnabled();
+  await expect(redoButton()).toBeEnabled();
+  await openFile(fixture('opaque.jpg'));
+  await expect(undoButton()).toBeDisabled();
+  await expect(redoButton()).toBeDisabled();
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect(exposureBox()).toHaveValue('0.00');
+});
+
+test('while the user types in a text box, Undo and Redo work on the typing', async () => {
+  await openPatches();
+  await enter('Exposure', '1');
+  await enter('Contrast', '20');
+
+  await box('Contrast').selectText();
+  await box('Contrast').pressSequentially('7');
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect(box('Contrast')).toHaveValue('+20');
+  await expect(slider('Contrast')).toHaveValue('20');
+  await page.keyboard.press('ControlOrMeta+Shift+z');
+  await expect(box('Contrast')).toHaveValue('7');
+  await clickEdit('edit-undo');
+  await expect(box('Contrast')).toHaveValue('+20');
+  await expect(exposureBox()).toHaveValue('+1.00');
+  await expect(redoButton()).toBeDisabled();
+
+  // Applied, it's a Step like any other, though its box still has focus.
+  await enter('Contrast', '7');
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect(box('Contrast')).toHaveValue('+20');
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect(box('Contrast')).toHaveValue('0');
+
+  await inspectorTab('Modules').click();
+  await searchBox().pressSequentially('zz');
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect(searchBox()).not.toHaveValue('zz');
+  await inspectorTab('Main').click();
+  await expect(exposureBox()).toHaveValue('+1.00');
 });
