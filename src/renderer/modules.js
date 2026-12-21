@@ -1,5 +1,6 @@
 // The Inspector's building blocks: a Slider per Adjustment, and a Module per entry of MODULES. Both kinds of Module,
-// SliderModule and ToneCurveModule, have show(settings), defaults(), isDefault(settings), matches(query) and element.
+// SliderModule and ToneCurveModule, have show(settings), defaults(), isDefault(settings), matches(query), expanded, body
+// and element.
 import { ADJUSTMENTS, clamp, defaultDevelopSettings, format, parse } from './adjustments.js';
 import { CURVES, createToneCurve } from './tone-curve.js';
 
@@ -80,14 +81,55 @@ class Slider {
   }
 }
 
-/** A Module of Sliders under its headings. Calls `onChange` with an Adjustment's key and new value whenever the user changes one. */
-export class SliderModule {
+/**
+ * What both kinds of Module share: a header button, with a chevron and the Module's name, that collapses it to the header
+ * and expands it again, and below it `body`, the fieldset its Adjustments go in. Starts expanded and disabled.
+ */
+class Module {
   #module;
+  #header;
+
+  constructor(module) {
+    this.#module = module;
+    this.#header = element('button', { type: 'button', ariaExpanded: 'true' });
+    this.#header.append(element('span', { className: 'module-chevron', ariaHidden: 'true' }), module.title);
+    this.#header.addEventListener('click', () => (this.expanded = !this.expanded));
+    const title = element('h2', { className: 'module-title' });
+    title.append(this.#header);
+    // Its own fieldset, as a disabled one would disable the header too.
+    this.body = element('fieldset', { className: 'module-body', disabled: true });
+    this.element = element('section', { className: 'module' });
+    this.element.append(title, this.body);
+  }
+
+  get expanded() {
+    return !this.body.hidden;
+  }
+
+  set expanded(expanded) {
+    this.body.hidden = !expanded;
+    this.#header.ariaExpanded = String(expanded);
+  }
+
+  defaults() {
+    return moduleDefaults(this.#module);
+  }
+
+  isDefault(settings) {
+    return isModuleDefault(this.#module, settings);
+  }
+
+  matches(query) {
+    return moduleMatches(this.#module, query);
+  }
+}
+
+/** A Module of Sliders under its headings. Calls `onChange` with an Adjustment's key and new value whenever the user changes one. */
+export class SliderModule extends Module {
   #sliders = new Map();
 
   constructor(module, onChange) {
-    this.#module = module;
-    this.element = moduleElement(module);
+    super(module);
     for (const { title, keys } of module.headings) {
       const group = element('section', { className: 'adjustment-group' });
       if (title) group.append(element('h3', { className: 'inspector-title', textContent: title }));
@@ -96,42 +138,25 @@ export class SliderModule {
         group.append(slider.element);
         this.#sliders.set(key, slider);
       }
-      this.element.append(group);
+      this.body.append(group);
     }
   }
 
   show(settings) {
     for (const [key, slider] of this.#sliders) slider.show(settings[key]);
   }
-
-  defaults() {
-    return moduleDefaults(this.#module);
-  }
-
-  isDefault(settings) {
-    return isModuleDefault(this.#module, settings);
-  }
-
-  matches(query) {
-    return moduleMatches(this.#module, query);
-  }
 }
 
-/**
- * The Tone Curve Module. Calls `onChange` with a curve's key and new points whenever the user changes them. It is
- * disabled while `fieldset` is.
- */
-export class ToneCurveModule {
-  #module;
+/** The Tone Curve Module. Calls `onChange` with a curve's key and new points whenever the user changes them. */
+export class ToneCurveModule extends Module {
   #toneCurve;
 
-  constructor(module, fieldset, onChange) {
-    this.#module = module;
-    this.element = moduleElement(module);
-    this.#toneCurve = createToneCurve(this.element, fieldset, onChange);
+  constructor(module, onChange) {
+    super(module);
+    this.#toneCurve = createToneCurve(this.body, this.body, onChange);
   }
 
-  /** Shows the curves in `settings`, and lets the user change them if the fieldset is now enabled. */
+  /** Shows the curves in `settings`, and lets the user change them if the Module is now enabled. */
   show(settings) {
     this.#toneCurve.show(settings);
   }
@@ -140,24 +165,6 @@ export class ToneCurveModule {
   showCounts(counts) {
     this.#toneCurve.showCounts(counts);
   }
-
-  defaults() {
-    return moduleDefaults(this.#module);
-  }
-
-  isDefault(settings) {
-    return isModuleDefault(this.#module, settings);
-  }
-
-  matches(query) {
-    return moduleMatches(this.#module, query);
-  }
-}
-
-function moduleElement({ title }) {
-  const section = element('section', { className: 'module' });
-  section.append(element('h2', { className: 'module-title', textContent: title }));
-  return section;
 }
 
 function element(tag, properties) {
