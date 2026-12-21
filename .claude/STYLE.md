@@ -50,7 +50,7 @@ Greys only, with no accent colour, as colour in the controls changes how the pho
 - **Link button** (`.button-link`): a `<button>` that reads as a link: underlined `--text` with no background, outline or padding. For a small action that belongs to a line of text.
 - **Histogram** (`.histogram`): fixed to the top of the Inspector over a 1px `--border` line, so it stays visible while the Adjustments scroll. A 128px-tall `--well-bg` band edge to edge, with square corners and no padding, empty until a photo's first count lands. Red, green and blue are drawn as steps, one per level, added together.
 - **Export area** (`.export`): fixed to the bottom of the Inspector under a 1px `--border` line, with 16px padding, so it stays visible while the Adjustments scroll. A full-width button that reads "Export", or "Exporting…" while it works. Once done, a line 8px above it says what was exported in `--text-muted` (`role="status"`), with a link button on its right. A long name is shortened with an ellipsis, never the link.
-- **Module box** (`.module`): a `--module-bg` box with a 1px `--module-edge` outline and `--radius` corners, 8px from the Inspector's edges and from the next one, with 8px padding around its Adjustments. The Histogram and Export stay edge to edge, as they aren't Modules.
+- **Module box** (`.module`): a `--module-bg` box with a 1px `--module-edge` outline and `--radius` corners, 8px from the Inspector's edges and from the next one, with 8px padding around its Adjustments. The Histogram and Export stay edge to edge, as they aren't Modules. The scrollbar lies in the 8px on the right: a 4px `--border` thumb, `--text-muted` on hover.
 - **Adjustment row** (`.adjustment`): one line with the label (76px), the slider and the number box (48px), 8px apart. The label leaves out its heading's words ("Amount" under Vignette), but the slider's accessible name keeps them. Rows are 4px apart and groups 12px apart, each group under a section heading. Built from the definitions in `src/renderer/adjustments.js`; don't write rows by hand.
   - Slider: a 4px rounded track with an upright 8px × 14px `--text` thumb, like a mixing desk's fader. The track is `--border`, or a `--track-*` gradient where the Adjustment has a colour direction to hint at.
   - Number box: right-aligned, `--well-bg` with a 1px `--border` outline and `--radius` corners. Values are signed (`+1.25`, `0.00`, `-1.25`, or whole numbers such as `+12`) in equal-width digits so they don't jitter while dragging.
@@ -63,7 +63,7 @@ Greys only, with no accent colour, as colour in the controls changes how the pho
 
 ## Interaction and accessibility
 
-- Never remove focus without a replacement. Mouse focus shows nothing; keyboard focus (`:focus-visible`) shows a 2px `--text` outline with a 2px offset. Text boxes are the exception: browsers count them as `:focus-visible` on a mouse click too, so they always show it.
+- Never remove focus without a replacement. Mouse focus shows nothing; keyboard focus (`:focus-visible`) shows a 2px `--text` outline with a 2px offset, or a -2px one where something would cut it off. Text boxes are the exception: browsers count them as `:focus-visible` on a mouse click too, so they always show it.
 - Landmark regions carry labels named with the glossary terms (`aria-label="Canvas"`, `aria-label="Inspector"`).
 
 ## Words

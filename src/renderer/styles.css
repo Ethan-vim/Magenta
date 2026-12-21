@@ -178,10 +178,25 @@ kbd {
 .inspector-scroll {
   flex: 1;
   min-height: 0;
-  padding: 8px;
+  padding: 8px 0 8px 8px; /* the scrollbar's gutter is the right-hand 8px */
   overflow-y: auto;
   scrollbar-gutter: stable; /* so collapsing Modules doesn't widen them */
   container-type: size; /* for the Tone Curve's graph */
+}
+
+.inspector-scroll::-webkit-scrollbar {
+  width: 8px;
+}
+
+/* 4px wide, as the transparent border isn't painted, but the whole 8px can be dragged. */
+.inspector-scroll::-webkit-scrollbar-thumb {
+  border: 2px solid transparent;
+  border-radius: 4px;
+  background: var(--border) content-box;
+}
+
+.inspector-scroll::-webkit-scrollbar-thumb:hover {
+  background-color: var(--text-muted);
 }
 
 .inspector-title {
@@ -315,7 +330,7 @@ kbd {
 
 #module-search:focus {
   outline: 2px solid var(--text);
-  outline-offset: 2px;
+  outline-offset: -2px; /* inside, or the scroll area cuts off its right side */
 }
 
 .library {

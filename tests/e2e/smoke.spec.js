@@ -848,6 +848,21 @@ async function dragInspectorEdge(dx) {
   await page.mouse.up();
 }
 
+test("the gap beside the Inspector's Modules is the same on both sides, with and without a scrollbar", async () => {
+  const gaps = () =>
+    page.locator('.inspector').evaluate((inspector) => {
+      const [outer, box] = [inspector, inspector.querySelector('.module')].map((element) => element.getBoundingClientRect());
+      return [box.left - outer.left - inspector.clientLeft, outer.right - box.right];
+    });
+  const scrolls = () => page.locator('#main-panel').evaluate((panel) => panel.scrollHeight > panel.clientHeight);
+  expect(await scrolls()).toBe(true);
+  expect(await gaps()).toEqual([8, 8]);
+
+  for (const name of moduleNames) await moduleHeader(name).click();
+  expect(await scrolls()).toBe(false);
+  expect(await gaps()).toEqual([8, 8]);
+});
+
 test("dragging the Inspector's edge resizes it and its sliders, from 280px up to where the Canvas is 400px", async () => {
   await openPatches();
   const sliderWidth = async () => (await slider('Exposure').boundingBox()).width;
