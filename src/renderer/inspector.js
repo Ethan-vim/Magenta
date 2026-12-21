@@ -1,6 +1,9 @@
 import { MODULES, defaultDevelopSettings } from './adjustments.js';
 import { selectableTabs } from './histogram.js';
-import { SliderModule, ToneCurveModule, addToMain, removeFromMain } from './modules.js';
+import { SliderModule, ToneCurveModule, addToMain, readLayout, removeFromMain } from './modules.js';
+
+/** Where `localStorage` keeps the Module layout, which is the app's and not a Document's. */
+const LAYOUT_KEY = 'moduleLayout';
 
 /**
  * Runs the Main and Modules tabs in `container`, the Inspector: Main shows the Modules the user has added, and the Module
@@ -16,8 +19,9 @@ export function createInspector(container, onChange) {
   const noMatch = container.querySelector('#no-match');
 
   let developSettings = defaultDevelopSettings();
-  /** The ids of the Modules in Main. Not saved yet, so a restart is back on all of them. */
-  let main = MODULES.map(({ id }) => id);
+  const savedLayout = readLayout(localStorage.getItem(LAYOUT_KEY));
+  /** The ids of the Modules in Main. */
+  let main = savedLayout.main;
 
   const change = (key, value) => {
     developSettings = { ...developSettings, [key]: value };
@@ -26,6 +30,8 @@ export function createInspector(container, onChange) {
   const entries = MODULES.map((entry) => {
     const { id, title } = entry;
     const module = entry.toneCurve ? new ToneCurveModule(entry, change) : new SliderModule(entry, change);
+    module.expanded = !savedLayout.collapsed.includes(id);
+    module.element.addEventListener('toggle', saveLayout);
     module.removeButton.addEventListener('click', () => remove(id, title, module));
     mainList.append(module.element);
 
@@ -36,6 +42,7 @@ export function createInspector(container, onChange) {
     addButton.addEventListener('click', () => {
       main = addToMain(main, id);
       showMain();
+      saveLayout();
     });
     row.append(title, addButton);
     library.append(row);
@@ -56,6 +63,11 @@ export function createInspector(container, onChange) {
     emptyMain.hidden = main.length > 0;
   }
 
+  function saveLayout() {
+    const collapsed = entries.filter(({ module }) => !module.expanded).map(({ id }) => id);
+    localStorage.setItem(LAYOUT_KEY, JSON.stringify({ main, collapsed }));
+  }
+
   /** Whether the user is being asked about removing a Module, so a double-click doesn't ask twice. */
   let asking = false;
   async function remove(id, title, module) {
@@ -72,6 +84,7 @@ export function createInspector(container, onChange) {
     }
     main = removeFromMain(main, id);
     showMain();
+    saveLayout();
   }
 
   selectableTabs(tabs, (selected) => {
