@@ -146,7 +146,7 @@ test('app opens an empty Magenta window with Canvas and Inspector', async () => 
   await expect(page).toHaveTitle('Magenta');
   await expect(page.getByRole('button', { name: 'Open image' })).toBeVisible();
   await expect(page.getByText('or press')).toBeVisible();
-  await expect(page.getByRole('combobox', { name: 'Panel' })).toHaveValue('Basic');
+  await expect(moduleHeader('Basic')).toHaveAttribute('aria-expanded', 'true');
   await expect(page.getByText('Open an image to start editing')).toBeVisible();
 });
 
@@ -534,16 +534,23 @@ const decimalsOf = (label) => (defaults[label].split('.')[1] ?? '').length;
 // What an Adjustment's slider holds by default: its value without the point, as Exposure's hundredths.
 const defaultValue = (label) => String(Math.round(Number(defaults[label]) * 10 ** decimalsOf(label)));
 
-// The Panel each Adjustment is in.
-const panelOf = (label) => (/^(Texture|Clarity|Dehaze|Sharpening|Noise Reduction|Vignette|Grain)/.test(label) ? 'Effects' : 'Basic');
-const panelMenu = () => page.getByRole('combobox', { name: 'Panel' });
-async function showPanelOf(label) {
-  await panelMenu().selectOption(panelOf(label));
+const moduleNames = ['Basic', 'Tone Curve', 'Local contrast', 'Detail', 'Effects'];
+// The Module each Adjustment, or curve, is in.
+const moduleOf = (label) =>
+  /^(Texture|Clarity|Dehaze)/.test(label) ? 'Local contrast'
+  : /^(Sharpening|Noise Reduction)/.test(label) ? 'Detail'
+  : /^(Vignette|Grain)/.test(label) ? 'Effects'
+  : /Curve$/.test(label) ? 'Tone Curve'
+  : 'Basic';
+const moduleHeader = (name) => page.getByRole('button', { name, exact: true });
+async function expandModuleOf(label) {
+  const header = moduleHeader(moduleOf(label));
+  if ((await header.getAttribute('aria-expanded')) === 'false') await header.click();
 }
 
 // Types `text` into an Adjustment's number box and applies it.
 async function enter(label, text) {
-  await showPanelOf(label);
+  await expandModuleOf(label);
   await box(label).fill(text);
   await box(label).press('Enter');
 }
@@ -563,21 +570,21 @@ async function openPatches() {
 test('the Adjustments are disabled and skipped by Tab until a Document is open', async () => {
   await expect(page.locator('.adjustment label')).toHaveText(Object.keys(defaults));
   for (const label of Object.keys(defaults)) {
-    await showPanelOf(label);
+    await expandModuleOf(label);
     await expect(slider(label)).toBeDisabled();
     await expect(box(label)).toBeDisabled();
   }
   for (let i = 0; i < 4; i++) {
     await page.keyboard.press('Tab');
-    // The Inspector's scrolling area itself can take focus when it overflows, so the keyboard can scroll it. The Panel
-    // menu works before a Document is open.
-    expect(await page.evaluate(() => document.activeElement.matches('.inspector :not(.inspector-scroll, #panel)'))).toBe(false);
+    // The Inspector's scrolling area itself can take focus when it overflows, so the keyboard can scroll it. The Module
+    // headers work before a Document is open.
+    expect(await page.evaluate(() => document.activeElement.matches('.inspector :not(.inspector-scroll, .module-title button)'))).toBe(false);
   }
 
   await openPatches();
 
   for (const [label, text] of Object.entries(defaults)) {
-    await showPanelOf(label);
+    await expandModuleOf(label);
     await expect(slider(label)).toBeEnabled();
     await expect(slider(label)).toHaveValue(defaultValue(label));
     await expect(box(label)).toBeEnabled();
@@ -587,31 +594,42 @@ test('the Adjustments are disabled and skipped by Tab until a Document is open',
   for (const channel of [r, g, b]) expect(Math.abs(channel - 119)).toBeLessThanOrEqual(3); // drawn as it is
 });
 
-test('the Panel menu shows Basic or Effects, one Panel of Modules at a time', async () => {
-  const modules = page.getByRole('heading', { level: 2 });
-  const headings = page.getByRole('heading', { level: 3 });
-  await expect(panelMenu().getByRole('option')).toHaveText(['Basic', 'Effects']);
-  await expect(modules).toHaveText(['Basic', 'Tone Curve']);
-  await expect(headings).toHaveText(['White balance', 'Tone', 'Presence']);
+test('every Module shows in one list, and its header collapses and expands it on its own', async () => {
+  await expect(page.getByRole('combobox', { name: 'Panel' })).toHaveCount(0);
+  await expect(page.getByRole('heading', { level: 2 })).toHaveText(moduleNames);
+  await expect(page.getByRole('heading', { level: 3 })).toHaveText(['White balance', 'Tone', 'Presence', 'Sharpening', 'Noise Reduction', 'Vignette', 'Grain']);
+  for (const name of moduleNames) await expect(moduleHeader(name)).toHaveAttribute('aria-expanded', 'true');
+
+  // The chevron or the name, before a Document is open.
+  await moduleHeader('Effects').locator('.module-chevron').click();
+  await expect(moduleHeader('Effects')).toHaveAttribute('aria-expanded', 'false');
   await expect(slider('Vignette Amount')).toBeHidden();
-  const menuBox = await panelMenu().boundingBox();
-  await page.locator('.inspector-scroll').evaluate((scroll) => scroll.scrollTo(0, scroll.scrollHeight));
-  await expect(slider('Saturation')).toBeInViewport();
-  expect(await panelMenu().boundingBox()).toEqual(menuBox); // stays put while the sliders scroll
-
-  await panelMenu().selectOption('Effects'); // works before a Document is open
-  await expect(modules).toHaveText(['Local contrast', 'Detail', 'Effects']);
-  await expect(headings).toHaveText(['Sharpening', 'Noise Reduction', 'Vignette', 'Grain']);
-  await expect(slider('Exposure')).toBeHidden();
+  await expect(page.getByRole('heading', { name: 'Grain' })).toBeHidden();
+  await expect(slider('Sharpening Amount')).toBeVisible(); // the others stay open
+  await moduleHeader('Detail').getByText('Detail').click();
+  await expect(slider('Sharpening Amount')).toBeHidden();
+  await moduleHeader('Effects').getByText('Effects').click();
+  await expect(moduleHeader('Effects')).toHaveAttribute('aria-expanded', 'true');
   await expect(slider('Vignette Amount')).toBeVisible();
+  await expect(slider('Sharpening Amount')).toBeHidden();
+  await moduleHeader('Detail').press('Enter');
+  await expect(slider('Sharpening Amount')).toBeVisible();
 
-  await panelMenu().selectOption('Basic');
-  await expect(headings).toHaveText(['White balance', 'Tone', 'Presence']);
+  // The list scrolls under the Histogram, which stays put.
+  const histogramBox = await histogram().boundingBox();
+  await page.locator('.inspector-scroll').evaluate((scroll) => scroll.scrollTo(0, scroll.scrollHeight));
+  await expect(slider('Grain Roughness')).toBeInViewport();
+  expect(await histogram().boundingBox()).toEqual(histogramBox);
 
-  await panelMenu().selectOption('Effects');
-  await openPatches(); // keeps the Panel
-  await expect(panelMenu()).toHaveValue('Effects');
-  await expect(slider('Vignette Amount')).toBeEnabled();
+  // Collapsing changes nothing on the Canvas, and keeps the values.
+  await openPatches();
+  await enter('Exposure', '1');
+  const before = await greyPatch();
+  await moduleHeader('Basic').click();
+  await expect(slider('Exposure')).toBeHidden();
+  expect(await greyPatch()).toEqual(before);
+  await moduleHeader('Basic').click();
+  await expect(box('Exposure')).toHaveValue('+1.00');
 });
 
 test('Exposure typed in the box brightens the Document and moves the slider', async () => {
@@ -662,7 +680,7 @@ test('opening another Document resets every Adjustment', async () => {
   await expect(page).toHaveTitle('opaque.jpg — Magenta');
 
   for (const [label, text] of Object.entries(defaults)) {
-    await showPanelOf(label);
+    await expandModuleOf(label);
     await expect(slider(label)).toHaveValue(defaultValue(label));
     await expect(box(label)).toHaveValue(text);
   }
@@ -1311,13 +1329,13 @@ function peak(columns) {
 test('the Histogram is an empty frame until a photo opens, and the Inspector does not move when one does', async () => {
   await expect(histogram()).toBeVisible();
   expect((await histogramColumns()).every((height) => height === 0)).toBe(true);
-  const heading = page.getByRole('combobox', { name: 'Panel' });
-  const before = await heading.boundingBox();
+  const modules = page.locator('.inspector-scroll');
+  const before = await modules.boundingBox();
 
   await openPatches();
   await countedColumns();
 
-  expect(await heading.boundingBox()).toEqual(before);
+  expect(await modules.boundingBox()).toEqual(before);
 });
 
 test('a half-black, half-white photo shows bars only at the two ends', async () => {
@@ -1686,7 +1704,7 @@ test('Arrow Up and Down step every Adjustment by 1, or by 10 with Shift', async 
 
   for (const label of Object.keys(defaults)) {
     // Steps up from the default; the 0…100 Adjustments show no sign.
-    await showPanelOf(label);
+    await expandModuleOf(label);
     const start = Number(defaultValue(label));
     const sign = Number(await slider(label).getAttribute('min')) < 0 ? '+' : '';
     const shown = (step) => sign + ((start + step) / 10 ** decimalsOf(label)).toFixed(decimalsOf(label));
@@ -1704,7 +1722,7 @@ test('Arrow Up and Down step every Adjustment by 1, or by 10 with Shift', async 
     await expect(box(label)).toHaveValue(defaults[label]);
   }
 
-  await showPanelOf('Exposure');
+  await expandModuleOf('Exposure');
   for (let i = 0; i < 10; i++) await box('Exposure').press('Shift+ArrowUp');
   await expect(box('Exposure')).toHaveValue('+1.00');
   const [after] = await greyPatch();
@@ -1749,7 +1767,7 @@ test('double-clicking the label or the slider resets an Adjustment', async () =>
   }
   for (const name of ['Highlights', 'Shadows', 'Whites', 'Blacks', 'Texture', 'Vignette Amount', 'Vignette Midpoint', 'Vignette Roundness', 'Vignette Feather', 'Grain Amount', 'Grain Size', 'Grain Roughness']) {
     const nameLabel = page.locator('.adjustment label', { hasText: name });
-    await showPanelOf(name);
+    await expandModuleOf(name);
     for (const doubleClick of [() => nameLabel.dblclick(), () => slider(name).dblclick({ position: { x: 20, y: 8 } })]) {
       await enter(name, '20');
       // Clicking a label focuses its slider, which scrolls the Inspector between the two clicks if it's out of view.
@@ -2328,7 +2346,8 @@ test('in the smallest window the Histogram fits, the Adjustments scroll, and Exp
   await exportTo(inFolder(`${'a-very-long-name-'.repeat(10)}.png`));
   await changeWindow({ size: [800, 500] }); // the minimum size set in src/main/main.js
 
-  await curveGraph().scrollIntoViewIfNeeded();
+  // Scrolled to the top of the list, the whole Tone Curve can be seen at once.
+  await page.getByRole('heading', { name: 'Tone Curve' }).evaluate((heading) => heading.scrollIntoView());
   await expect(curveGraph()).toBeInViewport({ ratio: 1 });
   await expect(page.getByRole('heading', { name: 'Tone Curve' })).toBeInViewport({ ratio: 1 });
   for (const name of curveTabs) await expect(curveTab(name)).toBeInViewport({ ratio: 1 });
@@ -2634,7 +2653,7 @@ const curveTabs = ['Point', 'Red', 'Green', 'Blue'];
 
 // The page position of the levels (input, output) on the Point Curve's graph, scrolled into view.
 async function onGraph(input, output) {
-  await panelMenu().selectOption('Basic');
+  await expandModuleOf('Tone Curve');
   await curveGraph().scrollIntoViewIfNeeded();
   const { x, y, width, height } = await curveGraph().locator('canvas').boundingBox();
   return [x + (input / 255) * width, y + (1 - output / 255) * height];
@@ -2655,7 +2674,7 @@ async function changePointCurve() {
 // Bends the `name` Curve (Point, Red, Green or Blue): its middle moved up by `tens` × 10 levels, or down for a negative
 // `tens`, with a control point added there if there isn't one.
 async function bendCurve(name, tens) {
-  await panelMenu().selectOption('Basic');
+  await expandModuleOf('Tone Curve');
   await curveTab(name).click();
   await page.mouse.click(...(await onGraph(128, 128)));
   await expect(controlPoints()).toHaveCount(3);
@@ -2839,7 +2858,7 @@ for (const [name, channel, raised, lowered] of [['Red', 0, 'red', 'cyan'], ['Gre
 
 test('the Histogram, the RGB values and the Clipping overlay follow the Red Curve', async () => {
   await openDrawn('greys.png', [[0, 0, 200, 300, '#404040'], [200, 0, 200, 300, '#d0d0d0']]);
-  await panelMenu().selectOption('Basic');
+  await expandModuleOf('Tone Curve');
   await curveTab('Red').click();
   await hover(-100, 0);
   await expect(rgbReadout()).toHaveText('R \u200725.1 %  G \u200725.1 %  B \u200725.1 %');
