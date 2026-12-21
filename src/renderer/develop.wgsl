@@ -529,6 +529,12 @@ fn photoPixel(in: Varyings) -> vec4f {
   return textureLoad(source, vec2u(in.position.xy), 0);
 }
 
+// The uv of that pixel's centre, computed as for the Histogram and the RGB readout: `in.uv` can be a hair off, which is
+// enough to round a value to another level.
+fn photoUv(in: Varyings) -> vec2f {
+  return in.position.xy / vec2f(textureDimensions(source));
+}
+
 // Export's target stores values as they are, so its entry points convert to sRGB themselves.
 fn encodeSrgb(colour: vec3f) -> vec3f {
   return select(1.055 * pow(colour, vec3f(1 / 2.4)) - 0.055, colour * 12.92, colour <= vec3f(0.0031308));
@@ -547,14 +553,14 @@ fn toLevel(value: vec3f) -> vec3f {
 @fragment
 fn exportOnWhite(in: Varyings) -> @location(0) vec4f {
   let photo = photoPixel(in);
-  return vec4f(toLevel(encodeSrgb(mix(vec3f(1), developed(photo, in.uv), photo.a))), 1);
+  return vec4f(toLevel(encodeSrgb(mix(vec3f(1), developed(photo, photoUv(in)), photo.a))), 1);
 }
 
 @fragment
 fn exportTransparent(in: Varyings) -> @location(0) vec4f {
   let photo = photoPixel(in);
   // The browser divides the encoded values by alpha, so multiply after converting, or the colours come out too bright.
-  return vec4f(toLevel(encodeSrgb(developed(photo, in.uv)) * photo.a), photo.a);
+  return vec4f(toLevel(encodeSrgb(developed(photo, photoUv(in))) * photo.a), photo.a);
 }
 
 // The Histogram: how many of the photo's pixels, through the Develop settings and encoded as sRGB like an Export, sit

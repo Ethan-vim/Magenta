@@ -853,6 +853,7 @@ async function dragInspectorEdge(dx) {
 }
 
 test("the gap beside the Inspector's Modules is the same on both sides, with and without a scrollbar", async () => {
+  await changeWindow({ size: [1280, 900] }); // a small screen opens a window too short for even the collapsed Modules
   const gaps = () =>
     page.locator('.inspector').evaluate((inspector) => {
       const [outer, box] = [inspector, inspector.querySelector('.module')].map((element) => element.getBoundingClientRect());
@@ -2148,10 +2149,12 @@ function expectClose(actual, expected, tolerance) {
   }
 }
 
-// patches.png has flat colours, and the 1 px columns of stripes.png would show any blending between pixels.
-for (const name of ['patches.png', 'stripes.png']) {
-  test(`${name} exported to PNG with nothing changed keeps its pixels`, async () => {
+// patches.png has flat colours, and the 1 px columns of stripes.png would show any blending between pixels, also in the
+// detail pre-pass, which reads the photo again. At 1, neither of its Adjustments here changes black or white.
+for (const [name, label] of [['patches.png'], ['stripes.png'], ['stripes.png', 'Noise Reduction Luminance'], ['stripes.png', 'Sharpening Amount']]) {
+  test(`${name} exported to PNG with ${label ? `${label} at 1` : 'nothing changed'} keeps its pixels`, async () => {
     await openFile(fixture(name));
+    if (label) await enter(label, '1');
 
     await exportTo(inFolder('exported.png'));
 
@@ -2160,20 +2163,6 @@ for (const name of ['patches.png', 'stripes.png']) {
     expect(exported.format).toBe('PNG');
     expect(exported.size).toEqual(original.size);
     expect(await exported.differenceFrom(original)).toBeLessThanOrEqual(1);
-  });
-}
-
-// The detail pre-pass reads the photo again, so it could blend pixels too. At 1, neither Adjustment changes black or white.
-for (const label of ['Noise Reduction Luminance', 'Sharpening Amount']) {
-  test(`${label} does not blend the 1 px columns of stripes.png into each other`, async () => {
-    await openFile(fixture('stripes.png'));
-    await enter(label, '1');
-    await expect(box(label)).toHaveValue('1');
-
-    await exportTo(inFolder('exported.png'));
-
-    const original = await readImage(fixture('stripes.png'));
-    expect(await (await readImage(inFolder('exported.png'))).differenceFrom(original)).toBeLessThanOrEqual(1);
   });
 }
 
@@ -2828,6 +2817,28 @@ test('the values match the same pixel in an exported PNG, with every Adjustment 
   }
 });
 
+test('the Histogram counts every pixel at the level an exported PNG has it', async () => {
+  // Straight from the pipeline, as the drawn bars don't show one pixel in thousands. The Vignette and Grain give nearly
+  // every pixel its own value, by its place in the photo.
+  const photo = (await fs.readFile(fixture('large.jpg'))).toString('base64');
+  const [counted, exported] = await page.evaluate(async (base64) => {
+    const { createPipeline } = await import('./pipeline.js');
+    const { defaultDevelopSettings } = await import('./adjustments.js');
+    const pipeline = await createPipeline();
+    const photo = await pipeline.load(Uint8Array.from(atob(base64), (c) => c.charCodeAt(0)));
+    const developSettings = { ...defaultDevelopSettings(), vignetteAmount: -60, grainAmount: 30 };
+    const { red, green, blue } = await pipeline.histogram(photo, developSettings);
+
+    const bitmap = await createImageBitmap(new Blob([await pipeline.export(photo, developSettings, 'image/png')]));
+    const context = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d');
+    context.drawImage(bitmap, 0, 0);
+    const levels = [0, 1, 2].map(() => new Array(256).fill(0));
+    context.getImageData(0, 0, bitmap.width, bitmap.height).data.forEach((level, i) => i % 4 < 3 && levels[i % 4][level]++);
+    return [[red, green, blue].map((counts) => [...counts]), levels];
+  }, photo);
+  expect(counted).toEqual(exported);
+});
+
 test('with Noise reduction, the Clipping overlay, the RGB values and the Histogram match the exported PNG', async () => {
   // Light grey noise, each channel on its own from 230 up to 255, where 15% of each channel clips.
   const noise = noisyPatch([100, 120, 100, 60], (random) => [0, 0, 0].map(() => Math.min(255, Math.round(230 + 30 * random()))));
@@ -2917,7 +2928,8 @@ test('moving the cursor quickly never leaves values for an earlier position on s
 });
 
 // At 150%, a common scale on Windows, a 1px border is narrower than 1px, so it can't be made up for with a 1px margin.
-for (const scale of [2, 1.5]) {
+// Macs keep their own scale (see launch()), so there it would only repeat the first one.
+for (const scale of process.platform === 'darwin' ? [2] : [2, 1.5]) {
   test(`the readout keeps its size and place as the numbers change, and does not move the size line, at ${scale * 100}%`, async () => {
     if (scale !== 2) {
       await electronApp.close();
