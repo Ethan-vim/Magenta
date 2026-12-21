@@ -304,10 +304,14 @@ kbd {
   margin-bottom: 8px;
 }
 
-/* As wide for "Add" as for "Added", so it doesn't move when clicked. */
+/* As wide for "Add" as for "Remove", so it doesn't move when clicked. */
 .library .button-primary {
   width: 72px;
   padding: 4px 0;
+}
+
+.library .remove:not(:hover) {
+  color: var(--text-muted);
 }
 
 .inspector-placeholder {
