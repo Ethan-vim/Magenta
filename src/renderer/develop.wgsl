@@ -39,6 +39,11 @@ struct Uniforms {
   photoWidth: f32,
   photoHeight: f32,
   toneCurveOn: f32, // 1 while any of the Tone Curve's curves isn't a straight line, else 0
+  // The Crop, in photo px: its top-left corner and its size.
+  cropX: f32,
+  cropY: f32,
+  cropWidth: f32,
+  cropHeight: f32,
 }
 
 @group(0) @binding(0) var source: texture_2d<f32>;
@@ -478,14 +483,18 @@ fn pcgHash(value: u32) -> u32 {
   return (word >> 22u) ^ word;
 }
 
-// How much of the Vignette reaches the pixel at `uv` (its place in the photo, 0…1 across it), from 0 to 1.
-// shortcut: measured on the whole photo, measure it on the crop once there is one.
+// The photo pixel at `uv` (its place in the photo, 0…1 across it), counted from the Crop's top-left corner.
+fn cropPixel(uv: vec2f) -> vec2f {
+  return floor(uv * vec2f(uniforms.photoWidth, uniforms.photoHeight)) - vec2f(uniforms.cropX, uniforms.cropY);
+}
+
+// How much of the Vignette reaches the pixel at `uv`, from 0 to 1. It is centred on the Crop.
 fn vignette(uv: vec2f) -> f32 {
   let roundness = uniforms.vignetteRoundness / 100;
-  let size = vec2f(textureDimensions(source));
+  let size = vec2f(uniforms.cropWidth, uniforms.cropHeight);
   // Counted in whole photo pixels, like the Grain: `uv * 2 - 1` rounds, and on some GPUs, such as Apple's, not the same way
   // for Export as for the Histogram.
-  let pixel = floor(uv * size) + 0.5;
+  let pixel = cropPixel(uv) + 0.5;
   // From the centre, 1 at the middle of each side; towards +Roundness, squared up so the shape becomes a circle.
   let place = abs((pixel * 2 - size) / size) * mix(vec2f(1), size / min(size.x, size.y), max(roundness, 0));
   // A superellipse: 2 is an ellipse, and a higher power squares it off into a rounded rectangle towards -Roundness.
@@ -496,6 +505,8 @@ fn vignette(uv: vec2f) -> f32 {
   let width = max(midpoint * uniforms.vignetteFeather / 100, 0.001);
   return smoothstep(midpoint - width, midpoint + width, distance);
 }
+
+const OUTSIDE_CROP = 0.15; // how much light is left outside the Crop, where Crop mode shows it
 
 @fragment
 fn develop(in: Varyings) -> @location(0) vec4f {
@@ -510,10 +521,12 @@ fn develop(in: Varyings) -> @location(0) vec4f {
   let square = vec2u((in.position.xy - uniforms.origin) / uniforms.checkerSize);
   let checker = select(uniforms.checkerLight, uniforms.checkerDark, (square.x + square.y) % 2 == 1);
   var colour = developed(photo, uv);
-  if (uniforms.markHighlights != 0 || uniforms.markShadows != 0) {
+  let at = cropPixel(uv);
+  let outside = any(at < vec2f(0)) || any(at >= vec2f(uniforms.cropWidth, uniforms.cropHeight));
+  if (!outside && (uniforms.markHighlights != 0 || uniforms.markShadows != 0)) {
     colour = clippingMark(uv, colour);
   }
-  return vec4f(mix(checker.rgb, colour, photo.a), 1);
+  return vec4f(mix(checker.rgb, colour, photo.a) * select(1, OUTSIDE_CROP, outside), 1);
 }
 
 // The Clipping overlay: `colour`, or red or blue where the photo pixel at `uv` clips, as the Histogram counts it: at an
@@ -535,16 +548,21 @@ fn clippingMark(uv: vec2f, colour: vec3f) -> vec3f {
   return colour;
 }
 
-// Export draws one output pixel per photo pixel, so it reads that exact pixel, without a sampler's rounding.
+// The centre of the photo pixel that Export writes here, in photo px: it draws one output pixel per pixel of the Crop.
+fn exportedAt(in: Varyings) -> vec2f {
+  return in.position.xy + vec2f(uniforms.cropX, uniforms.cropY);
+}
+
+// Export reads that exact pixel, without a sampler's rounding.
 fn photoPixel(in: Varyings) -> vec4f {
   _ = sourceSampler; // keeps the sampler in the automatic bind group layout, like the other entry points
-  return textureLoad(source, vec2u(in.position.xy), 0);
+  return textureLoad(source, vec2u(exportedAt(in)), 0);
 }
 
 // The uv of that pixel's centre, computed as for the Histogram and the RGB readout: `in.uv` can be a hair off, which is
 // enough to round a value to another level.
 fn photoUv(in: Varyings) -> vec2f {
-  return in.position.xy / vec2f(textureDimensions(source));
+  return exportedAt(in) / vec2f(textureDimensions(source));
 }
 
 // Export's target stores values as they are, so its entry points convert to sRGB themselves.
@@ -575,7 +593,7 @@ fn exportTransparent(in: Varyings) -> @location(0) vec4f {
   return vec4f(toLevel(encodeSrgb(developed(photo, photoUv(in))) * photo.a), photo.a);
 }
 
-// The Histogram: how many of the photo's pixels, through the Develop settings and encoded as sRGB like an Export, sit
+// The Histogram: how many of the Crop's pixels, through the Develop settings and encoded as sRGB like an Export, sit
 // at each of 256 levels, in red, green, blue and luminance. Each pixel counts by its alpha, in 255ths. Each workgroup
 // counts a square of HISTOGRAM_TILE pixels into its own counters, then adds them to `histogram`: per channel and bin,
 // a 64-bit count as two words, low then high, since a big photo can pass 2³² 255ths.
@@ -594,10 +612,12 @@ fn countHistogram(
   @builtin(local_invocation_index) index: u32,
 ) {
   let size = textureDimensions(source);
+  let cropStart = vec2u(vec2f(uniforms.cropX, uniforms.cropY));
+  let cropEnd = cropStart + vec2u(vec2f(uniforms.cropWidth, uniforms.cropHeight));
   for (var dy = 0u; dy < HISTOGRAM_TILE; dy += WORKGROUP_SIDE) {
     for (var dx = 0u; dx < HISTOGRAM_TILE; dx += WORKGROUP_SIDE) {
-      let at = tile.xy * HISTOGRAM_TILE + local.xy + vec2u(dx, dy);
-      if (any(at >= size)) { continue; }
+      let at = cropStart + tile.xy * HISTOGRAM_TILE + local.xy + vec2u(dx, dy);
+      if (any(at >= cropEnd)) { continue; }
       let photo = textureLoad(source, at, 0);
       let weight = u32(round(photo.a * 255));
       if (weight == 0) { continue; }

@@ -2848,10 +2848,11 @@ test('the Histogram counts every pixel at the level an exported PNG has it', asy
     const { defaultDevelopSettings } = await import('./adjustments.js');
     const pipeline = await createPipeline();
     const photo = await pipeline.load(Uint8Array.from(atob(base64), (c) => c.charCodeAt(0)));
+    const whole = { x: 0, y: 0, width: photo.width, height: photo.height };
     const developSettings = { ...defaultDevelopSettings(), vignetteAmount: -60, grainAmount: 30 };
-    const { red, green, blue } = await pipeline.histogram(photo, developSettings);
+    const { red, green, blue } = await pipeline.histogram(photo, whole, developSettings);
 
-    const bitmap = await createImageBitmap(new Blob([await pipeline.export(photo, developSettings, 'image/png')]));
+    const bitmap = await createImageBitmap(new Blob([await pipeline.export(photo, whole, developSettings, 'image/png')]));
     const context = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d');
     context.drawImage(bitmap, 0, 0);
     const levels = [0, 1, 2].map(() => new Array(256).fill(0));
@@ -3265,8 +3266,9 @@ test('the Toolbar is a thin row under the Canvas only, and fits it at 400px wide
   await expect(undoButton()).toHaveAttribute('title', mac ? 'Undo (⌘Z)' : 'Undo (Ctrl+Z)');
   await expect(redoButton()).toHaveAttribute('title', mac ? 'Redo (⇧⌘Z)' : 'Redo (Ctrl+Shift+Z)');
   await expect(beforeButton()).toHaveAttribute('title', 'Before (\\)');
-  const { x, width } = await beforeButton().boundingBox();
-  expect(x + width / 2).toBe(200); // in the middle
+  await expect(cropButton()).toHaveAttribute('title', 'Crop (R)');
+  const [crop, before] = [await cropButton().boundingBox(), await beforeButton().boundingBox()];
+  expect((crop.x + before.x + before.width) / 2).toBe(200); // together in the middle
 });
 
 test('Undo takes back a whole slider drag, on the Canvas and in the Histogram too, and Redo brings it back', async () => {
@@ -3815,6 +3817,7 @@ test('zoomed in, every pixel looks as it does in an Export, with the Adjustments
     const { defaultDevelopSettings } = await import('./adjustments.js');
     const pipeline = await createPipeline();
     const photo = await pipeline.load(Uint8Array.from(atob(base64), (c) => c.charCodeAt(0)));
+    const whole = { x: 0, y: 0, width: photo.width, height: photo.height };
     const developSettings = { ...defaultDevelopSettings(), shadows: 40, texture: 60, clarity: 40, dehaze: 30, vignetteAmount: -60, grainAmount: 30, noiseReductionLuminance: 60, sharpeningAmount: 80 };
     const read = (image) => {
       const context = new OffscreenCanvas(image.width, image.height).getContext('2d');
@@ -3826,7 +3829,7 @@ test('zoomed in, every pixel looks as it does in an Export, with the Adjustments
       const surface = new OffscreenCanvas(width, height);
       const rect = { x: -x, y: -y, w: 1600 * level, h: 1200 * level };
       const checker = { light: '#565656', dark: '#303030', size: 16 };
-      pipeline.draw(pipeline.configure(surface), photo, developSettings, rect, level >= 1, checker, { shadows: false, highlights: false });
+      pipeline.draw(pipeline.configure(surface), photo, whole, developSettings, whole, rect, level >= 1, checker, { shadows: false, highlights: false });
       return read(surface);
     };
     // The largest between `part` and what `pixelAt` says is at each of its pixels in `whole`.
@@ -3838,7 +3841,7 @@ test('zoomed in, every pixel looks as it does in an Export, with the Adjustments
       }
       return largest;
     };
-    const exported = read(await createImageBitmap(new Blob([await pipeline.export(photo, developSettings, 'image/png')])));
+    const exported = read(await createImageBitmap(new Blob([await pipeline.export(photo, whole, developSettings, 'image/png')])));
     return {
       '60%, against all of it at 60%': largestDifference(shown(0.6, 300, 200, 500, 400), shown(0.6, 0, 0, 960, 720), (x, y) => [x + 300, y + 200]),
       '100%, against the Export': largestDifference(shown(1, 700, 500, 900, 700), exported, (x, y) => [x + 700, y + 500]),
@@ -4113,7 +4116,7 @@ test('there is no Sidecar at the defaults, and undoing everything deletes it', a
 test('a damaged or newer Sidecar is reported and renamed, and the photo opens without edits', async () => {
   await recordErrorBoxes();
   const photo = await copyFixture('patches.png');
-  const newer = '{"version": 2, "developSettings": {"exposure": 100}}';
+  const newer = '{"version": 3, "developSettings": {"exposure": 100}}';
   const opened = (why, kept) => ({
     title: "Couldn't read edits",
     content: `The edits saved for patches.png ${why}, so it opened without them. They were kept as ${kept}.`,
@@ -4331,4 +4334,459 @@ test('Before keeps the zoom level and place, and leaves the Sidecar as it is', a
   await expectBefore(false);
   await expect.poll(redArea).toBe(null); // darkened again
   await expect(zoomButton()).toHaveText('100%');
+});
+
+// Crop
+
+test('a cropped Export has the pixels the Histogram counts, and only the Vignette depends on the Crop', async () => {
+  // Straight from the pipeline, as the drawn bars don't show one pixel in thousands.
+  const base64 = (await fs.readFile(fixture('large.jpg'))).toString('base64');
+  const result = await page.evaluate(async (base64) => {
+    const { createPipeline } = await import('./pipeline.js');
+    const { defaultDevelopSettings } = await import('./adjustments.js');
+    const pipeline = await createPipeline();
+    const photo = await pipeline.load(Uint8Array.from(atob(base64), (c) => c.charCodeAt(0)));
+    const whole = { x: 0, y: 0, width: photo.width, height: photo.height };
+    const crop = { x: 333, y: 217, width: 701, height: 453 };
+    const exported = async (crop, changes) => {
+      const settings = { ...defaultDevelopSettings(), ...changes };
+      const bitmap = await createImageBitmap(new Blob([await pipeline.export(photo, crop, settings, 'image/png')]));
+      const context = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d');
+      context.drawImage(bitmap, 0, 0);
+      return context.getImageData(0, 0, bitmap.width, bitmap.height);
+    };
+    const at = ({ data, width }, x, y) => [...data.slice((y * width + x) * 4, (y * width + x) * 4 + 3)];
+
+    // What measures the whole photo or a pixel's neighbours, beyond the Crop too.
+    const measured = { shadows: 40, highlights: -30, texture: 60, clarity: 40, dehaze: 30, sharpeningAmount: 80, noiseReductionLuminance: 60, grainAmount: 60 };
+    const [all, part] = [await exported(whole, measured), await exported(crop, measured)];
+    let different = 0;
+    for (let y = 0; y < crop.height; y++) {
+      for (let x = 0; x < crop.width; x++) different += at(part, x, y).join() !== at(all, x + crop.x, y + crop.y).join();
+    }
+
+    const vignetted = { ...measured, vignetteAmount: -60 };
+    const settings = { ...defaultDevelopSettings(), ...vignetted };
+    const image = await exported(crop, vignetted);
+    const levels = [0, 1, 2].map(() => new Array(256).fill(0));
+    image.data.forEach((level, i) => i % 4 < 3 && levels[i % 4][level]++);
+    const { red, green, blue } = await pipeline.histogram(photo, crop, settings);
+    const pixels = [];
+    for (const [x, y] of [[0, 0], [700, 452], [350, 226], [13, 440]]) {
+      const read = await pipeline.pixel(photo, crop, settings, x + crop.x, y + crop.y);
+      pixels.push([read.slice(0, 3), at(image, x, y)]);
+    }
+    // On a white photo, the Vignette alone.
+    const white = new OffscreenCanvas(300, 200);
+    white.getContext('2d').fillStyle = '#fff';
+    white.getContext('2d').fillRect(0, 0, 300, 200);
+    const whitePhoto = await pipeline.load(new Uint8Array(await (await white.convertToBlob()).arrayBuffer()));
+    const png = await pipeline.export(whitePhoto, { x: 0, y: 0, width: 101, height: 81 }, { ...defaultDevelopSettings(), vignetteAmount: -100 }, 'image/png');
+    const context = new OffscreenCanvas(101, 81).getContext('2d');
+    context.drawImage(await createImageBitmap(new Blob([png])), 0, 0);
+    const corners = [[0, 0], [100, 0], [0, 80], [100, 80]].map(([x, y]) => context.getImageData(x, y, 1, 1).data[0]);
+    return { size: [image.width, image.height], different, levels, counted: [red, green, blue].map((counts) => [...counts]), pixels, corners, middle: context.getImageData(50, 40, 1, 1).data[0] };
+  }, base64);
+
+  expect(result.size).toEqual([701, 453]);
+  expect(result.different).toBe(0);
+  expect(result.counted).toEqual(result.levels);
+  for (const [read, exported] of result.pixels) expect(read).toEqual(exported);
+  expect(result.middle).toBe(255);
+  expect(new Set(result.corners).size).toBe(1);
+  expect(result.corners[0]).toBeLessThan(100);
+});
+
+const cropButton = () => toolbar().getByRole('button', { name: 'Crop' });
+const cropBox = () => page.getByRole('group', { name: 'Crop' });
+const shape = (name) => cropBox().getByRole('radio', { name, exact: true });
+const cropFrame = () => page.locator('.crop-frame');
+
+async function expectCropMode(on) {
+  await expect(cropButton()).toHaveAttribute('aria-pressed', String(on));
+  await expect(cropBox()).toBeVisible({ visible: on });
+  await expect(cropFrame()).toBeVisible({ visible: on });
+}
+
+// The Crop's size, from the line under the Histogram.
+const expectSize = (width, height) => expect(photoSize()).toHaveText(`${width}\u202f×\u202f${height} px`);
+const cropSize = async () => (await photoSize().textContent()).match(/\d+/g).map(Number);
+
+// Presses the frame's edge or corner `handle` ('n', 'ne' and so on) and moves it by (dx, dy) CSS px. A 400×300 photo shows
+// at 100%, so that's as many photo pixels. Lets go unless `hold`.
+async function dragFrame(handle, dx, dy, { hold = false } = {}) {
+  await drawn(); // so the frame is where the Crop is
+  const { x, y, width, height } = await cropFrame().boundingBox();
+  // 8px inside the frame, as the Inspector's edge lies over the Canvas's.
+  const along = (start, side, before, after) => (handle.includes(before) ? start + 8 : handle.includes(after) ? start + side - 8 : start + side / 2);
+  const [fromX, fromY] = [along(x, width, 'w', 'e'), along(y, height, 'n', 's')];
+  await page.mouse.move(fromX, fromY);
+  await page.mouse.down();
+  await page.mouse.move(fromX + dx, fromY + dy, { steps: 5 });
+  if (!hold) await page.mouse.up();
+}
+
+// Where the frame is, as offsets in CSS px from the Canvas's centre: [left, top, right, bottom].
+async function frameEdges() {
+  const canvas = await page.locator('#document-canvas').boundingBox();
+  const { x, y, width, height } = await cropFrame().boundingBox();
+  const [left, top] = [x - canvas.x - canvas.width / 2, y - canvas.y - canvas.height / 2];
+  return [left, top, left + width, top + height].map(Math.round);
+}
+
+test('Crop mode shows the whole photo, darkened outside the frame, and leaving it shows only the Crop', async () => {
+  await expect(cropButton()).toBeDisabled();
+  await page.keyboard.press('r');
+  await expectCropMode(false);
+  await openPatches();
+  await page.keyboard.press('z');
+  await expect(zoomButton()).toHaveText('100%');
+
+  await page.keyboard.press('r');
+  await expectCropMode(true);
+  await expect(zoomButton()).toHaveText('Fit');
+  await expect(zoomButton()).toBeDisabled();
+  await expect(shape('Free')).toBeChecked();
+  await expect.poll(frameEdges).toEqual([-200, -150, 200, 150]);
+  const blue = await bluePatch();
+
+  await dragFrame('se', -140, -100);
+  await expectSize(260, 200);
+  await expect.poll(frameEdges).toEqual([-200, -150, 60, 50]);
+  await expect.poll(async () => (await bluePatch())[2]).toBeLessThan(blue[2] - 80);
+  expectClose(await canvasPixel(30, 30), blue, 2); // inside the frame
+  // Only what the Crop keeps is read out and marked.
+  await hover(30, 30);
+  await expect(rgbReadout()).toBeVisible();
+  await hover(100, 75);
+  await expect(rgbReadout()).toBeHidden();
+  await page.keyboard.press('k');
+  await expect.poll(async () => mark(await canvasPixel(30, -30))).toBe('red'); // the white patch
+  expect(mark(await whitePatch())).toBe(null);
+  await page.keyboard.press('k');
+
+  await page.keyboard.press('Enter');
+  await expectCropMode(false);
+  await expect(zoomButton()).toBeEnabled();
+  await expectSize(260, 200);
+  await expect.poll(async () => { const { drawn, dpr } = await documentLayout(); return [drawn.width / dpr, drawn.height / dpr]; }).toEqual([260, 200]);
+  expectClose(await canvasPixel(100, 80), blue, 2); // photo pixel (230, 180)
+});
+
+test('each shape holds its proportions while the frame is dragged, in both orientations', async () => {
+  await openFile(fixture('large.jpg')); // 1600×1200, in a landscape Canvas
+  await page.keyboard.press('r');
+  const longByShort = { Original: 4 / 3, '1:1': 1, '4:5': 5 / 4, '3:2': 3 / 2, '16:9': 16 / 9 };
+  for (const [name, expected] of Object.entries(longByShort)) {
+    await shape(name).click();
+    await expect(shape(name)).toBeChecked();
+    for (const portrait of [false, true]) {
+      if (portrait) await cropBox().getByRole('button', { name: 'Swap portrait and landscape' }).click();
+      const ratio = portrait ? 1 / expected : expected;
+      const expectShape = async () => {
+        const [width, height] = await cropSize();
+        expect(Math.abs(width - height * ratio), `${name}: ${width} × ${height}`).toBeLessThanOrEqual(0.51 + 0.5 * ratio);
+      };
+      await expectShape();
+      for (const [handle, dx, dy] of [['se', -130, -20], ['w', 40, 0], ['n', 10, -25], ['nw', -500, -500]]) {
+        await dragFrame(handle, dx, dy, { hold: true });
+        await expectShape();
+        await page.mouse.up();
+        await expectShape();
+      }
+    }
+    await cropBox().getByRole('button', { name: 'Swap portrait and landscape' }).click();
+    await cropBox().getByRole('button', { name: 'Reset' }).click();
+    await expectSize(1600, 1200);
+  }
+
+  // Free again: one side moves without the other.
+  await shape('Free').click();
+  await dragFrame('e', -100, 0);
+  expect((await cropSize())[1]).toBe(1200);
+});
+
+test('Enter, R and Done keep the Crop, Esc puts back the earlier one, and Reset shows the whole photo', async () => {
+  await openPatches();
+  const ways = [() => page.keyboard.press('Enter'), () => page.keyboard.press('r'), () => cropBox().getByRole('button', { name: 'Done' }).click(), () => cropButton().click()];
+  let width = 400;
+  for (const keep of ways) {
+    await page.keyboard.press('r');
+    await expectCropMode(true);
+    await dragFrame('e', -20, 0);
+    await keep();
+    await expectCropMode(false);
+    width -= 20;
+    await expectSize(width, 300);
+  }
+
+  await clickEdit('view-crop');
+  await expectCropMode(true);
+  await dragFrame('e', -100, 0);
+  await shape('1:1').click();
+  await expectSize(300, 300);
+  await page.keyboard.press('Escape');
+  await expectCropMode(false);
+  await expectSize(320, 300);
+  await undoButton().click(); // Esc can be taken back
+  await expectSize(300, 300);
+  await redoButton().click();
+  await expectSize(320, 300);
+
+  await cropButton().click();
+  await cropBox().getByRole('button', { name: 'Reset' }).click();
+  await expectSize(400, 300);
+  await expect.poll(frameEdges).toEqual([-200, -150, 200, 150]);
+  // A shape picked with the mouse doesn't keep Enter for itself, but a button reached with the keyboard does.
+  await shape('1:1').click();
+  await page.keyboard.press('Enter');
+  await expectCropMode(false);
+  await expectSize(300, 300);
+  await undoButton().click();
+  await expectSize(400, 300);
+  await page.keyboard.press('r');
+  await undoButton().click();
+  await expectSize(320, 300);
+  await page.keyboard.press('Enter');
+  await expectCropMode(false);
+  await expectSize(320, 300);
+  await page.keyboard.press('r');
+  await shape('Free').focus();
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Enter');
+  await expectCropMode(true);
+  await expectSize(281, 300); // as tall as the photo
+});
+
+test('in a text box R, Enter and Esc leave Crop mode alone, and so does R with Ctrl or Cmd', async () => {
+  await openPatches();
+  await exposureBox().click();
+  await exposureBox().pressSequentially('r');
+  await expectCropMode(false);
+  await exposureBox().fill('');
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('r');
+  await expectCropMode(true);
+
+  await enter('Exposure', '1');
+  await expect(exposureBox()).toHaveValue('+1.00');
+  await exposureBox().press('Escape');
+  await exposureBox().press('r');
+  await expectCropMode(true);
+  const prevented = await page.evaluate(() => {
+    const event = new KeyboardEvent('keydown', { key: 'r', metaKey: true, bubbles: true, cancelable: true });
+    document.body.dispatchEvent(event);
+    return event.defaultPrevented;
+  });
+  expect(prevented).toBe(false);
+  await expectCropMode(true);
+});
+
+test('each drag of the frame is one Step, undone and redone in and out of Crop mode, with the Adjustments between', async () => {
+  await openPatches();
+  await page.keyboard.press('r');
+  await dragFrame('e', -40, 0);
+  await enter('Exposure', '1');
+  await dragFrame('s', 0, -30);
+  await expectSize(360, 270);
+
+  await undoButton().click();
+  await expectSize(360, 300);
+  await expect.poll(frameEdges).toEqual([-200, -150, 160, 150]);
+  await undoButton().click();
+  await expect(exposureBox()).toHaveValue('0.00');
+  await expectSize(360, 300);
+  await cropBox().getByRole('button', { name: 'Done' }).click();
+  await expectCropMode(false);
+
+  await undoButton().click();
+  await expectSize(400, 300);
+  await expect(undoButton()).toBeDisabled();
+  await redoButton().click();
+  await expectSize(360, 300);
+  await redoButton().click();
+  await redoButton().click();
+  await expectSize(360, 270);
+  await expect(exposureBox()).toHaveValue('+1.00');
+  await expect(redoButton()).toBeDisabled();
+  await expect.poll(async () => { const { drawn, dpr } = await documentLayout(); return [drawn.width / dpr, drawn.height / dpr]; }).toEqual([360, 270]);
+});
+
+test('dragging the photo moves it behind the frame, which stays where it is until the whole photo is back in place', async () => {
+  await openPatches();
+  const red = await redPatch();
+  await page.keyboard.press('r');
+  await dragFrame('nw', 100, 80);
+  await dragFrame('se', -100, -80);
+  await expect.poll(frameEdges).toEqual([-100, -70, 100, 70]);
+  const canvas = await page.locator('#document-canvas').boundingBox();
+  const [x, y] = [canvas.x + canvas.width / 2, canvas.y + canvas.height / 2];
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + 60, y - 40, { steps: 5 });
+  await drawn();
+  await expect.poll(frameEdges).toEqual([-100, -70, 100, 70]);
+  expectClose(await canvasPixel(50, 10), red, 3); // moved in from the bottom left
+  await page.mouse.move(x + 900, y - 40, { steps: 5 }); // no further than the photo's edge
+  await page.mouse.move(x + 60, y - 40, { steps: 5 });
+  await page.mouse.up();
+
+  await expect.poll(frameEdges).toEqual([-160, -30, 40, 110]);
+  await expectSize(200, 140);
+  // The pixel now under the cursor, 60 px right of and 40 px above the photo's middle, is outside the frame.
+  await expect(rgbReadout()).toBeHidden();
+  await undoButton().click();
+  await expect.poll(frameEdges).toEqual([-100, -70, 100, 70]);
+});
+
+test('an exported Crop has its size, its EXIF says so, and its pixels match the RGB values and the Histogram', async () => {
+  await fs.mkdir(test.info().outputDir, { recursive: true });
+  await fs.writeFile(inFolder('photo.png'), pngWithExif(await fs.readFile(fixture('patches.png')), buildExif({ width: 400, height: 300 })));
+  await openFile(inFolder('photo.png')); // 300×400, as its EXIF turns it
+  await enter('Vignette Amount', '-70');
+  await enter('Grain Amount', '40');
+  await enter('Dehaze', '40');
+  await page.keyboard.press('Tab');
+  await cropButton().click();
+  await dragFrame('nw', 61, 83);
+  await dragFrame('se', -30, -55);
+  await cropButton().click();
+  await expectSize(209, 262);
+  await exportTo(inFolder('exported.png'));
+
+  const png = await readImage(inFolder('exported.png'));
+  expect(png.size).toEqual([209, 262]);
+  const exif = buildExif({ orientation: 1, width: 209, height: 262, colorSpace: 1, thumbnail: false });
+  expect((await fs.readFile(inFolder('exported.png'))).includes(exif)).toBe(true);
+  // Photo pixel (dx, dy) from the Crop's middle, which is between pixels across an odd side.
+  for (const [x, y] of [[0, 0], [208, 261], [104, 131], [20, 200], [180, 40]]) {
+    await hover(x - 104.5 + 0.5, y - 131 + 0.5);
+    await expect.poll(readoutValues, `at ${x}, ${y}`).toEqual(percentages(await png.pixel(x, y)));
+  }
+  await page.mouse.move(5, 5);
+  const counted = await countedColumns();
+  await openFile(inFolder('exported.png'));
+  // The middle of each bar, to a pixel, as Chromium can round its edges the other way. A test above compares the exact counts.
+  const bars = (columns) => Array.from({ length: 256 }, (_, bin) => columns[Math.floor(((bin + 0.5) / 256) * columns.length)]);
+  const furthest = async () => Math.max(...bars(await histogramColumns()).map((height, bin) => Math.abs(height - bars(counted)[bin])));
+  await expect.poll(furthest).toBeLessThan(0.005);
+});
+
+test('the Crop is back after a restart, Before keeps it, and only a changed photo has a Sidecar', async () => {
+  const photo = await copyFixture('patches.png');
+  await openFile(photo);
+  await page.keyboard.press('r');
+  await shape('1:1').click();
+  await dragFrame('se', -100, -100);
+  await page.keyboard.press('r');
+  await expectSize(200, 200);
+  await expect.poll(async () => (await sidecarOf('patches.png').catch(() => null))?.crop).toEqual({ x: 50, y: 0, width: 200, height: 200 });
+
+  await enter('Exposure', '1');
+  await page.keyboard.press('Tab');
+  await beforeButton().click();
+  await expectBefore(true);
+  await expectSize(200, 200);
+  await expect.poll(async () => (await documentLayout()).drawn.width / (await documentLayout()).dpr).toBe(200);
+  await cropButton().click();
+  await expectBefore(true);
+  await page.keyboard.press('Escape'); // with nothing to put back
+  await expectCropMode(false);
+  await expectBefore(true);
+
+  await electronApp.close();
+  await start();
+  await openFile(photo);
+  await expectSize(200, 200);
+  await page.keyboard.press('r');
+  await expect(shape('1:1')).toBeChecked();
+  await expect.poll(frameEdges).toEqual([-150, -150, 50, 50]);
+  await openFile(await copyFixture('opaque.jpg'));
+  await expectCropMode(false);
+  await expectSize(400, 300);
+
+  await openFile(photo);
+  await enter('Exposure', '0');
+  await page.keyboard.press('Tab');
+  await cropButton().click();
+  await cropBox().getByRole('button', { name: 'Reset' }).click();
+  await expect.poll(filesInFolder).toEqual(['opaque.jpg', 'patches.png']);
+});
+
+test('zooming and panning a cropped photo stay inside the Crop, and Crop mode has neither', async () => {
+  await openSpot();
+  // The red square is just inside the Crop's top left corner.
+  await writeSidecar('spot.png', JSON.stringify({ version: 2, developSettings: {}, crop: { x: 700, y: 500, width: 2100, height: 1500 } }));
+  await openFile(inFolder('spot.png'));
+  await expect.poll(cropSize).toEqual([2100, 1500]);
+  await page.keyboard.press('z');
+  await expect(zoomButton()).toHaveText('100%');
+  await drag([-300, -200], [2000, 2000]);
+  await expect.poll(redArea).toEqual({ x: 0, y: 0, width: 40, height: 40, count: 1600 });
+  // The readout follows the photo's own pixels.
+  const { width, height } = await page.locator('#document-canvas').boundingBox();
+  await hover(-width / 2 + 10, -height / 2 + 10);
+  await expect.poll(readoutValues).toEqual(['100.0', '0.0', '0.0']);
+  await hover(-width / 2 + 30, -height / 2 + 10);
+  await expect.poll(readoutValues).toEqual(['50.2', '50.2', '50.2']);
+
+  await page.keyboard.press('r');
+  await expectCropMode(true);
+  const edges = await frameEdges();
+  await page.keyboard.press('z');
+  await clickEdit('view-zoom');
+  await hover(0, 0);
+  await page.mouse.down();
+  await page.mouse.up();
+  await page.keyboard.down('Control');
+  await page.mouse.wheel(0, -50);
+  await page.keyboard.up('Control');
+  await page.mouse.wheel(30, 50);
+  await drawn();
+  await expect(zoomButton()).toHaveText('Fit');
+  await expect.poll(frameEdges).toEqual(edges);
+  await expect(undoButton()).toBeDisabled();
+});
+
+test('with Detail on, dragging the frame does not clean the photo again', async () => {
+  await openSpot(); // larger than the Canvas
+  await enter('Sharpening Amount', '80');
+  await page.keyboard.press('Tab');
+  await cropButton().click();
+  await countedColumns();
+  await drawn();
+  await recordDetailCopies();
+  await dragFrame('se', -150, -100);
+  await dragFrame('w', 50, 0);
+  await drag([0, 0], [40, 20]);
+  await countedColumns();
+  await drawn();
+  expect(await detailCopies()).toEqual({ made: 0, live: 0 });
+});
+
+test('the Crop box is between Before and the zoom level, or above them in a narrow Toolbar, which stay in place', async () => {
+  await openPatches();
+  const buttons = async () => [await cropButton().boundingBox(), await beforeButton().boundingBox(), await zoomButton().boundingBox()];
+  const fits = () => toolbar().evaluate((element) => element.scrollWidth <= element.clientWidth);
+  const outside = await buttons();
+  await page.keyboard.press('r');
+  expect(await buttons()).toEqual(outside);
+  const [, before, zoom] = outside;
+  const box = await cropBox().boundingBox();
+  expect(box.x).toBeGreaterThan(before.x + before.width);
+  expect(box.x + box.width).toBeLessThanOrEqual(zoom.x);
+  expect((await toolbar().boundingBox()).height).toBe(28);
+  await page.keyboard.press('r');
+
+  await changeWindow({ size: [800, 500] });
+  await dragInspectorEdge(-1000);
+  const narrow = await buttons();
+  await page.keyboard.press('r');
+  expect(await buttons()).toEqual(narrow);
+  expect(await fits()).toBe(true);
+  const above = await cropBox().boundingBox();
+  expect(above.y + above.height).toBeLessThanOrEqual(narrow[0].y);
+  expect(above.width).toBe(400);
+  // The Canvas makes room for it, and the frame moves with the photo.
+  await expect.poll(async () => (await frameEdges()).map(Math.abs)).toEqual([200, 150, 200, 150]);
 });

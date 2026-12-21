@@ -5,31 +5,34 @@ const { readSidecar, sidecarText } = require('../../src/renderer/sidecar.js');
 const { defaultDevelopSettings } = require('../../src/renderer/adjustments.js');
 
 const defaults = defaultDevelopSettings();
-const read = (developSettings) => readSidecar(JSON.stringify({ version: 1, developSettings }));
+const photo = { width: 400, height: 300 };
+const whole = { x: 0, y: 0, width: 400, height: 300 };
+const read = (developSettings) => readSidecar(JSON.stringify({ version: 1, developSettings }), photo);
 
 test('the text of a Sidecar reads back as the same Develop settings, curves included', () => {
   const settings = { ...defaults, exposure: -125, vignetteMidpoint: 0, redCurve: [[0, 10], [128, 178], [250, 255]] };
 
-  assert.deepEqual(readSidecar(sidecarText(settings)), { developSettings: settings });
+  assert.deepEqual(readSidecar(sidecarText(settings, whole, photo), photo), { developSettings: settings, crop: whole });
 });
 
 test('no Sidecar gives the defaults', () => {
-  assert.deepEqual(readSidecar(null), { developSettings: defaults });
+  assert.deepEqual(readSidecar(null, photo), { developSettings: defaults, crop: whole });
 });
 
 test('a missing value is at its default, and an unknown key is ignored', () => {
-  assert.deepEqual(read({ contrast: 20, sparkle: 5 }), { developSettings: { ...defaults, contrast: 20 } });
+  assert.deepEqual(read({ contrast: 20, sparkle: 5 }), { developSettings: { ...defaults, contrast: 20 }, crop: whole });
 });
 
 test('a value out of range is clamped, and one with decimals is rounded', () => {
   assert.deepEqual(read({ exposure: 9000, contrast: -101, sharpeningRadius: 0, tint: 12.6 }), {
     developSettings: { ...defaults, exposure: 500, contrast: -100, sharpeningRadius: 5, tint: 13 },
+    crop: whole,
   });
 });
 
 test('a value of the wrong kind is at its default', () => {
   const wrong = { exposure: '100', contrast: null, tint: [5], temp: {}, whites: true, pointCurve: 7, redCurve: { 0: [0, 0] } };
-  assert.deepEqual(read(wrong), { developSettings: defaults });
+  assert.deepEqual(read(wrong), { developSettings: defaults, crop: whole });
 });
 
 for (const [what, curve, expected] of [
@@ -43,7 +46,7 @@ for (const [what, curve, expected] of [
   ['a point that is no list makes it no curve', [[0, 0], null, [255, 255]], defaults.pointCurve],
 ]) {
   test(`in a curve, ${what}`, () => {
-    assert.deepEqual(read({ pointCurve: curve }), { developSettings: { ...defaults, pointCurve: expected } });
+    assert.deepEqual(read({ pointCurve: curve }), { developSettings: { ...defaults, pointCurve: expected }, crop: whole });
   });
 }
 
@@ -53,10 +56,40 @@ for (const text of [
   '{"version": 1}', '{"version": 1, "developSettings": null}', '{"version": 1, "developSettings": []}',
 ]) {
   test(`${text || 'an empty file'} is damaged, and gives the defaults`, () => {
-    assert.deepEqual(readSidecar(text), { developSettings: defaults, problem: 'damaged' });
+    assert.deepEqual(readSidecar(text, photo), { developSettings: defaults, crop: whole, problem: 'damaged' });
   });
 }
 
 test('a Sidecar from a newer version gives the defaults, whatever it holds', () => {
-  assert.deepEqual(readSidecar('{"version": 2, "somethingElse": true}'), { developSettings: defaults, problem: 'newer' });
+  assert.deepEqual(readSidecar('{"version": 3, "somethingElse": true}', photo), { developSettings: defaults, crop: whole, problem: 'newer' });
+});
+
+const readCrop = (crop) => readSidecar(JSON.stringify({ version: 2, developSettings: {}, crop }), photo).crop;
+
+test('the text of a Sidecar with a Crop reads back as the same Crop', () => {
+  const crop = { x: 20, y: 10, width: 300, height: 200 };
+  assert.deepEqual(readSidecar(sidecarText(defaults, crop, photo), photo), { developSettings: defaults, crop });
+});
+
+test('only a Sidecar with a Crop has version 2, so a Magenta without Crop still opens the others and does not drop a Crop', () => {
+  const uncropped = JSON.parse(sidecarText(defaults, whole, photo));
+  assert.deepEqual(uncropped, { version: 1, developSettings: defaults });
+  assert.equal(JSON.parse(sidecarText(defaults, { ...whole, width: 399 }, photo)).version, 2);
+});
+
+test('a Crop that reaches past the photo is cut to it, and one with decimals is rounded', () => {
+  assert.deepEqual(readCrop({ x: -50, y: 100, width: 100, height: 9000 }), { x: 0, y: 100, width: 50, height: 200 });
+  assert.deepEqual(readCrop({ x: 10.4, y: 9.6, width: 100.2, height: 100 }), { x: 10, y: 10, width: 101, height: 100 });
+  assert.deepEqual(readCrop({ x: 399, y: 0, width: 1, height: 1 }), { x: 399, y: 0, width: 1, height: 1 });
+});
+
+test('a Crop that is no rectangle, or keeps none of the photo, means the whole photo', () => {
+  for (const crop of [
+    null, 7, [], {}, 'whole', { x: 0, y: 0, width: 100 }, { x: '0', y: 0, width: 100, height: 100 }, { x: null, y: 0, width: 100, height: 100 },
+    { x: 0, y: 0, width: 0, height: 100 }, { x: 200, y: 0, width: -100, height: 100 }, { x: 400, y: 0, width: 100, height: 100 },
+  ]) {
+    assert.deepEqual(readCrop(crop), whole, JSON.stringify(crop));
+  }
+  // JSON reads 1e999 as Infinity.
+  assert.deepEqual(readSidecar('{"version": 2, "developSettings": {}, "crop": {"x": -1e999, "y": 0, "width": 1e999, "height": 5}}', photo).crop, whole);
 });

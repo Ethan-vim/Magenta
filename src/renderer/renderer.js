@@ -1,5 +1,7 @@
 import { defaultDevelopSettings } from './adjustments.js';
 import { createCanvas } from './canvas.js';
+import { createCropBox } from './crop-box.js';
+import { wholePhoto } from './crop.js';
 import { createHistogram } from './histogram.js';
 import { createInspector } from './inspector.js';
 import { createPipeline } from './pipeline.js';
@@ -13,12 +15,13 @@ const exportStatus = document.getElementById('export-status');
 const revealButton = document.getElementById('reveal-export');
 const undoButton = document.getElementById('undo');
 const redoButton = document.getElementById('redo');
+const cropButton = document.getElementById('crop');
 const beforeButton = document.getElementById('before');
 const beforeLabel = document.getElementById('before-label');
 const zoomButton = document.getElementById('zoom');
 const isMac = navigator.userAgent.includes('Mac');
 
-/** @type {{ name: string, photo: import('./pipeline.js').Photo, developSettings: Record<string, number>, cameraInfo: object } | null} */
+/** @type {{ name: string, photo: import('./pipeline.js').Photo, crop: object, developSettings: Record<string, number>, cameraInfo: object } | null} */
 let currentDocument = null;
 
 /** The current Document's Steps. */
@@ -26,13 +29,23 @@ let steps = createSteps();
 
 const inspector = createInspector(document.querySelector('.inspector'), (developSettings, removed) => {
   if (!currentDocument) return; // Modules can be removed before a photo opens
-  steps.change(currentDocument.developSettings, developSettings, removed);
-  currentDocument.developSettings = developSettings;
   typing = false; // the box now shows the applied value, so there is no typing left to undo
+  change({ developSettings }, removed);
+});
+
+/** The Crop from when Crop mode was entered, which Esc puts back, or null outside it. */
+let cropBefore = null;
+const cropBox = createCropBox(document.querySelector('.crop-box'), (crop) => change({ crop }), () => setCropMode(false));
+
+/** Changes `edits`, the current Document's Develop settings or its Crop, as part of the current Step. */
+function change(edits, removed) {
+  const { developSettings, crop } = currentDocument;
+  steps.change({ developSettings, crop }, { developSettings, crop, ...edits }, removed);
+  Object.assign(currentDocument, edits);
   showDocument();
   updateToolbar();
   saveEdits();
-});
+}
 
 /** All null until WebGPU has started, and for good if this computer can't run it. */
 let pipeline = null;
@@ -45,6 +58,7 @@ const canvasReady = createPipeline().then((created) => {
     pipeline,
     (pixel) => histogram.hover(pixel),
     (level) => (zoomButton.textContent = level),
+    (crop) => change({ crop }),
   );
   if (pipeline) {
     histogram = createHistogram(document.getElementById('histogram'), pipeline, canvas.showClipping, inspector.showCounts);
@@ -55,10 +69,11 @@ const canvasReady = createPipeline().then((created) => {
 function showDocument(before = false) {
   beforeButton.ariaPressed = String(before);
   beforeLabel.hidden = !before;
-  const { photo, cameraInfo } = currentDocument;
+  const { photo, crop, cameraInfo } = currentDocument;
   const developSettings = before ? defaultDevelopSettings() : currentDocument.developSettings;
-  canvas.show(photo, developSettings);
-  histogram.show(photo, developSettings, cameraInfo);
+  if (!cropBefore) cropBox.hide();
+  canvas.show(photo, crop, developSettings, cropBefore && cropBox.show(photo, crop));
+  histogram.show(photo, crop, developSettings, cameraInfo);
 }
 
 // Say things the way the user's platform does.
@@ -107,8 +122,10 @@ window.addEventListener('keydown', (event) => {
 function updateToolbar() {
   undoButton.disabled = !steps.canUndo();
   redoButton.disabled = !steps.canRedo();
+  cropButton.disabled = !currentDocument;
+  cropButton.ariaPressed = String(cropBefore !== null);
   beforeButton.disabled = !currentDocument;
-  zoomButton.disabled = !currentDocument;
+  zoomButton.disabled = !currentDocument || cropBefore !== null; // Crop mode is at Fit
 }
 
 function undo() {
@@ -127,10 +144,10 @@ function redo() {
   }
 }
 
-/** Shows `developSettings`, with the Module `removed` by the Step, if any, in Main or not. */
-function restore(developSettings, removed, inMain) {
-  currentDocument.developSettings = developSettings;
-  inspector.open(developSettings);
+/** Shows `edits`, the Develop settings and Crop, with the Module `removed` by the Step, if any, in Main or not. */
+function restore(edits, removed, inMain) {
+  Object.assign(currentDocument, edits);
+  inspector.open(edits.developSettings);
   if (removed) inspector.setInMain(removed, inMain);
   showDocument();
   updateToolbar();
@@ -139,8 +156,9 @@ function restore(developSettings, removed, inMain) {
 
 /** Saves the current Document's edits in its Sidecar, which it has only if it isn't at the defaults. */
 function saveEdits() {
-  const text = sidecarText(currentDocument.developSettings);
-  window.magenta.changeEdits(text === sidecarText(defaultDevelopSettings()) ? null : text);
+  const { photo, crop, developSettings } = currentDocument;
+  const text = sidecarText(developSettings, crop, photo);
+  window.magenta.changeEdits(text === sidecarText(defaultDevelopSettings(), wholePhoto(photo), photo) ? null : text);
 }
 
 undoButton.addEventListener('click', undo);
@@ -160,6 +178,36 @@ window.addEventListener('keydown', (event) => {
   event.preventDefault(); // or the menu, or the text box, does it as well
   if (key === 'y' || event.shiftKey) redo();
   else undo();
+});
+
+function setCropMode(on) {
+  if (!currentDocument) return;
+  cropBefore = on ? currentDocument.crop : null;
+  showDocument(beforeButton.ariaPressed === 'true');
+  updateToolbar();
+}
+
+/** The button that was clicked with the mouse and still has the focus, or null. */
+let clickedButton = null;
+window.addEventListener('focusin', () => (clickedButton = null));
+window.addEventListener('click', (event) => {
+  if (event.detail > 0) clickedButton = event.target.closest('button'); // 0 from the keyboard
+});
+
+const toggleCropMode = () => setCropMode(cropBefore === null);
+cropButton.addEventListener('click', toggleCropMode);
+window.magenta.onMenuCrop(toggleCropMode);
+window.addEventListener('keydown', (event) => {
+  if (event.ctrlKey || event.metaKey || event.altKey || isTextBox(event.target)) return;
+  if (event.key.toLowerCase() === 'r' && !event.repeat) toggleCropMode();
+  if (!cropBefore) return;
+  if (event.key === 'Escape') {
+    if (currentDocument.crop !== cropBefore) change({ crop: cropBefore }); // a change turns Before off
+    setCropMode(false);
+  } else if (event.key === 'Enter' && (event.target === clickedButton || !event.target.matches('button'))) {
+    event.preventDefault(); // or it presses that button again
+    setCropMode(false);
+  }
 });
 
 function toggleBefore() {
@@ -203,10 +251,11 @@ async function openDocument() {
     return;
   }
   window.magenta.reportDocumentOpened(file.id);
-  const { developSettings, problem } = readSidecar(prepared.edits);
+  const { developSettings, crop, problem } = readSidecar(prepared.edits, photo);
   if (problem) window.magenta.reportEditsUnreadable(problem);
   const replaced = currentDocument;
-  currentDocument = { name: file.name, photo, developSettings, cameraInfo: file.cameraInfo };
+  currentDocument = { name: file.name, photo, crop, developSettings, cameraInfo: file.cameraInfo };
+  cropBefore = null;
   showDocument();
   // Only now that the Canvas can't draw it any more. exportDocument() frees the one it's exporting.
   if (replaced !== exportingDocument) replaced?.photo.destroy();
@@ -244,8 +293,8 @@ async function exportDocument() {
     if (!chosen) return;
     showExported(null);
     exportButton.textContent = 'Exporting…';
-    const { photo, developSettings } = exportingDocument;
-    const exported = await window.magenta.writeExport(await pipeline.export(photo, developSettings, chosen.type));
+    const { photo, crop, developSettings } = exportingDocument;
+    const exported = await window.magenta.writeExport(await pipeline.export(photo, crop, developSettings, chosen.type));
     if (exported) showExported(exported.name);
   } catch (error) {
     window.magenta.reportExportFailed(error.cause);
@@ -260,7 +309,8 @@ async function exportDocument() {
 async function exportEdits() {
   if (exportEditsButton.disabled) return; // no Document is open, or the save dialog already is
   exportEditsButton.disabled = true;
-  const exported = await window.magenta.exportEdits(sidecarText(currentDocument.developSettings));
+  const { photo, crop, developSettings } = currentDocument;
+  const exported = await window.magenta.exportEdits(sidecarText(developSettings, crop, photo));
   if (exported) showExported(exported.name);
   exportEditsButton.disabled = false;
 }

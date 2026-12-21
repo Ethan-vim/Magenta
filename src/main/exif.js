@@ -203,6 +203,13 @@ function correctExif(original, { width, height }) {
       correct(entries.get(0xa001), 1); // ColorSpace: sRGB
       correct(entries.get(0xa002), width); // PixelXDimension
       correct(entries.get(0xa003), height); // PixelYDimension
+      try {
+        const related = readDirectory(...readNumbers(entries.get(0xa005))).entries;
+        correct(related.get(0x1001), width); // RelatedImageWidth, which Canon writes
+        correct(related.get(0x1002), height); // RelatedImageLength
+      } catch {
+        // No Interoperability directory, or one that can't be read, so it says no size.
+      }
     }
     return exif;
   } catch {

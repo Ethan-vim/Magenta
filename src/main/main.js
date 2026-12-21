@@ -163,7 +163,8 @@ function buildMenu() {
           registerAccelerator: false,
           click: (_item, win) => win?.webContents.send('menu:before'),
         },
-        // No accelerator, as Z on a Mac would then never reach a text box: the renderer handles the key.
+        // No accelerators, as R and Z on a Mac would then never reach a text box: the renderer handles the keys.
+        { id: 'view-crop', label: 'Crop', click: (_item, win) => win?.webContents.send('menu:crop') },
         { id: 'view-zoom', label: 'Switch Between Fit and 100%', click: (_item, win) => win?.webContents.send('menu:zoom') },
         { type: 'separator' },
         { role: 'reload' },

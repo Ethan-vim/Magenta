@@ -61,6 +61,24 @@ test('a missing field is not added', () => {
   assert.deepEqual(insertExif(jpeg, exif), jpegWithExif(jpeg, exif));
 });
 
+test("the size in the Interoperability directory, which some cameras write, is the exported file's too", () => {
+  // Three directories of one, one and three entries: the details, Interoperability, then its index, width and height.
+  const exif = (width, height) =>
+    Buffer.from(
+      'MM\0*\0\0\0\x08' +
+        '\0\x01\x87\x69\0\x04\0\0\0\x01\0\0\0\x1a\0\0\0\0' +
+        '\0\x01\xa0\x05\0\x04\0\0\0\x01\0\0\0\x2c\0\0\0\0' +
+        `\0\x03\0\x01\0\x02\0\0\0\x04R98\0\x10\x01\0\x03\0\0\0\x01${width}\0\0\x10\x02\0\x03\0\0\0\x01${height}\0\0\0\0\0\0`,
+      'latin1',
+    );
+  assert.deepEqual(insertExif(jpeg, exif('\x17\x70', '\x0f\xa0')), jpegWithExif(jpeg, exif('\x01\x90', '\x01\x2c')));
+
+  // One that can't be read says no size, so the rest is kept.
+  const broken = exif('\x17\x70', '\x0f\xa0');
+  broken.writeUInt32BE(5000, 0x1a + 2 + 8);
+  assert.deepEqual(insertExif(jpeg, broken), jpegWithExif(jpeg, broken));
+});
+
 test('without EXIF the file stays as it is', () => {
   assert.deepEqual(insertExif(jpeg, null), jpeg);
   assert.deepEqual(insertExif(png, null), png);
