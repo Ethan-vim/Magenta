@@ -3,10 +3,11 @@ const assert = require('node:assert/strict');
 // sidecar.js is an ES module (the renderer folder is "type": "module"); require() of ESM needs Node 22+.
 const { readSidecar, sidecarText } = require('../../src/renderer/sidecar.js');
 const { defaultDevelopSettings } = require('../../src/renderer/adjustments.js');
+const { flip, straighten, turn, wholePhoto } = require('../../src/renderer/crop.js');
 
 const defaults = defaultDevelopSettings();
 const photo = { width: 400, height: 300 };
-const whole = { x: 0, y: 0, width: 400, height: 300 };
+const whole = wholePhoto(photo);
 const read = (developSettings) => readSidecar(JSON.stringify({ version: 1, developSettings }), photo);
 
 test('the text of a Sidecar reads back as the same Develop settings, curves included', () => {
@@ -67,20 +68,27 @@ test('a Sidecar from a newer version gives the defaults, whatever it holds', () 
 const readCrop = (crop) => readSidecar(JSON.stringify({ version: 2, developSettings: {}, crop }), photo).crop;
 
 test('the text of a Sidecar with a Crop reads back as the same Crop', () => {
-  const crop = { x: 20, y: 10, width: 300, height: 200 };
-  assert.deepEqual(readSidecar(sidecarText(defaults, crop, photo), photo), { developSettings: defaults, crop });
+  const crop = { ...whole, x: 20, y: 10, width: 300, height: 200 };
+  const straightened = straighten(crop, -73, null, photo);
+  // The last is outside the photo it was taken from, as x and y count from before it's straightened.
+  const corner = straighten({ ...whole, x: 380, y: 0, width: 20, height: 20 }, 450, null, photo);
+  for (const each of [crop, straightened, turn(whole, photo), flip(whole, photo), flip(turn(straightened, photo), photo), corner]) {
+    assert.deepEqual(readSidecar(sidecarText(defaults, each, photo), photo), { developSettings: defaults, crop: each });
+  }
 });
 
 test('only a Sidecar with a Crop has version 2, so a Magenta without Crop still opens the others and does not drop a Crop', () => {
   const uncropped = JSON.parse(sidecarText(defaults, whole, photo));
   assert.deepEqual(uncropped, { version: 1, developSettings: defaults });
-  assert.equal(JSON.parse(sidecarText(defaults, { ...whole, width: 399 }, photo)).version, 2);
+  for (const crop of [{ ...whole, width: 399 }, { ...whole, angle: 1 }, turn(whole, photo), flip(whole, photo)]) {
+    assert.equal(JSON.parse(sidecarText(defaults, crop, photo)).version, 2, JSON.stringify(crop));
+  }
 });
 
 test('a Crop that reaches past the photo is cut to it, and one with decimals is rounded', () => {
-  assert.deepEqual(readCrop({ x: -50, y: 100, width: 100, height: 9000 }), { x: 0, y: 100, width: 50, height: 200 });
-  assert.deepEqual(readCrop({ x: 10.4, y: 9.6, width: 100.2, height: 100 }), { x: 10, y: 10, width: 101, height: 100 });
-  assert.deepEqual(readCrop({ x: 399, y: 0, width: 1, height: 1 }), { x: 399, y: 0, width: 1, height: 1 });
+  assert.deepEqual(readCrop({ x: -50, y: 100, width: 100, height: 9000 }), { ...whole, x: 0, y: 100, width: 50, height: 200 });
+  assert.deepEqual(readCrop({ x: 10.4, y: 9.6, width: 100.2, height: 100 }), { ...whole, x: 10, y: 10, width: 101, height: 100 });
+  assert.deepEqual(readCrop({ x: 399, y: 0, width: 1, height: 1 }), { ...whole, x: 399, y: 0, width: 1, height: 1 });
 });
 
 test('a Crop that is no rectangle, or keeps none of the photo, means the whole photo', () => {
@@ -92,4 +100,28 @@ test('a Crop that is no rectangle, or keeps none of the photo, means the whole p
   }
   // JSON reads 1e999 as Infinity.
   assert.deepEqual(readSidecar('{"version": 2, "developSettings": {}, "crop": {"x": -1e999, "y": 0, "width": 1e999, "height": 5}}', photo).crop, whole);
+});
+
+test('a Crop saved before Straighten has no angle, turn or flip, and neither has one with values that are none', () => {
+  const rectangle = { x: 20, y: 10, width: 300, height: 200 };
+  assert.deepEqual(readCrop(rectangle), { ...whole, ...rectangle });
+  for (const [angle, turns, flipped] of [['45', '1', 'true'], [null, null, null], [[45], [1], [true]], [{}, 4, 1], [true, -1, {}], [0.2, 1.5, 0]]) {
+    assert.deepEqual(readCrop({ ...rectangle, angle, turns, flipped }), { ...whole, ...rectangle }, JSON.stringify([angle, turns, flipped]));
+  }
+});
+
+test('an angle out of range is clamped, and one with decimals is rounded', () => {
+  const small = { x: 190, y: 140, width: 20, height: 20 };
+  for (const [angle, expected] of [[9000, 450], [-451, -450], [12.6, 13]]) {
+    assert.deepEqual(readCrop({ ...small, angle }), { ...whole, ...small, angle: expected });
+  }
+});
+
+test('a Crop that reaches out of the straightened or turned photo is moved inside and made smaller', () => {
+  // Turned, the photo is 300 × 400.
+  assert.deepEqual(readCrop({ x: 200, y: 0, width: 200, height: 400, turns: 1 }), { ...whole, x: 200, width: 100, height: 400, turns: 1 });
+  // The whole photo's frame no longer fits once it's straightened: the largest at its shape does. See straighten().
+  assert.deepEqual(readCrop({ ...whole, angle: 100 }), straighten(whole, 100, null, photo));
+  // From an empty corner beside the photo at 45°, straight to the photo's left edge, 185.9 px from its middle.
+  assert.deepEqual(readCrop({ x: -47, y: -97, width: 20, height: 20, angle: 450 }), { ...whole, x: 59, y: 9, width: 20, height: 20, angle: 450 });
 });

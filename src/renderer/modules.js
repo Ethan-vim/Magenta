@@ -60,7 +60,7 @@ export function readLayout(text) {
  * One Adjustment's label, slider and number box, under `heading` if there is one. Calls `onChange` with the new value
  * whenever the user changes it.
  */
-class Slider {
+export class Slider {
   #adjustment;
   #range;
   #box;

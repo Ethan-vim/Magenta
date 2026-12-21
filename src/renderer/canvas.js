@@ -1,4 +1,4 @@
-import { move, ratioOf, resize, wholePhoto } from './crop.js';
+import { move, ratioOf, resize, surrounding } from './crop.js';
 import { fitLevel, photoPixelAt, place, whole, zoomAt, zoomLevel } from './fit.js';
 
 /** Checkerboard square size in CSS px. */
@@ -10,7 +10,7 @@ const CLICK_SLOP = 3;
 /** The most that one scroll event zooms by. A mouse wheel's notch is far bigger than any step of a pinch. */
 const MAX_ZOOM_STEP = 25;
 
-/** How long after its last event a pinch counts as over, in ms. */
+/** How long after its last event a pinch, or straightening, counts as over, in ms. */
 const PINCH_END = 200;
 
 /** How much of the way back to its place is left, one animation frame later, to a photo dragged behind the Crop's frame. */
@@ -43,7 +43,7 @@ export function createCanvas(region, pipeline, onHover, onZoom, onCrop) {
 
   /**
    * The photo on show, its Crop and Develop settings, the shape its frame holds or null outside Crop mode, and `area`, the
-   * part of the photo on show: the Crop, or in Crop mode all of it. Null in the empty state.
+   * part of the photo on show: the Crop, or in Crop mode all of it (see surrounding()). Null in the empty state.
    */
   let shown = null;
   /** Which Clipping to mark on the Document. */
@@ -65,7 +65,7 @@ export function createCanvas(region, pipeline, onHover, onZoom, onCrop) {
   let press = null;
   /** How far the photo is from its place at Fit, in device px: it follows a drag behind the Crop's frame, then slides back. */
   let slide = { x: 0, y: 0 };
-  /** The timer that runs out once the pinch under way is over, or null. */
+  /** The timer that runs out once the pinch or straightening under way is over, or null. */
   let pinching = null;
 
   const fitted = () => fitLevel(shown.area, surfaceSize, devicePixelRatio);
@@ -213,12 +213,17 @@ export function createCanvas(region, pipeline, onHover, onZoom, onCrop) {
     if (!shown || shown.shape) return;
     const step = Math.min(Math.max(deltaY, -MAX_ZOOM_STEP), MAX_ZOOM_STEP);
     const level = zoomLevel(zoom ?? fitted(), Math.exp(-step / 100), fitted());
+    pinched();
+    zoomTo(level === fitted() ? null : level, x, y);
+  }
+
+  /** The size the photo shows at has changed, and may again soon: draws from the full-size Detail copy until it settles. */
+  function pinched() {
     clearTimeout(pinching);
     pinching = setTimeout(() => {
       pinching = null;
       drawSoon();
     }, PINCH_END);
-    zoomTo(level === fitted() ? null : level, x, y);
   }
 
   document.addEventListener('keydown', (event) => {
@@ -248,8 +253,8 @@ export function createCanvas(region, pipeline, onHover, onZoom, onCrop) {
 
   /** Puts the frame around `crop`, with `area` at `rect`, on whole device pixels like the photo. */
   function placeFrame(crop, area, rect) {
-    const across = (x) => (rect.x + Math.round((x / area.width) * rect.w)) / devicePixelRatio;
-    const down = (y) => (rect.y + Math.round((y / area.height) * rect.h)) / devicePixelRatio;
+    const across = (x) => (rect.x + Math.round(((x - area.x) / area.width) * rect.w)) / devicePixelRatio;
+    const down = (y) => (rect.y + Math.round(((y - area.y) / area.height) * rect.h)) / devicePixelRatio;
     const [left, top] = [across(crop.x), down(crop.y)];
     Object.assign(frame.style, {
       left: `${left}px`,
@@ -275,7 +280,7 @@ export function createCanvas(region, pipeline, onHover, onZoom, onCrop) {
      * borrowed: destroy it yourself, after showing the one that replaces it. Another photo or Crop starts at Fit.
      */
     show(photo, crop, developSettings, shape) {
-      const area = shape ? wholePhoto(photo) : crop;
+      const area = shape ? surrounding(crop, photo) : crop;
       const last = shown;
       shown = { photo, crop, developSettings, shape, area };
       emptyState.hidden = true;
@@ -286,6 +291,7 @@ export function createCanvas(region, pipeline, onHover, onZoom, onCrop) {
         release();
         onZoom('Fit');
       }
+      if (photo === last?.photo && crop.angle !== last.crop.angle) pinched();
       if (photo === last?.photo) hover(); // another pixel may be under a still cursor
       drawSoon();
     },

@@ -49,12 +49,28 @@
             </button>
           </div>
           <div class="crop-box" role="group" aria-label="Crop" hidden>
-            <div class="crop-shapes" role="radiogroup" aria-label="Shape"></div>
-            <button type="button" class="toolbar-button" id="crop-swap" aria-label="Swap portrait and landscape" title="Swap portrait and landscape">
-              <svg width="16" height="16" aria-hidden="true"><path d="M1.5 1.5h6v9h-6zM9.5 8.5h5v6h-9v-2" /></svg>
-            </button>
-            <button type="button" class="toolbar-button toolbar-text" id="crop-reset">Reset</button>
-            <button type="button" class="toolbar-button toolbar-text" id="crop-done">Done</button>
+            <div class="crop-turns">
+              <button type="button" class="toolbar-button" id="crop-turn-left" aria-label="Rotate left" title="Rotate left">
+                <svg width="16" height="16" aria-hidden="true"><path d="M2.75 8.5a5.25 5.25 0 1 0 2-4.1M4.5 1v3.75h3.75" /></svg>
+              </button>
+              <button type="button" class="toolbar-button" id="crop-turn-right" aria-label="Rotate right" title="Rotate right">
+                <svg width="16" height="16" aria-hidden="true"><path d="M13.25 8.5a5.25 5.25 0 1 1-2-4.1M11.5 1v3.75H7.75" /></svg>
+              </button>
+              <button type="button" class="toolbar-button" id="crop-flip-across" aria-label="Flip across" title="Flip across">
+                <svg width="16" height="16" aria-hidden="true"><path d="M8 1v14M5.5 4v8.25h-4zM10.5 4v8.25h4z" /></svg>
+              </button>
+              <button type="button" class="toolbar-button" id="crop-flip-down" aria-label="Flip down" title="Flip down">
+                <svg width="16" height="16" aria-hidden="true"><path d="M1 8h14M4 5.5h8.25v-4zM4 10.5h8.25v4z" /></svg>
+              </button>
+            </div>
+            <div class="crop-frame-tools">
+              <div class="crop-shapes" role="radiogroup" aria-label="Shape"></div>
+              <button type="button" class="toolbar-button" id="crop-swap" aria-label="Swap portrait and landscape" title="Swap portrait and landscape">
+                <svg width="16" height="16" aria-hidden="true"><path d="M1.5 1.5h6v9h-6zM9.5 8.5h5v6h-9v-2" /></svg>
+              </button>
+              <button type="button" class="toolbar-button toolbar-text" id="crop-reset">Reset</button>
+              <button type="button" class="toolbar-button toolbar-text" id="crop-done">Done</button>
+            </div>
           </div>
           <button type="button" class="toolbar-button toolbar-text" id="zoom" title="Switch between Fit and 100% (Z), or scroll here to zoom" disabled>Fit</button>
         </section>

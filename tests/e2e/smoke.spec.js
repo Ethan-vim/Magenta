@@ -608,7 +608,7 @@ async function openPatches() {
 
 test('the Adjustments are disabled and skipped by Tab until a Document is open', async () => {
   // Each says only what its heading doesn't: "Amount" under Vignette. Its slider and number box have the full name.
-  await expect(page.locator('.adjustment label')).toHaveText(Object.keys(defaults).map((label) => label.replace(/^(Sharpening|Noise Reduction|Vignette|Grain) /, '')));
+  await expect(page.locator('.inspector .adjustment label')).toHaveText(Object.keys(defaults).map((label) => label.replace(/^(Sharpening|Noise Reduction|Vignette|Grain) /, '')));
   for (const label of Object.keys(defaults)) {
     await expandModuleOf(label);
     await expect(slider(label)).toBeDisabled();
@@ -902,7 +902,7 @@ test("dragging the Inspector's edge resizes it and its sliders, from 280px up to
 
   await dragInspectorEdge(400);
   expect(await inspectorWidth()).toBe(280);
-  for (const row of await page.locator('.adjustment').all()) expect((await row.boundingBox()).height).toBeLessThan(26);
+  for (const row of await page.locator('.inspector .adjustment').all()) expect((await row.boundingBox()).height).toBeLessThan(26);
 
   await dragInspectorEdge(-1000);
   expect((await page.locator('.canvas').boundingBox()).width).toBe(400);
@@ -2674,7 +2674,7 @@ test('in the smallest window the Histogram fits, the Adjustments scroll, and Exp
   for (const name of curveTabs) await expect(curveTab(name)).toBeInViewport({ ratio: 1 });
   await slider('Saturation').scrollIntoViewIfNeeded();
   // Every Adjustment is one line of text, with its label, slider and number box side by side.
-  for (const row of await page.locator('.adjustment').all()) expect((await row.boundingBox()).height).toBeLessThan(26);
+  for (const row of await page.locator('.inspector .adjustment').all()) expect((await row.boundingBox()).height).toBeLessThan(26);
 
   await expect(histogram()).toBeInViewport({ ratio: 1 });
   for (const name of histogramTabs) await expect(histogramTab(name)).toBeInViewport({ ratio: 1 });
@@ -2860,6 +2860,109 @@ test('the Histogram counts every pixel at the level an exported PNG has it', asy
     return [[red, green, blue].map((counts) => [...counts]), levels];
   }, photo);
   expect(counted).toEqual(exported);
+});
+
+// The page's own pipeline with every Adjustment changed, on a noisy photo with see-through pixels, for `inPage` to use.
+const withPipeline = (inPage) => page.evaluate(`(async () => {
+  const { createPipeline } = await import('./pipeline.js');
+  const { ADJUSTMENTS, defaultDevelopSettings } = await import('./adjustments.js');
+  const { flip, straighten, turn, wholePhoto } = await import('./crop.js');
+  const pipeline = await createPipeline();
+  const load = async (width, height) => {
+    const context = new OffscreenCanvas(width, height).getContext('2d');
+    const image = context.createImageData(width, height);
+    let seed = 1;
+    for (let i = 0; i < image.data.length; i++) {
+      seed = (seed * 48271) % 2147483647;
+      image.data[i] = i % 4 < 3 || seed % 3 === 0 ? seed >> 8 : 255; // a third of the pixels are see-through
+    }
+    context.putImageData(image, 0, 0);
+    return pipeline.load(await (await context.canvas.convertToBlob()).arrayBuffer());
+  };
+  const changed = Object.fromEntries(ADJUSTMENTS.map(({ key, min, max }) => [key, Math.round((min + 2 * max) / 3)]));
+  const everything = { ...defaultDevelopSettings(), ...changed, redCurve: [[0, 10], [128, 178], [250, 255]] };
+  const exported = async (photo, crop, settings) => {
+    const bitmap = await createImageBitmap(new Blob([await pipeline.export(photo, crop, settings, 'image/png')]), { premultiplyAlpha: 'none' });
+    const context = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d');
+    context.drawImage(bitmap, 0, 0);
+    return context.getImageData(0, 0, bitmap.width, bitmap.height);
+  };
+  return (${inPage})({ pipeline, load, everything, defaults: defaultDevelopSettings(), exported, flip, straighten, turn, wholePhoto });
+})()`);
+
+test('a straightened, turned and flipped photo has the same pixels in an exported PNG, the Histogram and the RGB readout', async () => {
+  const differences = await withPipeline(async ({ pipeline, load, everything, defaults, exported, flip, straighten, turn, wholePhoto }) => {
+    const found = [];
+    for (const [width, height, readEach] of [[33, 24, true], [900, 601, false]]) {
+      const photo = await load(width, height);
+      for (const angle of [-450, 7, 123]) {
+        for (const settings of [defaults, everything]) {
+          const crop = straighten(flip(turn(wholePhoto(photo), photo), photo), angle, null, photo);
+          const { data } = await exported(photo, crop, settings);
+          const counted = await pipeline.histogram(photo, crop, settings);
+          // By alpha, as the Histogram counts. An opaque pixel's levels are exact in a PNG; a see-through one's can be one off.
+          const opaque = [0, 1, 2].map(() => new Array(256).fill(0));
+          let alpha = 0;
+          for (let i = 0; i < data.length; i += 4) {
+            alpha += data[i + 3];
+            if (data[i + 3] === 255) for (let c = 0; c < 3; c++) opaque[c][data[i + c]]++;
+          }
+          const what = `${width} × ${height} at ${angle}, ${settings === defaults ? 'defaults' : 'everything'}`;
+          const total = Math.round(counted.red.reduce((sum, count) => sum + count, 0) * 255);
+          if (total !== alpha) found.push(`${what}: ${total} counted, ${alpha} exported`);
+          [counted.red, counted.green, counted.blue].forEach((counts, c) => counts.forEach((count, level) => {
+            if (count < opaque[c][level] - 1e-6) found.push(`${what}: channel ${c} level ${level}, ${count} counted of ${opaque[c][level]}`);
+          }));
+          if (!readEach) continue;
+          const read = await Promise.all(Array.from({ length: crop.width * crop.height }, (_, i) => (
+            pipeline.pixel(photo, crop, settings, crop.x + (i % crop.width), crop.y + Math.floor(i / crop.width)))));
+          read.forEach((levels, i) => {
+            const file = [...data.slice(i * 4, i * 4 + 4)];
+            const same = levels[3] === file[3] && (file[3] < 255 || levels.every((level, c) => level === file[c]));
+            if (!same) found.push(`${what}: pixel ${i} is ${levels}, exported ${file}`);
+          });
+        }
+      }
+    }
+    return found.slice(0, 5);
+  });
+  expect(differences).toEqual([]);
+});
+
+test('a turn or a flip only moves the exact pixels, and four turns or two flips give them back', async () => {
+  const differences = await withPipeline(async ({ load, everything, defaults, exported, flip, turn, wholePhoto }) => {
+    const found = [];
+    const photo = await load(61, 40);
+    const [turnIt, flipIt] = [(crop) => turn(crop, photo), (crop) => flip(crop, photo)];
+    // Where the pixel at (x, y) of a photo of this size goes.
+    const turnedTo = (x, y, width, height) => [height - 1 - y, x];
+    const flippedTo = (x, y, width) => [width - 1 - x, y];
+    // Without the noise's see-through pixels, Dehaze and the like would still round alike; with them, a file can be a level off.
+    for (const settings of [defaults, everything]) {
+      for (const [what, ways, places] of [
+        ['a turn', [turnIt], [turnedTo]],
+        ['a flip', [flipIt], [flippedTo]],
+        ['two turns and a flip', [turnIt, turnIt, flipIt], [turnedTo, turnedTo, flippedTo]],
+        ['four turns', [turnIt, turnIt, turnIt, turnIt], []],
+        ['two flips', [flipIt, flipIt], []],
+      ]) {
+        const original = await exported(photo, wholePhoto(photo), settings);
+        const moved = await exported(photo, ways.reduce((crop, way) => way(crop), wholePhoto(photo)), settings);
+        for (let i = 0; i < original.width * original.height; i++) {
+          let [x, y, width, height] = [i % original.width, Math.floor(i / original.width), original.width, original.height];
+          for (const place of places) {
+            [x, y] = place(x, y, width, height);
+            if (place === turnedTo) [width, height] = [height, width];
+          }
+          const levels = (image, at) => [...image.data.slice(at * 4, at * 4 + 4)].join();
+          if (moved.width !== width || moved.height !== height) found.push(`${what}: ${moved.width} × ${moved.height}`);
+          else if (levels(original, i) !== levels(moved, y * width + x)) found.push(`${what}: ${levels(original, i)} became ${levels(moved, y * width + x)}`);
+        }
+      }
+    }
+    return found.slice(0, 5);
+  });
+  expect(differences).toEqual([]);
 });
 
 test('with Noise reduction, the Clipping overlay, the RGB values and the Histogram match the exported PNG', async () => {
@@ -4680,7 +4783,7 @@ test('the Crop is back after a restart, Before keeps it, and only a changed phot
   await dragFrame('se', -100, -100);
   await page.keyboard.press('r');
   await expectSize(200, 200);
-  await expect.poll(async () => (await sidecarOf('patches.png').catch(() => null))?.crop).toEqual({ x: 50, y: 0, width: 200, height: 200 });
+  await expect.poll(async () => (await sidecarOf('patches.png').catch(() => null))?.crop).toEqual({ x: 50, y: 0, width: 200, height: 200, angle: 0, turns: 0, flipped: false });
 
   await enter('Exposure', '1');
   await page.keyboard.press('Tab');
@@ -4764,7 +4867,7 @@ test('with Detail on, dragging the frame does not clean the photo again', async 
   expect(await detailCopies()).toEqual({ made: 0, live: 0 });
 });
 
-test('the Crop box is between Before and the zoom level, or above them in a narrow Toolbar, which stay in place', async () => {
+test('the Crop box is on both sides of Crop and Before, or above them in a narrow Toolbar, which stay in place', async () => {
   await openPatches();
   const buttons = async () => [await cropButton().boundingBox(), await beforeButton().boundingBox(), await zoomButton().boundingBox()];
   const fits = () => toolbar().evaluate((element) => element.scrollWidth <= element.clientWidth);
@@ -4772,9 +4875,12 @@ test('the Crop box is between Before and the zoom level, or above them in a narr
   await page.keyboard.press('r');
   expect(await buttons()).toEqual(outside);
   const [, before, zoom] = outside;
-  const box = await cropBox().boundingBox();
-  expect(box.x).toBeGreaterThan(before.x + before.width);
-  expect(box.x + box.width).toBeLessThanOrEqual(zoom.x);
+  const [turns, frame] = [await page.locator('.crop-turns').boundingBox(), await page.locator('.crop-frame-tools').boundingBox()];
+  const redo = await redoButton().boundingBox();
+  expect(turns.x).toBeGreaterThanOrEqual(redo.x + redo.width);
+  expect(turns.x + turns.width).toBeLessThanOrEqual(outside[0].x);
+  expect(frame.x).toBeGreaterThan(before.x + before.width);
+  expect(frame.x + frame.width).toBeLessThanOrEqual(zoom.x);
   expect((await toolbar().boundingBox()).height).toBe(28);
   await page.keyboard.press('r');
 
@@ -4789,4 +4895,240 @@ test('the Crop box is between Before and the zoom level, or above them in a narr
   expect(above.width).toBe(400);
   // The Canvas makes room for it, and the frame moves with the photo.
   await expect.poll(async () => (await frameEdges()).map(Math.abs)).toEqual([200, 150, 200, 150]);
+});
+
+const cropTool = (name) => cropBox().getByRole('button', { name });
+
+async function straighten(degrees) {
+  await box('Straighten').fill(degrees);
+  await box('Straighten').press('Enter');
+}
+
+test('Straighten turns the photo under a frame that shrinks to stay inside it and grows back, one Step per drag', async () => {
+  await openPatches();
+  await page.keyboard.press('r');
+  await straighten('10');
+  await expect(box('Straighten')).toHaveValue('+10.0');
+  // The largest 4:3 frame: 300 / (400 × sin 10° + 300 × cos 10°) = 0.822 of the photo's sides.
+  const [width, height] = await cropSize();
+  expect(width).toBeGreaterThanOrEqual(328);
+  expect(width).toBeLessThanOrEqual(329);
+  expect(height).toBeGreaterThanOrEqual(246);
+  expect(height).toBeLessThanOrEqual(247);
+  await expect.poll(async () => { const [left, top, right, bottom] = await frameEdges(); return [right - left, bottom - top]; }).toEqual([width, height]);
+  // Turned clockwise, the photo's top edge is lower on the right: 150 px above its middle, 60 px to the side is 10.6 px down.
+  const canvas = await canvasPixel(-215, -165);
+  expectClose(await canvasPixel(60, -149), canvas, 0); // beside the photo is the Canvas's own grey
+  expect(await canvasPixel(-60, -149)).not.toEqual(canvas);
+
+  // Back and forth in one drag: the frame follows the slider, whatever it was on the way.
+  const { x, y, width: length, height: thick } = await slider('Straighten').boundingBox();
+  const at = (degrees) => x + 4 + ((degrees + 45) / 90) * (length - 8); // the thumb is 8 px wide
+  const lines = () => page.locator('.crop-frame').evaluate((frame) => getComputedStyle(frame, '::before').backgroundImage);
+  expect(await lines()).toBe('none');
+  await page.mouse.move(at(10), y + thick / 2);
+  await page.mouse.down();
+  await page.mouse.move(at(-45), y + thick / 2, { steps: 5 });
+  await expect(box('Straighten')).toHaveValue('-45.0');
+  expect(await lines()).toContain('gradient');
+  expect((await cropSize())[0]).toBeLessThan(250);
+  await page.mouse.move(at(0), y + thick / 2, { steps: 5 });
+  await page.mouse.up();
+  expect(await lines()).toBe('none');
+  await expect(box('Straighten')).toHaveValue('0.0');
+  await expectSize(400, 300);
+
+  await undoButton().click();
+  await expectSize(width, height);
+  await expect(box('Straighten')).toHaveValue('+10.0');
+  await undoButton().click();
+  await expectSize(400, 300);
+  await expect(box('Straighten')).toHaveValue('0.0');
+  await expect(undoButton()).toBeDisabled();
+  await redoButton().click();
+  await expectSize(width, height);
+  await page.keyboard.press('Escape'); // from before Crop mode was entered
+  await expectSize(400, 300);
+});
+
+test('what is typed for Straighten leaves Crop mode, Before and zoom alone, and Undo takes back typing or a Step', async () => {
+  await openPatches();
+  await page.keyboard.press('r');
+  await box('Straighten').click();
+  await box('Straighten').press('ControlOrMeta+a');
+  await box('Straighten').pressSequentially('7rz\\');
+  await expect(box('Straighten')).toHaveValue('7rz\\');
+  await expectCropMode(true);
+  await expectBefore(false);
+  await box('Straighten').press('Enter'); // no number, so it's put back
+  await expect(box('Straighten')).toHaveValue('0.0');
+  await expect(undoButton()).toBeDisabled();
+  await straighten('7');
+  await expectCropMode(true);
+  await expect(undoButton()).toBeEnabled();
+  await page.keyboard.press('ControlOrMeta+z'); // the Step, as nothing is being typed any more
+  await expect(box('Straighten')).toHaveValue('0.0');
+  await expectSize(400, 300);
+  await straighten('90');
+  await expect(box('Straighten')).toHaveValue('+45.0');
+});
+
+test('leaving Crop mode from the menu applies what is typed for Straighten, and opening a photo drops it', async () => {
+  const pageErrors = [];
+  page.on('pageerror', (error) => pageErrors.push(error.message));
+  await openPatches();
+  await page.keyboard.press('r');
+  await box('Straighten').fill('7');
+  await clickEdit('view-crop');
+  await expectCropMode(false);
+  await expect(undoButton()).toBeEnabled();
+  await clickEdit('view-crop');
+  await expect(box('Straighten')).toHaveValue('+7.0');
+  await page.keyboard.press('ControlOrMeta+z');
+
+  await box('Straighten').fill('20');
+  await openFile(fixture('patches.png'));
+  await expectCropMode(false);
+  await page.keyboard.press('r');
+  await expect(box('Straighten')).toHaveValue('0.0');
+  await expectSize(400, 300);
+  expect(pageErrors).toEqual([]);
+});
+
+test('the photo turns and flips with its frame, one Step each, and Reset and Esc undo them', async () => {
+  await openPatches(); // grey and white on top, red and blue below
+  const [grey, white, red, blue] = [await greyPatch(), await whitePatch(), await redPatch(), await bluePatch()];
+  // The colours at the top left, top right, bottom left and bottom right.
+  const expectPatches = async (expected) => {
+    await drawn();
+    for (const [i, [dx, dy]] of [[-60, -60], [60, -60], [-60, 60], [60, 60]].entries()) expectClose(await canvasPixel(dx, dy), expected[i], 2);
+  };
+  await page.keyboard.press('r');
+  await expectPatches([grey, white, red, blue]);
+  await cropTool('Rotate right').click();
+  await expectSize(300, 400);
+  await expect.poll(frameEdges).toEqual([-150, -200, 150, 200]);
+  await expectPatches([red, grey, blue, white]);
+  await cropTool('Rotate left').click();
+  await cropTool('Rotate left').click();
+  await expectSize(300, 400);
+  await expectPatches([white, blue, grey, red]);
+  await cropTool('Flip across').click();
+  await expectPatches([blue, white, red, grey]);
+  await cropTool('Flip down').click();
+  await expectPatches([red, grey, blue, white]);
+  for (let i = 0; i < 4; i++) await undoButton().click();
+  await expectPatches([red, grey, blue, white]);
+  await undoButton().click();
+  await expectPatches([grey, white, red, blue]);
+  await expect(undoButton()).toBeDisabled();
+
+  // The frame goes with the part of the photo it keeps.
+  await dragFrame('se', -240, -190); // keeps 160 × 110 of the grey and red
+  await cropTool('Rotate right').click();
+  await expect.poll(frameEdges).toEqual([40, -200, 150, -40]);
+  await cropTool('Flip across').click();
+  await expect.poll(frameEdges).toEqual([-150, -200, -40, -40]);
+  await expectSize(110, 160);
+  await page.keyboard.press('Enter');
+  await expectSize(110, 160);
+
+  await page.keyboard.press('r');
+  await straighten('5');
+  await cropTool('Reset').click();
+  await expectSize(400, 300);
+  await expect(box('Straighten')).toHaveValue('0.0');
+  await expectPatches([grey, white, red, blue]);
+  await page.keyboard.press('Escape');
+  await expectSize(110, 160);
+});
+
+test('a straightened, turned Crop looks the same on the Canvas, in the RGB values and in an Export, and after a restart', async () => {
+  const photo = await writeRotated('portrait.png'); // 300 × 400, as its EXIF turns it
+  await openFile(photo);
+  await enter('Vignette Amount', '-70');
+  await enter('Grain Amount', '40');
+  await enter('Clarity', '40');
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('r');
+  await cropTool('Rotate right').click();
+  await cropTool('Flip down').click();
+  await straighten('-12.3');
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Enter');
+  await expectCropMode(true); // the button that Tab went to was pressed, and turned the photo again
+  await cropTool('Rotate right').click();
+  await cropTool('Done').click();
+  const [width, height] = await cropSize();
+  expect(width).toBeGreaterThan(height);
+  await exportTo(inFolder('exported.png'));
+  const png = await readImage(inFolder('exported.png'));
+  expect(png.size).toEqual([width, height]);
+  const exif = buildExif({ orientation: 1, width, height, colorSpace: 1, thumbnail: false });
+  expect((await fs.readFile(inFolder('exported.png'))).includes(exif)).toBe(true);
+  await zoomButton().click();
+  await expect(zoomButton()).toHaveText('100%');
+
+  // Pixels of the file, corners and photo edges included, and where they are on the Canvas from its middle, in device px.
+  const places = [[0, 0], [width - 1, 0], [0, height - 1], [width - 1, height - 1], [90, 101], [170, 60], [Math.floor(width / 2), 40]];
+  const file = await Promise.all(places.map(([x, y]) => png.pixel(x, y)));
+  const check = async () => {
+    const { drawn: rect, dpr } = await documentLayout();
+    const scale = rect.width / width;
+    for (const [i, [x, y]] of places.entries()) {
+      const [dx, dy] = [((x + 0.5 - width / 2) * scale) / dpr, ((y + 0.5 - height / 2) * scale) / dpr];
+      expectClose(await canvasPixel(dx, dy), file[i], 1);
+      await hover(dx, dy);
+      await expect.poll(readoutValues, `at ${x}, ${y}`).toEqual(percentages(file[i]));
+    }
+  };
+  await check();
+
+  await expect.poll(async () => (await sidecarOf('portrait.png')).crop.angle).toBe(-123);
+  await electronApp.close();
+  await start();
+  await openFile(photo);
+  await expectSize(width, height);
+  await zoomButton().click();
+  await check();
+  await beforeButton().click();
+  await expectBefore(true);
+  await expectSize(width, height);
+});
+
+for (const [original, exported] of [['portrait.jpg', 'exported.jpg'], ['portrait.png', 'exported.png']]) {
+  test(`${original} turned back on its side exports to ${exported} that way, with an EXIF that says so`, async () => {
+    await openFile(await writeRotated(original)); // 300 × 400
+    await page.keyboard.press('r');
+    await cropTool('Rotate left').click();
+    await expectSize(400, 300);
+    await exportTo(inFolder(exported));
+    const file = await readImage(inFolder(exported));
+    expect(file.size).toEqual([400, 300]);
+    const exif = buildExif({ orientation: 1, width: 400, height: 300, colorSpace: 1, thumbnail: false });
+    expect((await fs.readFile(inFolder(exported))).includes(exif)).toBe(true);
+    // Its EXIF turned it clockwise, so this gives back the file it was made from.
+    const upright = await readImage(fixture(original.endsWith('.png') ? 'patches.png' : 'opaque.jpg'));
+    for (const [x, y] of [[50, 50], [350, 50], [50, 250], [350, 250]]) expectClose(await file.pixel(x, y), await upright.pixel(x, y), 3);
+  });
+}
+
+test('with Detail on, dragging Straighten does not clean the photo again until it settles', async () => {
+  await openSpot(); // larger than the Canvas
+  await enter('Sharpening Amount', '80');
+  await page.keyboard.press('Tab');
+  await cropButton().click();
+  await countedColumns();
+  await drawn();
+  await recordDetailCopies();
+  const { x, y, width, height } = await slider('Straighten').boundingBox();
+  await page.mouse.move(x + width / 2, y + height / 2);
+  await page.mouse.down();
+  for (let i = 1; i <= 20; i++) {
+    await page.mouse.move(x + width / 2 + i, y + height / 2);
+    await drawn();
+  }
+  expect((await detailCopies()).made).toBe(0);
+  await page.mouse.up();
+  await expect.poll(async () => (await detailCopies()).made).toBe(1);
 });

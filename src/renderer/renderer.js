@@ -29,7 +29,6 @@ let steps = createSteps();
 
 const inspector = createInspector(document.querySelector('.inspector'), (developSettings, removed) => {
   if (!currentDocument) return; // Modules can be removed before a photo opens
-  typing = false; // the box now shows the applied value, so there is no typing left to undo
   change({ developSettings }, removed);
 });
 
@@ -39,6 +38,7 @@ const cropBox = createCropBox(document.querySelector('.crop-box'), (crop) => cha
 
 /** Changes `edits`, the current Document's Develop settings or its Crop, as part of the current Step. */
 function change(edits, removed) {
+  typing = false; // a number box now shows the applied value, so there is no typing left to undo
   const { developSettings, crop } = currentDocument;
   steps.change({ developSettings, crop }, { developSettings, crop, ...edits }, removed);
   Object.assign(currentDocument, edits);
@@ -182,6 +182,7 @@ window.addEventListener('keydown', (event) => {
 
 function setCropMode(on) {
   if (!currentDocument) return;
+  if (typing) document.activeElement.blur(); // applies what was typed, as from the menu the box is still in use
   cropBefore = on ? currentDocument.crop : null;
   showDocument(beforeButton.ariaPressed === 'true');
   updateToolbar();

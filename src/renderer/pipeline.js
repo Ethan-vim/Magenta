@@ -1,5 +1,6 @@
 // Loads photos onto the GPU and draws them through their Develop settings. The shaders are in develop.wgsl.
 import { ADJUSTMENTS } from './adjustments.js';
+import { toPhoto, turned } from './crop.js';
 import { CURVE_TABLE_SIZE, CURVES, curvesTable, isStraight } from './tone-curve.js';
 
 const PHOTO_FORMAT = 'rgba8unorm-srgb';
@@ -91,9 +92,9 @@ export async function createPipeline() {
   const sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear' });
   // The Uniforms struct in develop.wgsl: the Canvas's 18 numbers (checker colours, visible part, origin, square size,
   // Clipping overlay, sharp pixels), then one per Adjustment, then the photo's width and height, whether the Tone
-  // Curve is on and the Crop, padded to a multiple of 16 bytes.
+  // Curve is on and the Crop's 8, padded to a multiple of 16 bytes.
   const canvasUniformCount = 18;
-  const uniformsSize = Math.ceil((canvasUniformCount + ADJUSTMENTS.length + 7) / 4) * 16;
+  const uniformsSize = Math.ceil((canvasUniformCount + ADJUSTMENTS.length + 11) / 4) * 16;
   const uniforms = device.createBuffer({ size: uniformsSize, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   // The Tone Curve's lookup texture (see curvesTable()), and the curves it was last baked from.
   const toneCurve = device.createTexture({
@@ -176,7 +177,8 @@ export async function createPipeline() {
     const adjustments = ADJUSTMENTS.map(({ key }) => developSettings[key]);
     const curves = Object.fromEntries(CURVES.map(({ key }) => [key, developSettings[key]]));
     const curveOn = !Object.values(curves).every(isStraight);
-    const cropValues = [crop.x, crop.y, crop.width, crop.height];
+    const { width, height } = turned(photo, crop);
+    const cropValues = [2 * crop.x - width, 2 * crop.y - height, crop.width, crop.height, ...toPhoto(crop)];
     const values = [...canvasValues, ...adjustments, photo.width, photo.height, +curveOn, ...cropValues];
     device.queue.writeBuffer(uniforms, 0, new Float32Array(values));
     // Baked only when a curve changes; the queue keeps each submission's table in order with the uniforms.
@@ -389,22 +391,22 @@ export async function createPipeline() {
     },
 
     /**
-     * Draws the part `area` ({ x, y, width, height } in photo pixels) of `photo` into `context` through `developSettings`,
-     * over a checkerboard of `checker.size`-px squares, marking the Clipping that `clippingOverlay` ({ shadows, highlights })
-     * says. What's outside `crop` is darkened and never marked. `rect` ({ x, y, w, h } in device px) is where all of `area`
-     * goes, which may reach past the Canvas. `sharp` shows photo pixels as squares instead of blending them. `pinching`
-     * draws a photo shown smaller from the full-size Detail copy, which the Histogram keeps up to date, as making one for
-     * each size on the way lags.
+     * Draws the part `area` ({ x, y, width, height }, in photo pixels like `crop`) of `photo` into `context` through
+     * `developSettings`, over a checkerboard of `checker.size`-px squares, marking the Clipping that `clippingOverlay`
+     * ({ shadows, highlights }) says. What's outside `crop` is darkened and never marked. `rect` ({ x, y, w, h } in device
+     * px) is where all of `area` goes, which may reach past the Canvas. `sharp` shows photo pixels as squares instead of
+     * blending them. `pinching` draws a photo shown smaller from the full-size Detail copy, which the Histogram keeps up to
+     * date, as making one for each size on the way lags.
      */
     draw(context, photo, crop, developSettings, area, { x, y, w, h }, sharp, checker, clippingOverlay, pinching = false) {
       // Only the part on the Canvas, as the GPU can't draw into a viewport as big as a large photo at 400%.
       const [left, top] = [Math.max(x, 0), Math.max(y, 0)];
       const visibleW = Math.min(x + w, context.canvas.width) - left;
       const visibleH = Math.min(y + h, context.canvas.height) - top;
-      const [scaleX, scaleY] = [area.width / photo.width / w, area.height / photo.height / h];
+      const [scaleX, scaleY] = [area.width / w, area.height / h]; // photo px per device px
       const visible = [
-        area.x / photo.width + (left - x) * scaleX,
-        area.y / photo.height + (top - y) * scaleY,
+        area.x - crop.x + (left - x) * scaleX,
+        area.y - crop.y + (top - y) * scaleY,
         visibleW * scaleX,
         visibleH * scaleY,
       ];
@@ -413,8 +415,9 @@ export async function createPipeline() {
       const target = context.getCurrentTexture().createView({ format: CANVAS_VIEW_FORMAT });
       // The pre-pass at the size shown, but never past the photo's own.
       const fullSize = [photo.width, photo.height];
-      const shownSide = (side, scale) => Math.max(1, Math.min(Math.round(1 / scale), side));
-      const size = pinching ? fullSize : [shownSide(photo.width, scaleX), shownSide(photo.height, scaleY)];
+      const shownSide = (side, scale) => Math.max(1, Math.min(Math.round(side / scale), side));
+      const scales = crop.turns % 2 ? [scaleY, scaleX] : [scaleX, scaleY];
+      const size = pinching ? fullSize : fullSize.map((side, i) => shownSide(side, scales[i]));
       if (size.join() === fullSize.join()) freeDetail(photo, ['shown']); // no longer in use
       renderDocument(develop, photo, crop, developSettings, values, target, size, [left, top, visibleW, visibleH]);
     },
@@ -461,13 +464,13 @@ export async function createPipeline() {
     },
 
     /**
-     * Reads `photo`'s pixel at (x, y), counted from the photo's own corner, through `developSettings`, as an Export of
-     * `crop` writes it. Resolves to its [red, green, blue, alpha] levels, 0 to 255.
+     * Reads the pixel at (x, y), counted like the x and y of `crop`, through `developSettings`, as an Export of `crop`
+     * writes it. Resolves to its [red, green, blue, alpha] levels, 0 to 255.
      */
     // shortcut: a semi-transparent pixel's colour can be a level off the PNG's, which rounds it premultiplied.
     async pixel(photo, crop, developSettings, x, y) {
       const values = new Array(canvasUniformCount).fill(0);
-      values.splice(12, 2, x, y); // the origin: after the two checker colours and the visible part
+      values.splice(12, 2, x - crop.x, y - crop.y); // the origin: after the two checker colours and the visible part
       const read = new Float32Array(await compute(readPixel, photo, crop, developSettings, values, [1, 1], 5, 16));
       return Array.from(read, (value) => Math.round(Math.min(Math.max(value, 0), 1) * 255));
     },
