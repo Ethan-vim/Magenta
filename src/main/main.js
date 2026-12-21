@@ -116,7 +116,31 @@ function buildMenu() {
           : [{ role: 'delete' }, { type: 'separator' }, { role: 'selectAll' }]),
       ],
     },
-    { role: 'viewMenu' },
+    {
+      // The role's own menu, with Before added.
+      role: 'viewMenu',
+      submenu: [
+        {
+          id: 'view-before',
+          label: 'Before',
+          accelerator: '\\',
+          // The renderer handles the key, as it can be typed in a text box and sits elsewhere on some keyboards. On a Mac
+          // the menu only gets the key if the renderer didn't take it.
+          registerAccelerator: false,
+          click: (_item, win) => win?.webContents.send('menu:before'),
+        },
+        { type: 'separator' },
+        { role: 'reload' },
+        { role: 'forceReload' },
+        { role: 'toggleDevTools' },
+        { type: 'separator' },
+        { role: 'resetZoom' },
+        { role: 'zoomIn' },
+        { role: 'zoomOut' },
+        { type: 'separator' },
+        { role: 'togglefullscreen' },
+      ],
+    },
     { role: 'windowMenu' },
   ];
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));

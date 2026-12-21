@@ -11,6 +11,8 @@ const exportStatus = document.getElementById('export-status');
 const revealButton = document.getElementById('reveal-export');
 const undoButton = document.getElementById('undo');
 const redoButton = document.getElementById('redo');
+const beforeButton = document.getElementById('before');
+const beforeLabel = document.getElementById('before-label');
 const isMac = navigator.userAgent.includes('Mac');
 
 /** @type {{ name: string, photo: import('./pipeline.js').Photo, developSettings: Record<string, number>, cameraInfo: object } | null} */
@@ -40,9 +42,12 @@ const canvasReady = createPipeline().then((created) => {
   } else inspectorPlaceholder.hidden = true;
 });
 
-/** Shows the current Document as it now looks, on the Canvas and in the Histogram. */
-function showDocument() {
-  const { photo, developSettings, cameraInfo } = currentDocument;
+/** Shows the current Document on the Canvas and in the Histogram: as it now looks, or its Before. */
+function showDocument(before = false) {
+  beforeButton.ariaPressed = String(before);
+  beforeLabel.hidden = !before;
+  const { photo, cameraInfo } = currentDocument;
+  const developSettings = before ? defaultDevelopSettings() : currentDocument.developSettings;
   canvas.show(photo, developSettings);
   histogram.show(photo, developSettings, cameraInfo);
 }
@@ -61,9 +66,11 @@ exportButton.addEventListener('click', exportDocument);
 window.magenta.onMenuExport(exportDocument);
 revealButton.addEventListener('click', () => window.magenta.revealExport());
 
+const isTextBox = (element) => element.matches('input[type="text"], input[type="search"]');
+
 /** Whether the user is typing in a text box, so there is text to undo rather than a Step. */
 let typing = false;
-window.addEventListener('input', (event) => (typing = event.target.matches('input[type="text"], input[type="search"]')));
+window.addEventListener('input', (event) => (typing = isTextBox(event.target)));
 window.addEventListener('focusout', () => (typing = false));
 window.addEventListener('change', (event) => {
   if (event.target.type === 'text') typing = false; // applied, or put back if it was no number
@@ -86,6 +93,7 @@ window.addEventListener('keydown', (event) => {
 function updateToolbar() {
   undoButton.disabled = !steps.canUndo();
   redoButton.disabled = !steps.canRedo();
+  beforeButton.disabled = !currentDocument;
 }
 
 function undo() {
@@ -124,6 +132,19 @@ window.addEventListener('keydown', (event) => {
   event.preventDefault(); // or the menu, or the text box, does it as well
   if (key === 'y' || event.shiftKey) redo();
   else undo();
+});
+
+function toggleBefore() {
+  if (currentDocument) showDocument(beforeButton.ariaPressed === 'false');
+}
+
+beforeButton.addEventListener('click', toggleBefore);
+window.magenta.onMenuBefore(toggleBefore);
+window.addEventListener('keydown', (event) => {
+  // The character, as its key differs between keyboards. Alt is allowed, as some need it to type one.
+  if (event.key !== '\\' || event.ctrlKey || event.metaKey || isTextBox(event.target)) return;
+  event.preventDefault(); // or a Mac's menu does it as well
+  if (!event.repeat) toggleBefore();
 });
 
 /** The ID of the newest file received, so a photo that finishes loading after a newer one arrived is dropped. */
