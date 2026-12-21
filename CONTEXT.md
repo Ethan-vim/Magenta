@@ -13,7 +13,7 @@ The left region of the window where the Document is displayed.
 _Avoid_: Viewport, preview, stage
 
 **Inspector**:
-The vertical panel on the right side of the window that holds controls for working on the Document.
+The vertical panel on the right side of the window that holds controls for working on the Document. The user chooses its width, which is part of the app's layout, not of any Document.
 _Avoid_: Adjustments panel, sidebar, properties panel
 
 ### Editing

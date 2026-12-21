@@ -4,6 +4,35 @@ import { SliderModule, ToneCurveModule, addToMain, readLayout, removeFromMain } 
 
 /** Where `localStorage` keeps the Module layout, which is the app's and not a Document's. */
 const LAYOUT_KEY = 'moduleLayout';
+/** Where `localStorage` keeps the Inspector's width in CSS px, once the user has changed it. */
+const WIDTH_KEY = 'inspectorWidth';
+
+/** Lets the user drag the left edge of `container`, the Inspector, to resize it. styles.css sets the limits. */
+function makeResizable(container) {
+  const edge = container.querySelector('.inspector-edge');
+  const setWidth = (width) => container.style.setProperty('--inspector-width', `${width}px`);
+  const saved = parseInt(localStorage.getItem(WIDTH_KEY), 10);
+  if (saved) setWidth(saved);
+
+  /** Where the pointer would be if the Inspector had no width. */
+  let origin;
+  edge.addEventListener('pointerdown', (event) => {
+    if (event.button !== 0) return;
+    edge.setPointerCapture(event.pointerId);
+    origin = event.clientX + container.offsetWidth;
+  });
+  edge.addEventListener('pointermove', (event) => {
+    if (!edge.hasPointerCapture(event.pointerId)) return;
+    setWidth(origin - event.clientX);
+    const width = container.offsetWidth; // within the limits, however far the pointer is
+    setWidth(width);
+    localStorage.setItem(WIDTH_KEY, width);
+  });
+  edge.addEventListener('dblclick', () => {
+    container.style.removeProperty('--inspector-width');
+    localStorage.removeItem(WIDTH_KEY);
+  });
+}
 
 /**
  * Runs the Main and Modules tabs in `container`, the Inspector: Main shows the Modules the user has added, and the Module
@@ -103,6 +132,7 @@ export function createInspector(container, onChange) {
     noMatch.textContent = entries.every(({ row }) => row.hidden) ? 'No Modules match' : '';
   });
   showMain();
+  makeResizable(container);
 
   return {
     /** Shows a newly opened Document's Develop settings, and lets the user change them. */

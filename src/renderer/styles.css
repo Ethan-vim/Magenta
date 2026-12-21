@@ -29,7 +29,7 @@
   --tone-curve-histogram-green: #2a4a2a;
   --tone-curve-histogram-blue: #30306c;
 
-  --inspector-width: 320px;
+  --inspector-width: 330px;
   --radius: 3px;
 
   color-scheme: dark;
@@ -157,7 +157,8 @@ kbd {
 }
 
 .inspector {
-  flex: 0 0 var(--inspector-width);
+  position: relative;
+  flex: 0 0 clamp(280px, var(--inspector-width), 100vw - 400px); /* leaves the Canvas at least 400px */
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -165,13 +166,37 @@ kbd {
   background: var(--inspector-bg);
 }
 
+/* Dragged to resize the Inspector. Lies over its left border, and is wider so it's easy to grab. */
+.inspector-edge {
+  position: absolute;
+  inset: 0 auto 0 -5px;
+  width: 8px;
+  cursor: col-resize;
+  touch-action: none;
+}
+
 .inspector-scroll {
   flex: 1;
   min-height: 0;
-  padding: 8px;
+  padding: 8px 0 8px 8px; /* the scrollbar's gutter is the right-hand 8px */
   overflow-y: auto;
   scrollbar-gutter: stable; /* so collapsing Modules doesn't widen them */
   container-type: size; /* for the Tone Curve's graph */
+}
+
+.inspector-scroll::-webkit-scrollbar {
+  width: 8px;
+}
+
+/* 4px wide, as the transparent border isn't painted, but the whole 8px can be dragged. */
+.inspector-scroll::-webkit-scrollbar-thumb {
+  border: 2px solid transparent;
+  border-radius: 4px;
+  background: var(--border) content-box;
+}
+
+.inspector-scroll::-webkit-scrollbar-thumb:hover {
+  background-color: var(--text-muted);
 }
 
 .inspector-title {
@@ -305,7 +330,7 @@ kbd {
 
 #module-search:focus {
   outline: 2px solid var(--text);
-  outline-offset: 2px;
+  outline-offset: -2px; /* inside, or the scroll area cuts off its right side */
 }
 
 .library {
