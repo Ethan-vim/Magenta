@@ -42,7 +42,13 @@ test.afterEach(async () => {
 });
 
 // The native file dialog can't be driven by Playwright, so make it return `filePath` (null = cancel).
+// A fixture opens as a new copy, so its edits aren't saved next to the fixture, or seen by a later open.
 async function stubOpenDialog(filePath) {
+  if (filePath && path.dirname(filePath) === fixture('')) {
+    const copy = path.join(await fs.mkdtemp(path.join(userData, 'photo-')), path.basename(filePath));
+    await fs.copyFile(filePath, copy).catch(() => {}); // missing.png stays missing
+    filePath = copy;
+  }
   await electronApp.evaluate(({ dialog }, filePath) => {
     dialog.showOpenDialog = async () =>
       filePath ? { canceled: false, filePaths: [filePath] } : { canceled: true, filePaths: [] };
@@ -2475,7 +2481,7 @@ async function finishExport() {
   await page.evaluate(release);
 }
 
-const exportButton = () => page.getByRole('button', { name: /^Export/ });
+const exportButton = () => page.getByRole('button', { name: /^Export(ing…)?$/ });
 const exportStatus = () => page.getByRole('status');
 const revealButton = () => page.getByRole('button', { name: /^Show in/ });
 
@@ -3549,4 +3555,780 @@ test('the \\ key switches Before by the character it types, once when held, and 
   await searchBox().press('\\');
   await expect(searchBox()).toHaveValue('\\');
   await expectBefore(false);
+});
+
+// Zoom and pan
+
+const zoomButton = () => toolbar().getByRole('button', { name: /^(Fit|\d+%)$/ });
+
+// Where photo pixel (x, y) of a photo of `size` is at Fit, as an offset in CSS px from the Canvas's centre.
+async function atFit([x, y], size) {
+  const box = await page.locator('#document-canvas').boundingBox();
+  const scale = Math.min(box.width / size[0], box.height / size[1], 1);
+  return [(x - size[0] / 2) * scale, (y - size[1] / 2) * scale];
+}
+
+// The bounds, in device px from the Canvas's top left, of what shows in pure red, or null: { x, y, width, height, count }.
+async function redArea() {
+  await shootCanvas();
+  return page.evaluate(() => {
+    const { width, height } = canvasShot.canvas;
+    const { data } = canvasShot.getImageData(0, 0, width, height);
+    let [left, top, right, bottom, count] = [Infinity, Infinity, -1, -1, 0];
+    for (let i = 0; i < data.length; i += 4) {
+      if (data[i] !== 255 || data[i + 1] !== 0 || data[i + 2] !== 0) continue;
+      const [x, y] = [(i / 4) % width, Math.floor(i / 4 / width)];
+      [left, top, right, bottom] = [Math.min(left, x), Math.min(top, y), Math.max(right, x), Math.max(bottom, y)];
+      count++;
+    }
+    return count === 0 ? null : { x: left, y: top, width: right - left + 1, height: bottom - top + 1, count };
+  });
+}
+
+// A 3000×2000 grey photo with one red square, 40×40 with its top left at (700, 500).
+const SPOT_SIZE = [3000, 2000];
+const SPOT = [720, 520]; // the square's middle
+async function openSpot(name = 'spot.png') {
+  await openDrawn(name, [[0, 0, ...SPOT_SIZE, '#808080'], [700, 500, 40, 40, '#ff0000']], SPOT_SIZE);
+}
+
+// `point`, an offset in CSS px from the Canvas's centre, in device px from its top left.
+async function devicePoint([dx, dy]) {
+  const { width, height } = await page.locator('#document-canvas').boundingBox();
+  const dpr = await page.evaluate(() => devicePixelRatio);
+  return [(width / 2 + dx) * dpr, (height / 2 + dy) * dpr];
+}
+
+// The red square is drawn `size` device px big, with its middle at `point` (see devicePoint()).
+async function expectSpotAt(point, size) {
+  const [x, y] = await devicePoint(point);
+  await expect.poll(async () => (await redArea())?.width).toBe(size);
+  const area = await redArea();
+  expect(area).toMatchObject({ width: size, height: size, count: size * size });
+  expect(Math.abs(area.x + size / 2 - x)).toBeLessThanOrEqual(size / 40 + 1); // a photo pixel, and rounding
+  expect(Math.abs(area.y + size / 2 - y)).toBeLessThanOrEqual(size / 40 + 1);
+}
+
+test('a click on the photo zooms to 100% there, one photo pixel per screen pixel, and another click goes back to Fit', async () => {
+  await expect(zoomButton()).toBeDisabled();
+  await openSpot();
+  await expect(zoomButton()).toHaveText('Fit');
+  const fitted = await redArea();
+
+  const spot = await atFit(SPOT, SPOT_SIZE);
+  await hover(...spot);
+  await page.mouse.down();
+  await page.mouse.up();
+  await expect(zoomButton()).toHaveText('100%');
+  await expectSpotAt(spot, 40);
+
+  await page.mouse.down();
+  await page.mouse.up();
+  await expect(zoomButton()).toHaveText('Fit');
+  await expect.poll(redArea).toEqual(fitted);
+
+  // Beside the photo a click does nothing.
+  await openFile(fixture('patches.png'));
+  await hover(-250, 0);
+  await page.mouse.down();
+  await page.mouse.up();
+  await expect(zoomButton()).toHaveText('Fit');
+});
+
+test('at 100% the 1 px columns of a photo each cover exactly one screen pixel', async () => {
+  await openFile(fixture('stripes.png'));
+  await zoomButton().click();
+  await expect(zoomButton()).toHaveText('100%');
+
+  await expect.poll(async () => (await rowRuns(-190, 190)).runs[1].length).toBe(1);
+  const { dpr, runs } = await rowRuns(-190, 190);
+  expect(runs.length).toBe(380 * dpr);
+  expect(new Set(runs.map(({ rgba }) => rgba.join()))).toEqual(new Set(['0,0,0,255', '255,255,255,255']));
+});
+
+// Presses the mouse at `from`, offsets in CSS px from the Canvas's centre, and lets go at `to`.
+async function drag(from, to) {
+  const box = await page.locator('#document-canvas').boundingBox();
+  await hover(...from);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width / 2 + to[0], box.y + box.height / 2 + to[1], { steps: 5 });
+  await page.mouse.up();
+}
+
+test('a drag pans the photo, no further than its edge, and is not a click', async () => {
+  await openSpot();
+  const spot = await atFit(SPOT, SPOT_SIZE);
+  await drag(spot, [spot[0] + 50, spot[1] + 30]);
+  await expect(zoomButton()).toHaveText('Fit');
+
+  await hover(...spot);
+  await page.keyboard.press('z');
+  await expectSpotAt(spot, 40);
+  const [dx, dy] = [spot[0] + 60, spot[1] - 40];
+  await drag(spot, [dx, dy]);
+  await expectSpotAt([dx, dy], 40);
+  await expect(zoomButton()).toHaveText('100%');
+
+  // Past the window's edge, the photo's top left corner stops at the Canvas's.
+  await drag([dx, dy], [dx + 3000, dy + 3000]);
+  await expect.poll(redArea).toEqual({ x: 700, y: 500, width: 40, height: 40, count: 1600 });
+  await expect(zoomButton()).toHaveText('100%');
+});
+
+// Scrolls over the point under the cursor with Ctrl held, as a pinch arrives, until the zoom level reads `level`.
+async function pinchTo(level, deltaY) {
+  await page.keyboard.down('Control');
+  for (let i = 0; i < 100 && (await zoomButton().textContent()) !== level; i++) await page.mouse.wheel(0, deltaY);
+  await page.keyboard.up('Control');
+  await expect(zoomButton()).toHaveText(level);
+}
+
+test('pinching or Ctrl+scrolling zooms up to 400% and back to Fit around the cursor, and plain scrolling pans', async () => {
+  await openSpot();
+  const fitted = await redArea();
+  const spot = await atFit(SPOT, SPOT_SIZE);
+  await hover(...spot);
+
+  // Not from Fit: there the photo's height still fits the Canvas, so it stays centred rather than under the cursor.
+  await page.keyboard.press('z');
+  await expectSpotAt(spot, 40);
+  await pinchTo('400%', -7);
+  await expectSpotAt(spot, 160);
+
+  await page.mouse.wheel(30, 50);
+  await expectSpotAt([spot[0] - 30, spot[1] - 50], 160);
+  await page.mouse.wheel(-30, -50);
+  await expectSpotAt(spot, 160);
+
+  await pinchTo('Fit', 7);
+  await expect.poll(redArea).toEqual(fitted);
+
+  // Over the Inspector, scrolling still scrolls it.
+  await changeWindow({ size: [1000, 500] });
+  const panel = await page.locator('#main-panel').boundingBox();
+  await page.mouse.move(panel.x + 50, panel.y + 50);
+  await page.mouse.wheel(0, 100);
+  await expect.poll(() => page.locator('#main-panel').evaluate((element) => element.scrollTop)).toBe(100);
+  await expect(zoomButton()).toHaveText('Fit');
+});
+
+test('scrolling over the zoom button zooms at the centre, up to go in and down to go out, and it still clicks', async () => {
+  await openDrawn('middle.png', [[0, 0, ...SPOT_SIZE, '#808080'], [1480, 980, 40, 40, '#ff0000']], SPOT_SIZE);
+  await zoomButton().hover();
+  const scrollTo = async (level, deltaY) => {
+    for (let i = 0; i < 100 && (await zoomButton().textContent()) !== level; i++) await page.mouse.wheel(0, deltaY);
+    await expect(zoomButton()).toHaveText(level);
+  };
+  await scrollTo('400%', -100);
+  await expectSpotAt([0, 0], 160);
+  await scrollTo('Fit', 100);
+  await zoomButton().click();
+  await expect(zoomButton()).toHaveText('100%');
+  await expectSpotAt([0, 0], 40);
+  await zoomButton().click();
+  await expect(zoomButton()).toHaveText('Fit');
+});
+
+test('Z zooms at the cursor, or at the centre like the button and the menu item, but only types in a text box', async () => {
+  await openSpot();
+  const spot = await atFit(SPOT, SPOT_SIZE);
+  await hover(...spot);
+  await page.keyboard.press('z');
+  await expectSpotAt(spot, 40);
+  await page.keyboard.press('z');
+  await expect(zoomButton()).toHaveText('Fit');
+
+  // The photo's middle, (1500, 1000), in the Canvas's.
+  const dpr = await page.evaluate(() => devicePixelRatio);
+  const centred = [(SPOT[0] - 1500) / dpr, (SPOT[1] - 1000) / dpr];
+  await undoButton().hover({ force: true }); // off the Canvas
+  await page.keyboard.press('z');
+  await expectSpotAt(centred, 40);
+  await zoomButton().click();
+  await expect(zoomButton()).toHaveText('Fit');
+  await zoomButton().click();
+  await expectSpotAt(centred, 40);
+  await clickEdit('view-zoom');
+  await expect(zoomButton()).toHaveText('Fit');
+  await clickEdit('view-zoom');
+  await expectSpotAt(centred, 40);
+
+  await enter('Exposure', '1');
+  await box('Exposure').selectText();
+  await box('Exposure').pressSequentially('z');
+  await expect(box('Exposure')).toHaveValue('z');
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect(zoomButton()).toHaveText('100%');
+
+  await openSpot('another.png');
+  await expect(zoomButton()).toHaveText('Fit');
+});
+
+test('resizing the window while zoomed keeps the middle in the middle, and goes to Fit once the photo would fall short of it', async () => {
+  await openDrawn('middle.png', [[0, 0, ...SPOT_SIZE, '#808080'], [1480, 980, 40, 40, '#ff0000']], SPOT_SIZE);
+  await zoomButton().click();
+  await expectSpotAt([0, 0], 40);
+  await changeWindow({ size: [900, 550] });
+  await expectSpotAt([0, 0], 40);
+
+  await zoomButton().click();
+  await expect(zoomButton()).toHaveText('Fit');
+  await hover(0, 0);
+  await page.keyboard.down('Control');
+  await page.mouse.wheel(0, -5);
+  await page.keyboard.up('Control');
+  await expect(zoomButton()).toHaveText(/%/);
+  await changeWindow({ size: [1200, 800] });
+  await expect(zoomButton()).toHaveText('Fit');
+});
+
+test('at 400% the far end of a 6000 px wide photo is drawn, read out and marked at the right pixel', async () => {
+  // One white pixel at (5990, 200) on grey.
+  const size = [6000, 400];
+  await openDrawn('wide.png', [[0, 0, ...size, '#808080'], [5990, 200, 1, 1, '#ffffff']], size);
+  await page.keyboard.press('k');
+  await hover(0, 0);
+  await pinchTo('400%', -20);
+  await page.mouse.wheel(15000, 0); // to the photo's right edge
+
+  const canvas = await page.evaluate(() => {
+    const { width, height } = document.getElementById('document-canvas');
+    return { width, height, dpr: devicePixelRatio };
+  });
+  await expect.poll(async () => (await redArea())?.x).toBe(canvas.width - 40);
+  const area = await redArea();
+  expect(area).toMatchObject({ width: 4, height: 4, count: 16 });
+  // Its corners, and just outside each.
+  const at = (x, y) => hover((x + 0.5 - canvas.width / 2) / canvas.dpr, (y + 0.5 - canvas.height / 2) / canvas.dpr);
+  for (const [x, y, value] of [[0, 0, '100.0'], [-1, 0, '50.2'], [0, -1, '50.2'], [3, 3, '100.0'], [4, 3, '50.2'], [3, 4, '50.2']]) {
+    await at(area.x + x, area.y + y);
+    await expect.poll(readoutValues, `at ${x}, ${y}`).toEqual([value, value, value]);
+  }
+});
+
+test('zoomed in, every pixel looks as it does in an Export, with the Adjustments that depend on its place', async () => {
+  // Straight from the pipeline, as a screenshot shifts some colours by a few levels.
+  const photo = (await fs.readFile(fixture('large.jpg'))).toString('base64');
+  const differences = await page.evaluate(async (base64) => {
+    const { createPipeline } = await import('./pipeline.js');
+    const { defaultDevelopSettings } = await import('./adjustments.js');
+    const pipeline = await createPipeline();
+    const photo = await pipeline.load(Uint8Array.from(atob(base64), (c) => c.charCodeAt(0)));
+    const developSettings = { ...defaultDevelopSettings(), shadows: 40, texture: 60, clarity: 40, dehaze: 30, vignetteAmount: -60, grainAmount: 30, noiseReductionLuminance: 60, sharpeningAmount: 80 };
+    const read = (image) => {
+      const context = new OffscreenCanvas(image.width, image.height).getContext('2d');
+      context.drawImage(image, 0, 0);
+      return context.getImageData(0, 0, image.width, image.height);
+    };
+    // The part of the photo, enlarged by `level`, that a `width` × `height` Canvas shows from (x, y) on.
+    const shown = (level, x, y, width, height) => {
+      const surface = new OffscreenCanvas(width, height);
+      const rect = { x: -x, y: -y, w: 1600 * level, h: 1200 * level };
+      const checker = { light: '#565656', dark: '#303030', size: 16 };
+      pipeline.draw(pipeline.configure(surface), photo, developSettings, rect, level >= 1, checker, { shadows: false, highlights: false });
+      return read(surface);
+    };
+    // The largest between `part` and what `pixelAt` says is at each of its pixels in `whole`.
+    const largestDifference = (part, whole, pixelAt) => {
+      let largest = 0;
+      for (let i = 0; i < part.data.length; i += 4) {
+        const [x, y] = pixelAt((i / 4) % part.width, Math.floor(i / 4 / part.width));
+        for (let c = 0; c < 3; c++) largest = Math.max(largest, Math.abs(part.data[i + c] - whole.data[(y * whole.width + x) * 4 + c]));
+      }
+      return largest;
+    };
+    const exported = read(await createImageBitmap(new Blob([await pipeline.export(photo, developSettings, 'image/png')])));
+    return {
+      '60%, against all of it at 60%': largestDifference(shown(0.6, 300, 200, 500, 400), shown(0.6, 0, 0, 960, 720), (x, y) => [x + 300, y + 200]),
+      '100%, against the Export': largestDifference(shown(1, 700, 500, 900, 700), exported, (x, y) => [x + 700, y + 500]),
+      '400%, against the Export': largestDifference(shown(4, 5500, 4100, 900, 700), exported, (x, y) => [Math.floor((x + 5500) / 4), Math.floor((y + 4100) / 4)]),
+    };
+  }, photo);
+  for (const [name, difference] of Object.entries(differences)) expect(difference, name).toBeLessThanOrEqual(1); // rounding
+});
+
+// The detail pre-pass's copies
+
+// Records the detail pre-pass's copies from now on, for detailCopies(). The photo must be open already, as opening one makes
+// textures of the same format. To open another after it, give the `width` of the copies to record.
+async function recordDetailCopies(width) {
+  await page.evaluate((width) => {
+    globalThis.detailCopies = [];
+    const createTexture = GPUDevice.prototype.createTexture;
+    GPUDevice.prototype.createTexture = function (descriptor) {
+      const texture = createTexture.call(this, descriptor);
+      if (descriptor.format !== 'rgba16float' || (width && texture.width !== width)) return texture;
+      const copy = { live: true };
+      detailCopies.push(copy);
+      texture.destroy = () => {
+        copy.live = false;
+        GPUTexture.prototype.destroy.call(texture);
+      };
+      return texture;
+    };
+  }, width);
+}
+
+// Waits until what was asked for so far is on its way to the GPU.
+const drawn = () => page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+
+// How many copies were made, and how many of them still take up memory.
+const detailCopies = () => page.evaluate(() => ({ made: detailCopies.length, live: detailCopies.filter(({ live }) => live).length }));
+
+test('with Detail on, the photo is cleaned again only when a Detail setting changes, and the copy goes with the photo', async () => {
+  await openFile(fixture('large.jpg'));
+  await zoomButton().click();
+  await recordDetailCopies(1600);
+  await enter('Noise Reduction Luminance', '60');
+  await enter('Sharpening Amount', '80');
+  await drawn();
+  const { made, live } = await detailCopies();
+  expect(made).toBeGreaterThan(0);
+  expect(live).toBe(1);
+
+  const { x, y, width, height } = await exposureSlider().boundingBox();
+  await page.mouse.move(x + width / 2, y + height / 2);
+  await page.mouse.down();
+  await page.mouse.move(x + width * 0.7, y + height / 2, { steps: 10 });
+  await page.mouse.up();
+  await hover(0, 0);
+  await expect(rgbReadout()).toBeVisible();
+  await exportTo(inFolder('exported.png'));
+  expect(await detailCopies()).toEqual({ made, live: 1 });
+
+  await enter('Sharpening Amount', '0');
+  await expect.poll(detailCopies).toEqual({ made: made + 1, live: 1 });
+  await enter('Noise Reduction Luminance', '0');
+  await expect.poll(detailCopies).toEqual({ made: made + 1, live: 0 });
+  await enter('Sharpening Amount', '80');
+  await expect.poll(detailCopies).toEqual({ made: made + 2, live: 1 });
+  await openFile(fixture('patches.png'));
+  await expect.poll(detailCopies).toEqual({ made: made + 2, live: 0 });
+});
+
+test('with Detail on, a pinch cleans the photo again only once it stops, and 100% keeps no copy for a smaller size', async () => {
+  await openSpot(); // larger than the Canvas
+  await recordDetailCopies();
+  await enter('Sharpening Amount', '80');
+  await countedColumns();
+  await expect.poll(detailCopies).toEqual({ made: 2, live: 2 }); // for the Histogram, and for the Canvas at Fit
+
+  await hover(0, 0);
+  await page.keyboard.down('Control');
+  for (let i = 0; i < 10; i++) {
+    await page.mouse.wheel(0, i % 2 ? 1 : -2);
+    await drawn();
+  }
+  await page.keyboard.up('Control');
+  await expect(zoomButton()).toHaveText(/%/);
+  await expect.poll(async () => (await detailCopies()).live).toBe(2);
+  const { made } = await detailCopies();
+  expect(made).toBeLessThan(7); // 3, but a slow computer may take a gap between two events for the end
+
+  await zoomButton().click(); // to Fit
+  await expect.poll(detailCopies).toEqual({ made: made + 1, live: 2 });
+  await zoomButton().click();
+  await expect(zoomButton()).toHaveText('100%');
+  await expect.poll(detailCopies).toEqual({ made: made + 1, live: 1 });
+});
+
+test('an Export with Detail on keeps to its own photo while another of the same size opens', async () => {
+  await openEdge();
+  await enter('Sharpening Amount', '150');
+  await exportTo(inFolder('alone.png'));
+  await stubSaveDialog(inFolder('exported.png'));
+  await holdExport('the save dialog is open');
+  await exportButton().click();
+
+  await openFile(fixture('patches.png'));
+  await enter('Sharpening Amount', '150');
+  await countedColumns();
+  await finishExport();
+
+  await expect(exportStatus()).toHaveText('Exported exported.png');
+  const exported = await readImage(inFolder('exported.png'));
+  expect(await exported.differenceFrom(await readImage(inFolder('alone.png')))).toBe(0);
+});
+
+test('a copy that ran out of graphics memory is made again, not kept', async () => {
+  await openEdge();
+  await recordDetailCopies();
+  // A real shortage can't be caused reliably, so fake the GPU's report of one.
+  await page.evaluate(() => {
+    globalThis.popErrorScope = GPUDevice.prototype.popErrorScope;
+    GPUDevice.prototype.popErrorScope = async () => new GPUOutOfMemoryError('faked by the test');
+  });
+  await enter('Sharpening Amount', '80');
+  await expect.poll(async () => (await detailCopies()).made).toBeGreaterThan(0);
+  await expect.poll(async () => (await detailCopies()).live).toBe(0);
+  const { made } = await detailCopies();
+
+  await page.evaluate(() => (GPUDevice.prototype.popErrorScope = globalThis.popErrorScope));
+  await exportTo(inFolder('exported.png'));
+  expect(await detailCopies()).toEqual({ made: made + 1, live: 1 });
+});
+
+// Sidecar
+const sidecarOf = async (name) => JSON.parse(await fs.readFile(inFolder(`${name}.magenta`), 'utf8'));
+const exposureIn = async (name) => (await sidecarOf(name).catch(() => null))?.developSettings.exposure;
+
+// Writes a Sidecar for the photo `name` in this test's folder: `content` as it is if it's text, or else as Develop settings.
+async function writeSidecar(name, content) {
+  const text = typeof content === 'string' ? content : JSON.stringify({ version: 1, developSettings: content });
+  await fs.writeFile(inFolder(`${name}.magenta`), text);
+}
+
+// Replaces the native question dialogs with one that records each question in `questions` and picks the button `answer`.
+async function stubQuestions(answer) {
+  await electronApp.evaluate(({ dialog }, answer) => {
+    globalThis.questions = [];
+    dialog.showMessageBox = async (_win, options) => {
+      globalThis.questions.push(options.message);
+      return { response: options.buttons.indexOf(answer) };
+    };
+  }, answer);
+}
+const questions = () => electronApp.evaluate(() => globalThis.questions);
+
+const clickClose = () => electronApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close());
+const clickQuit = () => electronApp.evaluate(({ app }) => void setImmediate(() => app.quit()));
+
+test('edits, curves included, save by themselves and are back after opening another photo and after a restart', async () => {
+  const photo = await copyFixture('patches.png');
+  const bytes = await fs.readFile(photo);
+  await openFile(photo);
+  const straight = await greyPatch();
+  await enter('Exposure', '-1');
+  await changePointCurve();
+  const [point, grey] = [await pointLevels(2), await greyPatch()];
+  expect(grey).not.toEqual(straight);
+  await expect.poll(async () => (await sidecarOf('patches.png').catch(() => null))?.developSettings.pointCurve[1]).toEqual(point);
+
+  const expectEdits = async () => {
+    await expect(exposureBox()).toHaveValue('-1.00');
+    expect(await pointLevels(2)).toEqual(point);
+    await expect.poll(greyPatch).toEqual(grey);
+  };
+  await openFile(await copyFixture('opaque.jpg'));
+  await expect(exposureBox()).toHaveValue('0.00');
+  await openFile(photo);
+  await expectEdits();
+  await expect(undoButton()).toBeDisabled();
+
+  await electronApp.close();
+  await start();
+  await openFile(photo);
+  await expectEdits();
+  expect(await fs.readFile(photo)).toEqual(bytes);
+  expect(await filesInFolder()).toEqual(['opaque.jpg', 'patches.png', 'patches.png.magenta']);
+});
+
+for (const [how, leave] of [['closing the window', clickClose], ['quitting', clickQuit]]) {
+  test(`${how} straight after a change saves it, also while an earlier save is still running`, async () => {
+    await openFile(await copyFixture('patches.png'));
+    // Every save now takes a while.
+    await electronApp.evaluate(() => {
+      const fs = process.getBuiltinModule('node:fs/promises');
+      const { rename } = fs;
+      fs.rename = async (...args) => {
+        globalThis.saving = true;
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+        return rename(...args);
+      };
+    });
+    await enter('Exposure', '1');
+    await expect.poll(() => electronApp.evaluate(() => globalThis.saving)).toBe(true);
+    await exposureBox().press('ArrowUp');
+    const closed = electronApp.waitForEvent('close');
+    await leave();
+    await closed;
+
+    expect(await exposureIn('patches.png')).toBe(101);
+    expect(await filesInFolder()).toEqual(['patches.png', 'patches.png.magenta']); // no temporary file either
+  });
+}
+
+test('quitting while the page is still busy saves the key press it has not handled yet', async () => {
+  await openFile(await copyFixture('patches.png'));
+  await exposureSlider().focus();
+  await page.evaluate(() => {
+    const block = () => {
+      const end = performance.now() + 800;
+      while (performance.now() < end);
+    };
+    setTimeout(block, 50);
+  });
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  page.keyboard.press('ArrowUp').catch(() => {}); // not awaited, as the page answers only once it's free, if it still can
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  const closed = electronApp.waitForEvent('close');
+  await clickQuit();
+  await closed;
+
+  expect(await exposureIn('patches.png')).toBe(1);
+});
+
+test('quitting works even if the page is frozen for good', async () => {
+  await page.evaluate(() => {
+    const freeze = () => {
+      for (;;);
+    };
+    setTimeout(freeze, 50);
+  });
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  const closed = electronApp.waitForEvent('close', { timeout: 10_000 });
+  await clickQuit();
+  await closed;
+});
+
+test('opening the same photo again, or reloading, straight after a change keeps it', async () => {
+  const photo = await copyFixture('patches.png');
+  await openFile(photo);
+  await enter('Exposure', '1');
+  await clickFileOpen();
+  await expect(undoButton()).toBeDisabled(); // it has opened again
+  await expect(exposureBox()).toHaveValue('+1.00');
+
+  await enter('Exposure', '2');
+  await page.reload();
+  await openFile(photo);
+  await expect(exposureBox()).toHaveValue('+2.00');
+});
+
+test('there is no Sidecar at the defaults, and undoing everything deletes it', async () => {
+  await openFile(await copyFixture('patches.png'));
+  await enter('Exposure', '1');
+  await enter('Contrast', '20');
+  await expect.poll(async () => (await sidecarOf('patches.png').catch(() => null))?.developSettings.contrast).toBe(20);
+
+  await undoButton().click();
+  await expect.poll(async () => (await sidecarOf('patches.png')).developSettings.contrast).toBe(0);
+  await undoButton().click();
+  await expect.poll(filesInFolder).toEqual(['patches.png']);
+  await redoButton().click();
+  await expect.poll(() => exposureIn('patches.png')).toBe(100);
+});
+
+test('a damaged or newer Sidecar is reported and renamed, and the photo opens without edits', async () => {
+  await recordErrorBoxes();
+  const photo = await copyFixture('patches.png');
+  const newer = '{"version": 2, "developSettings": {"exposure": 100}}';
+  const opened = (why, kept) => ({
+    title: "Couldn't read edits",
+    content: `The edits saved for patches.png ${why}, so it opened without them. They were kept as ${kept}.`,
+  });
+  await writeSidecar('patches.png', '{"version": 1, "devel');
+  await openFile(photo);
+  await expect.poll(errorBoxes).toEqual([opened('are damaged', 'patches.png.magenta.bak')]);
+  await expect(exposureBox()).toHaveValue('0.00');
+  await enter('Exposure', '1');
+  await expect.poll(() => exposureIn('patches.png')).toBe(100);
+
+  await writeSidecar('patches.png', newer);
+  await openFile(await copyFixture('opaque.jpg'));
+  await openFile(photo);
+  await expect.poll(async () => (await errorBoxes())[1]).toEqual(opened('were saved by a newer version of Magenta', 'patches.png.magenta-2.bak'));
+  await expect(exposureBox()).toHaveValue('0.00');
+  expect(await filesInFolder()).toEqual(['opaque.jpg', 'patches.png', 'patches.png.magenta-2.bak', 'patches.png.magenta.bak']);
+  expect(await fs.readFile(inFolder('patches.png.magenta.bak'), 'utf8')).toBe('{"version": 1, "devel');
+  expect(await fs.readFile(inFolder('patches.png.magenta-2.bak'), 'utf8')).toBe(newer);
+});
+
+test('a Sidecar with values out of range opens at the limit, and brings a removed Module back to Main', async () => {
+  await removeButton('Effects').click();
+  await removeButton('Detail').click();
+  const photo = await copyFixture('patches.png');
+  await writeSidecar('patches.png', { grainAmount: 700 });
+
+  await openFile(photo);
+
+  await expect(headings()).toHaveText(['Basic', 'Tone Curve', 'Local contrast', 'Effects']);
+  await expect(box('Grain Amount')).toHaveValue('100');
+  await expect(exposureBox()).toHaveValue('0.00');
+});
+
+test('in a read-only folder the user is told once, can keep editing, and is asked before the edits are lost', async () => {
+  test.skip(process.platform === 'win32', 'folders have no read-only mode there');
+  await recordErrorBoxes();
+  await stubQuestions('Cancel');
+  const opaque = await copyFixture('opaque.jpg');
+  await fs.mkdir(inFolder('locked'), { recursive: true });
+  await fs.copyFile(fixture('patches.png'), inFolder('locked/patches.png'));
+  await fs.chmod(inFolder('locked'), 0o555);
+  try {
+    await openFile(inFolder('locked/patches.png'));
+    await enter('Exposure', '1');
+    const told = {
+      title: "Couldn't save edits",
+      content: "Couldn't save your edits to patches.png: you don't have permission to save in that folder. You can keep editing.",
+    };
+    await expect.poll(errorBoxes).toEqual([told]);
+    await enter('Exposure', '2');
+    await page.waitForTimeout(600); // long enough for the next save to fail too
+    expect(await errorBoxes()).toEqual([told]);
+
+    const question = 'Your edits to “patches.png” couldn\'t be saved. Do you want to discard them?';
+    await stubOpenDialog(opaque);
+    for (const [i, leave] of [clickFileOpen, clickClose, clickQuit].entries()) {
+      await leave();
+      await expect.poll(questions).toEqual(Array(i + 1).fill(question));
+      await page.waitForTimeout(300); // long enough for it to have closed all the same
+      await expect(page).toHaveTitle('patches.png — Magenta');
+      await expect(exposureBox()).toHaveValue('+2.00');
+    }
+
+    // Back at the defaults there is nothing to lose.
+    await undoButton().click();
+    await undoButton().click();
+    await openFile(opaque);
+    expect(await questions()).toHaveLength(3);
+
+    await openFile(inFolder('locked/patches.png'));
+    await enter('Exposure', '1');
+    await stubQuestions('Discard edits');
+    await openFile(opaque);
+    await openFile(inFolder('locked/patches.png'));
+    await expect(exposureBox()).toHaveValue('0.00');
+    await enter('Exposure', '1');
+    const closed = electronApp.waitForEvent('close');
+    await clickQuit();
+    await closed;
+    expect(await fs.readdir(inFolder('locked'))).toEqual(['patches.png']);
+  } finally {
+    await fs.chmod(inFolder('locked'), 0o755);
+  }
+});
+
+const exportEditsButton = () => page.getByRole('button', { name: 'Export edits' });
+const downloads = () => electronApp.evaluate(({ app }) => app.getPath('downloads'));
+
+test('Export edits writes a Sidecar that gives a copy of the photo the same look, and says what was exported', async () => {
+  await expect(exportEditsButton()).toBeDisabled();
+  await openFile(await copyFixture('patches.png'));
+  await enter('Exposure', '-1');
+  await changePointCurve();
+  const [point, grey] = [await pointLevels(2), await greyPatch()];
+  const exportedPath = inFolder('copy.png.magenta');
+
+  await stubSaveDialog(exportedPath);
+  await exportEditsButton().click();
+
+  await expect(exportStatus()).toHaveText('Exported copy.png.magenta');
+  expect(await saveDialogCalls()).toEqual([{
+    defaultPath: path.join(await downloads(), 'patches.png.magenta'),
+    filters: [{ name: 'Magenta edits', extensions: ['magenta'] }],
+    properties: ['showOverwriteConfirmation'],
+  }]);
+  await electronApp.evaluate(({ shell }) => (shell.showItemInFolder = (filePath) => (globalThis.revealed = filePath)));
+  await revealButton().click();
+  await expect.poll(() => electronApp.evaluate(() => globalThis.revealed)).toBe(exportedPath);
+
+  await openFile(await copyFixture('patches.png', 'copy.png'));
+  await expect(exportStatus()).toHaveText('');
+  await expect(exposureBox()).toHaveValue('-1.00');
+  expect(await pointLevels(2)).toEqual(point);
+  await expect.poll(greyPatch).toEqual(grey);
+});
+
+test('File → Export Edits… works with nothing changed, adds a missing extension, and tells when it fails', async () => {
+  const item = (use) => electronApp.evaluate(({ Menu, BrowserWindow }, use) => {
+    const { enabled, click } = Menu.getApplicationMenu().getMenuItemById('file-export-edits');
+    if (use) click(null, BrowserWindow.getAllWindows()[0]);
+    return enabled;
+  }, use);
+  expect(await item(false)).toBe(false);
+  await recordErrorBoxes();
+  await stubQuestions('Replace');
+  await openFile(await copyFixture('patches.png'));
+  expect(await item(false)).toBe(true);
+  await fs.writeFile(inFolder('taken.magenta'), 'someone else');
+
+  await stubSaveDialog(inFolder('taken'));
+  await item(true);
+  await expect(exportStatus()).toHaveText('Exported taken.magenta');
+  expect(await questions()).toEqual(['“taken.magenta” already exists. Do you want to replace it?']);
+  expect((await sidecarOf('taken')).developSettings.exposure).toBe(0);
+  expect(await filesInFolder()).toEqual(['patches.png', 'taken.magenta']);
+
+  await stubSaveDialog(null);
+  await item(true);
+  await expect.poll(async () => (await saveDialogCalls()).length).toBe(1);
+  await expect(exportEditsButton()).toBeEnabled();
+  await expect(exportStatus()).toHaveText('Exported taken.magenta'); // cancelled
+
+  await stubSaveDialog(inFolder('missing/edits.magenta'));
+  await exportEditsButton().click();
+  await expect.poll(errorBoxes).toEqual([
+    { title: "Couldn't export edits", content: "Couldn't export the edits to patches.png: something went wrong while writing the file." },
+  ]);
+  await expect(exportEditsButton()).toBeEnabled();
+});
+
+test('the Export and Export edits buttons share one line and fit the narrowest Inspector', async () => {
+  await openPatches();
+  await dragInspectorEdge(1000);
+  expect(await inspectorWidth()).toBe(280);
+  const [first, second] = [await exportButton().boundingBox(), await exportEditsButton().boundingBox()];
+  expect(second.y).toBe(first.y);
+  expect(second.height).toBe(first.height);
+  await stubSaveDialog(inFolder('exported.png'));
+  await holdExport('it is being encoded');
+  await exportButton().click();
+  await expect(exportButton()).toHaveText('Exporting…');
+  expect(await exportButton().boundingBox()).toEqual(first); // the longer text doesn't move anything
+  for (const button of [exportButton(), exportEditsButton()]) {
+    expect(await button.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+  }
+  await finishExport();
+  await expect(exportStatus()).toHaveText('Exported exported.png');
+});
+
+test('a damaged Sidecar in a read-only folder stays as it is, and nothing is asked once a change is undone', async () => {
+  test.skip(process.platform === 'win32', 'folders have no read-only mode there');
+  await recordErrorBoxes();
+  await stubQuestions('Cancel');
+  const opaque = await copyFixture('opaque.jpg');
+  await fs.mkdir(inFolder('locked'), { recursive: true });
+  await fs.copyFile(fixture('patches.png'), inFolder('locked/patches.png'));
+  await writeSidecar('locked/patches.png', 'damaged');
+  await fs.chmod(inFolder('locked'), 0o555);
+  try {
+    await openFile(inFolder('locked/patches.png'));
+    await expect.poll(errorBoxes).toEqual([
+      { title: "Couldn't read edits", content: 'The edits saved for patches.png are damaged, so it opened without them.' },
+    ]);
+    await enter('Exposure', '1');
+    await expect.poll(async () => (await errorBoxes())[1]?.title).toBe("Couldn't save edits");
+    await undoButton().click();
+    await openFile(opaque);
+    expect(await questions()).toEqual([]);
+    expect(await fs.readFile(inFolder('locked/patches.png.magenta'), 'utf8')).toBe('damaged');
+  } finally {
+    await fs.chmod(inFolder('locked'), 0o755);
+  }
+});
+
+test('Before keeps the zoom level and place, and leaves the Sidecar as it is', async () => {
+  await openSpot();
+  await enter('Exposure', '-1');
+  await expect.poll(() => exposureIn('spot.png')).toBe(-100);
+  await page.keyboard.press('Tab'); // out of the box
+  const spot = await atFit(SPOT, SPOT_SIZE);
+  await hover(...spot);
+  await page.mouse.down();
+  await page.mouse.up();
+  await expect(zoomButton()).toHaveText('100%');
+
+  await page.keyboard.press('\\');
+  await expectBefore(true);
+  await expectSpotAt(spot, 40); // in its unedited red
+  await expect(zoomButton()).toHaveText('100%');
+  await page.waitForTimeout(600); // long enough for a save
+  expect(await exposureIn('spot.png')).toBe(-100);
+
+  await page.keyboard.press('\\');
+  await expectBefore(false);
+  await expect.poll(redArea).toBe(null); // darkened again
+  await expect(zoomButton()).toHaveText('100%');
 });

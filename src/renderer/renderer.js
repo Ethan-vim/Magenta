@@ -3,16 +3,19 @@ import { createCanvas } from './canvas.js';
 import { createHistogram } from './histogram.js';
 import { createInspector } from './inspector.js';
 import { createPipeline } from './pipeline.js';
+import { readSidecar, sidecarText } from './sidecar.js';
 import { createSteps } from './steps.js';
 
 const inspectorPlaceholder = document.querySelector('.inspector-placeholder');
 const exportButton = document.getElementById('export');
+const exportEditsButton = document.getElementById('export-edits');
 const exportStatus = document.getElementById('export-status');
 const revealButton = document.getElementById('reveal-export');
 const undoButton = document.getElementById('undo');
 const redoButton = document.getElementById('redo');
 const beforeButton = document.getElementById('before');
 const beforeLabel = document.getElementById('before-label');
+const zoomButton = document.getElementById('zoom');
 const isMac = navigator.userAgent.includes('Mac');
 
 /** @type {{ name: string, photo: import('./pipeline.js').Photo, developSettings: Record<string, number>, cameraInfo: object } | null} */
@@ -28,6 +31,7 @@ const inspector = createInspector(document.querySelector('.inspector'), (develop
   typing = false; // the box now shows the applied value, so there is no typing left to undo
   showDocument();
   updateToolbar();
+  saveEdits();
 });
 
 /** All null until WebGPU has started, and for good if this computer can't run it. */
@@ -36,7 +40,12 @@ let canvas = null;
 let histogram = null;
 const canvasReady = createPipeline().then((created) => {
   pipeline = created;
-  canvas = createCanvas(document.querySelector('.canvas'), pipeline, (pixel) => histogram.hover(pixel));
+  canvas = createCanvas(
+    document.querySelector('.canvas'),
+    pipeline,
+    (pixel) => histogram.hover(pixel),
+    (level) => (zoomButton.textContent = level),
+  );
   if (pipeline) {
     histogram = createHistogram(document.getElementById('histogram'), pipeline, canvas.showClipping, inspector.showCounts);
   } else inspectorPlaceholder.hidden = true;
@@ -64,7 +73,12 @@ document.getElementById('open-image').addEventListener('click', openDocument);
 window.magenta.onMenuOpen(openDocument);
 exportButton.addEventListener('click', exportDocument);
 window.magenta.onMenuExport(exportDocument);
+exportEditsButton.addEventListener('click', exportEdits);
+window.magenta.onMenuExportEdits(exportEdits);
 revealButton.addEventListener('click', () => window.magenta.revealExport());
+
+// With a listener, even an empty one, a closing window first handles the input still waiting, so its change is saved too.
+window.addEventListener('beforeunload', () => {});
 
 const isTextBox = (element) => element.matches('input[type="text"], input[type="search"]');
 
@@ -94,6 +108,7 @@ function updateToolbar() {
   undoButton.disabled = !steps.canUndo();
   redoButton.disabled = !steps.canRedo();
   beforeButton.disabled = !currentDocument;
+  zoomButton.disabled = !currentDocument;
 }
 
 function undo() {
@@ -119,12 +134,25 @@ function restore(developSettings, removed, inMain) {
   if (removed) inspector.setInMain(removed, inMain);
   showDocument();
   updateToolbar();
+  saveEdits();
+}
+
+/** Saves the current Document's edits in its Sidecar, which it has only if it isn't at the defaults. */
+function saveEdits() {
+  const text = sidecarText(currentDocument.developSettings);
+  window.magenta.changeEdits(text === sidecarText(defaultDevelopSettings()) ? null : text);
 }
 
 undoButton.addEventListener('click', undo);
 redoButton.addEventListener('click', redo);
 window.magenta.onMenuUndo(undo);
 window.magenta.onMenuRedo(redo);
+zoomButton.addEventListener('click', () => canvas.switchZoom());
+zoomButton.addEventListener('wheel', (event) => {
+  event.preventDefault();
+  canvas?.scrollZoom(event.deltaY);
+}, { passive: false });
+window.magenta.onMenuZoom(() => canvas?.switchZoom()); // no Canvas until WebGPU has started
 window.addEventListener('keydown', (event) => {
   if (!(isMac ? event.metaKey : event.ctrlKey) || event.altKey) return;
   const key = event.key.toLowerCase();
@@ -169,9 +197,16 @@ async function openDocument() {
     photo.destroy();
     return;
   }
+  const prepared = await window.magenta.prepareDocument(file.id);
+  if (!prepared || file.id !== newestId) {
+    photo.destroy();
+    return;
+  }
   window.magenta.reportDocumentOpened(file.id);
+  const { developSettings, problem } = readSidecar(prepared.edits);
+  if (problem) window.magenta.reportEditsUnreadable(problem);
   const replaced = currentDocument;
-  currentDocument = { name: file.name, photo, developSettings: defaultDevelopSettings(), cameraInfo: file.cameraInfo };
+  currentDocument = { name: file.name, photo, developSettings, cameraInfo: file.cameraInfo };
   showDocument();
   // Only now that the Canvas can't draw it any more. exportDocument() frees the one it's exporting.
   if (replaced !== exportingDocument) replaced?.photo.destroy();
@@ -183,6 +218,7 @@ async function openDocument() {
   inspectorPlaceholder.hidden = true;
   showExported(null);
   updateExportButton();
+  exportEditsButton.disabled = false;
 }
 
 /** The Document being exported, or null. The user can open another one meanwhile. */
@@ -219,4 +255,12 @@ async function exportDocument() {
     exportButton.textContent = 'Export';
     updateExportButton();
   }
+}
+
+async function exportEdits() {
+  if (exportEditsButton.disabled) return; // no Document is open, or the save dialog already is
+  exportEditsButton.disabled = true;
+  const exported = await window.magenta.exportEdits(sidecarText(currentDocument.developSettings));
+  if (exported) showExported(exported.name);
+  exportEditsButton.disabled = false;
 }

@@ -229,6 +229,16 @@ kbd {
   stroke-width: 1.5;
 }
 
+/* The zoom level, at the right end. As wide for "Fit" as for "100%", so it stays under the cursor while scrolling on it. */
+#zoom {
+  width: 44px;
+  margin-left: auto;
+  padding: 0;
+  font: inherit;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
 /* Inspector */
 
 .inspector-tabs {
@@ -746,8 +756,14 @@ kbd {
   border-top: 1px solid var(--border);
 }
 
+.export-buttons {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
 .export .button-primary {
-  width: 100%;
+  padding-inline: 8px; /* or the text wraps in the narrowest Inspector */
 }
 
 .export-result {

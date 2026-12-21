@@ -6,11 +6,19 @@ contextBridge.exposeInMainWorld('magenta', {
   // cancelled, it couldn't be read, or a file picked later was ready first. `cameraInfo` is { iso, focalLength,
   // aperture, exposureTime }, each left out if the photo's EXIF doesn't have it.
   openDocument: () => ipcRenderer.invoke('document:open'),
+  // Call before showing the file with this `id`: saves the open Document's edits, and asks the user if that fails.
+  // Resolves to { edits }, the text of the file's Sidecar or null if it has none, or to null if the open Document stays.
+  prepareDocument: (id) => ipcRenderer.invoke('document:prepare', id),
   // Reports that the file with this `id` is now the open Document.
   reportDocumentOpened: (id) => ipcRenderer.send('document:opened', id),
   // Reports that the file with this `id` couldn't be shown; the main process tells the user.
   // `cause` is { reason: 'too-large', limit } or { reason: 'out-of-memory' }, or undefined if it couldn't be decoded.
   reportDocumentOpenFailed: (id, cause) => ipcRenderer.send('document:open-failed', id, cause),
+  // Reports that the open Document's Sidecar couldn't be used, as it's 'damaged' or from a 'newer' version; the main
+  // process renames it and tells the user.
+  reportEditsUnreadable: (problem) => ipcRenderer.send('document:edits-unreadable', problem),
+  // Saves `edits`, the text for the open Document's Sidecar or null for none, shortly after the last call.
+  changeEdits: (edits) => ipcRenderer.send('document:change-edits', edits),
   // Calls `callback` when the user picks File → Open… or presses Cmd/Ctrl+O.
   onMenuOpen: (callback) => ipcRenderer.on('menu:open', () => callback()),
 
@@ -19,6 +27,8 @@ contextBridge.exposeInMainWorld('magenta', {
   onMenuRedo: (callback) => ipcRenderer.on('menu:redo', () => callback()),
   // Calls `callback` when the user picks View → Before.
   onMenuBefore: (callback) => ipcRenderer.on('menu:before', () => callback()),
+  // Calls `callback` when the user picks View → Switch Between Fit and 100%.
+  onMenuZoom: (callback) => ipcRenderer.on('menu:zoom', () => callback()),
 
   // Asks the user where to Export the open Document. Resolves to { type }, the MIME type to encode it as, or null if
   // they cancelled. After that, main waits for exactly one of writeExport and reportExportFailed.
@@ -29,8 +39,13 @@ contextBridge.exposeInMainWorld('magenta', {
   // Reports that the Document couldn't be rendered; the main process tells the user.
   // `cause` is { reason: 'out-of-memory' }, or undefined for anything else.
   reportExportFailed: (cause) => ipcRenderer.send('document:export-failed', cause),
+  // Asks the user where to write `edits`, the text for a Sidecar, and writes it there. Resolves to { name }, or null if they
+  // cancelled or it failed, which the main process tells the user.
+  exportEdits: (edits) => ipcRenderer.invoke('document:export-edits', edits),
   // Shows the last exported file in Finder, or the system's file manager.
   revealExport: () => ipcRenderer.send('document:reveal-export'),
   // Calls `callback` when the user picks File → Export… or presses Cmd/Ctrl+Shift+E.
   onMenuExport: (callback) => ipcRenderer.on('menu:export', () => callback()),
+  // Calls `callback` when the user picks File → Export Edits….
+  onMenuExportEdits: (callback) => ipcRenderer.on('menu:export-edits', () => callback()),
 });

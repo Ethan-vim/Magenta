@@ -2,6 +2,7 @@ const { app, BrowserWindow, Menu, dialog, ipcMain, shell } = require('electron')
 const path = require('node:path');
 const { createDocumentFile } = require('./document.js');
 const { createExporter } = require('./export.js');
+const { createSidecar } = require('./sidecar.js');
 
 // Set by .claude/settings.json, so runs started by Claude don't take focus from what the user is doing.
 const inBackground = process.env.MAGENTA_BACKGROUND === '1';
@@ -30,16 +31,30 @@ const exporter = createExporter({
   showItemInFolder: (...args) => shell.showItemInFolder(...args),
   onRunningChange: updateExportItem,
 });
+const sidecar = createSidecar({
+  showMessageBox: (...args) => dialog.showMessageBox(...args),
+  showErrorBox: (...args) => dialog.showErrorBox(...args),
+});
 
-// File → Export… works while a Document is open and no Export is running.
+/** How long a closing window waits for its page, in ms. */
+const FROZEN_AFTER = 3000;
+
+/** Whether the windows are closing because the app is quitting. */
+let quitting = false;
+app.on('before-quit', () => (quitting = true));
+
+// File → Export… works while a Document is open and no Export is running, and Export Edits… while one is open.
 function updateExportItem() {
-  const item = Menu.getApplicationMenu().getMenuItemById('file-export');
-  item.enabled = documentFile.current() !== null && !exporter.isRunning();
+  const menu = Menu.getApplicationMenu();
+  const isOpen = documentFile.current() !== null;
+  menu.getMenuItemById('file-export').enabled = isOpen && !exporter.isRunning();
+  menu.getMenuItemById('file-export-edits').enabled = isOpen;
 }
 
 // Nothing is open any more: a reloaded page starts empty, and on a Mac the app outlives its window.
 function forgetDocument() {
   documentFile.forget();
+  sidecar.forget();
   exporter.abandon();
   updateExportItem();
 }
@@ -65,6 +80,19 @@ function createWindow() {
   win.webContents.on('did-start-navigation', ({ isMainFrame, isSameDocument }) => {
     if (isMainFrame && !isSameDocument) forgetDocument();
   });
+  win.on('close', async (event) => {
+    if (!sidecar.hasUnsaved()) {
+      // Closing waits for the page to handle its last input (see beforeunload in renderer.js), but not if it's frozen.
+      setTimeout(() => win.isDestroyed() || win.destroy(), FROZEN_AFTER);
+      return;
+    }
+    event.preventDefault(); // which stops quitting too
+    const wasQuitting = quitting;
+    quitting = false;
+    if (!(await sidecar.leave(win))) return;
+    if (wasQuitting) app.quit();
+    else if (!win.isDestroyed()) win.close();
+  });
   win.on('closed', forgetDocument);
   win.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
 }
@@ -89,6 +117,12 @@ function buildMenu() {
           accelerator: 'CmdOrCtrl+Shift+E',
           enabled: false,
           click: (_item, win) => win?.webContents.send('menu:export'),
+        },
+        {
+          id: 'file-export-edits',
+          label: 'Export Edits…',
+          enabled: false,
+          click: (_item, win) => win?.webContents.send('menu:export-edits'),
         },
         { type: 'separator' },
         isMac ? { role: 'close' } : { role: 'quit' },
@@ -117,7 +151,7 @@ function buildMenu() {
       ],
     },
     {
-      // The role's own menu, with Before added.
+      // The role's own menu, with the photo's own items first; its zoom items zoom the whole window.
       role: 'viewMenu',
       submenu: [
         {
@@ -129,6 +163,8 @@ function buildMenu() {
           registerAccelerator: false,
           click: (_item, win) => win?.webContents.send('menu:before'),
         },
+        // No accelerator, as Z on a Mac would then never reach a text box: the renderer handles the key.
+        { id: 'view-zoom', label: 'Switch Between Fit and 100%', click: (_item, win) => win?.webContents.send('menu:zoom') },
         { type: 'separator' },
         { role: 'reload' },
         { role: 'forceReload' },
@@ -147,16 +183,30 @@ function buildMenu() {
 }
 
 ipcMain.handle('document:open', (event) => documentFile.choose(BrowserWindow.fromWebContents(event.sender)));
+ipcMain.handle('document:prepare', async (event, id) => {
+  const file = documentFile.waiting(id);
+  if (!file || !(await sidecar.leave(BrowserWindow.fromWebContents(event.sender)))) return null;
+  file.edits = await sidecar.read(file);
+  return { edits: file.edits };
+});
 ipcMain.on('document:opened', (_event, id) => {
+  const file = documentFile.waiting(id);
   documentFile.opened(id);
+  if (file) sidecar.open(file, file.edits);
   updateExportItem();
 });
+ipcMain.on('document:edits-unreadable', (_event, problem) => sidecar.unreadable(problem));
+ipcMain.on('document:change-edits', (_event, edits) => sidecar.change(edits));
 ipcMain.on('document:open-failed', (_event, id, cause) => documentFile.openFailed(id, cause));
 ipcMain.handle('document:choose-export', (event) =>
   exporter.choose(BrowserWindow.fromWebContents(event.sender), documentFile.current()),
 );
 ipcMain.handle('document:write-export', (_event, bytes) => exporter.write(bytes));
 ipcMain.on('document:export-failed', (_event, cause) => exporter.failed(cause));
+ipcMain.handle('document:export-edits', (event, edits) => {
+  const original = documentFile.current();
+  return original && exporter.exportEdits(BrowserWindow.fromWebContents(event.sender), original, edits, app.getPath('downloads'));
+});
 ipcMain.on('document:reveal-export', () => exporter.reveal());
 
 app.whenReady().then(() => {
@@ -165,6 +215,13 @@ app.whenReady().then(() => {
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });
+});
+
+// A change that arrived while the last window was closing is still being saved.
+app.on('will-quit', (event) => {
+  if (!sidecar.hasUnsaved()) return;
+  event.preventDefault();
+  sidecar.leave().then(() => app.quit());
 });
 
 app.on('window-all-closed', () => {
