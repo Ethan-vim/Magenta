@@ -38,6 +38,7 @@ const HISTOGRAM_TILE = 64; // the side of the square each workgroup counts
  * @property {GPUTexture} fineSurroundings what Texture compares each pixel with
  * @property {GPUTexture} darkChannel how hazy Dehaze finds each area (see develop.wgsl)
  * @property {GPUBuffer} haze Dehaze's haze colour, as a uniform
+ * @property {object} detail the kept copies of the detail pre-pass, `full` size and as `shown` (see detailed())
  * @property {() => void} destroy frees them all
  */
 
@@ -88,10 +89,10 @@ export async function createPipeline() {
   const readPixel = device.createComputePipeline({ layout: 'auto', compute: { module, entryPoint: 'readPixel' } });
 
   const sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear' });
-  // The Uniforms struct in develop.wgsl: the Canvas's 13 numbers (checker colours, origin, square size, Clipping
-  // overlay), then one per Adjustment, then the photo's width and height and whether the Tone Curve is on, padded to
-  // a multiple of 16 bytes.
-  const canvasUniformCount = 13;
+  // The Uniforms struct in develop.wgsl: the Canvas's 18 numbers (checker colours, visible part, origin, square size,
+  // Clipping overlay, sharp pixels), then one per Adjustment, then the photo's width and height and whether the Tone
+  // Curve is on, padded to a multiple of 16 bytes.
+  const canvasUniformCount = 18;
   const uniformsSize = Math.ceil((canvasUniformCount + ADJUSTMENTS.length + 3) / 4) * 16;
   const uniforms = device.createBuffer({ size: uniformsSize, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   // The Tone Curve's lookup texture (see curvesTable()), and the curves it was last baked from.
@@ -194,14 +195,26 @@ export async function createPipeline() {
   }
 
   // The detail pre-pass (see develop.wgsl). Encodes a copy of `photo`, `size` ([w, h]) big, cleaned while Noise
-  // reduction is on, then a sharpened copy of that while Sharpening is. Returns the copies, for the caller to destroy
-  // once submitted, and the last one, or the photo's own texture, for the develop step to read in its place. Reads the
-  // Uniforms, so write them before submitting.
+  // reduction is on, then a sharpened copy of that while Sharpening is. Returns the last one, or the photo's own texture,
+  // as `source`, for the develop step to read in its place. Reads the Uniforms, so write them before submitting.
+  // The photo keeps the last copy until a Detail setting or the size changes, as making it takes longer than all the
+  // rest of a frame: one at full size, for the Histogram, the RGB readout, Export and a zoomed Canvas, and one for a
+  // Canvas that shows it smaller. `spent` are the other copies, for the caller to destroy once submitted. `memoryError`
+  // resolves to an error if the GPU had no room for the copy, or to null.
   function detailed(encoder, photo, developSettings, size) {
-    const { noiseReductionLuminance, noiseReductionColor, sharpeningAmount } = developSettings;
+    const { noiseReductionLuminance, noiseReductionColor, sharpeningAmount, sharpeningRadius } = developSettings;
     const passes = [];
     if (noiseReductionLuminance || noiseReductionColor) passes.push(reduceNoise);
     if (sharpeningAmount) passes.push(sharpen);
+    if (passes.length === 0) {
+      freeDetail(photo);
+      return { source: photo.texture, spent: [], memoryError: null };
+    }
+    const slot = size[0] === photo.width && size[1] === photo.height ? 'full' : 'shown';
+    const key = [...size, noiseReductionLuminance, noiseReductionColor, sharpeningAmount, sharpeningRadius].join();
+    if (photo.detail[slot]?.key === key) return { ...photo.detail[slot], spent: [] };
+    freeDetail(photo, [slot]);
+    device.pushErrorScope('out-of-memory');
     const usage = GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT;
     const extraEntries = [{ binding: 2, resource: { buffer: uniforms } }];
     const copies = [];
@@ -213,24 +226,36 @@ export async function createPipeline() {
       copies.push(copy);
       source = copy;
     }
-    return { source, copies };
+    const kept = { key, source: copies.pop(), memoryError: device.popErrorScope() };
+    photo.detail[slot] = kept;
+    // A copy without memory can't be drawn from, so the next frame tries again.
+    kept.memoryError.then((error) => {
+      if (error && photo.detail[slot] === kept) freeDetail(photo, [slot]);
+    });
+    return { ...kept, spent: copies };
+  }
+
+  function freeDetail(photo, slots = ['full', 'shown']) {
+    for (const slot of slots) {
+      photo.detail[slot]?.source.destroy();
+      delete photo.detail[slot];
+    }
   }
 
   // Runs `pipeline`, which uses the Uniforms: `canvasValues` for the Canvas's numbers before the Develop settings. The
-  // detail pre-pass works at `size` ([w, h]).
+  // detail pre-pass works at `size` ([w, h]). Returns its `memoryError` (see detailed()).
   function renderDocument(pipeline, photo, developSettings, canvasValues, target, size, viewport) {
     const extraEntries = developEntries(photo, developSettings, canvasValues);
     const encoder = device.createCommandEncoder();
-    const { source, copies } = detailed(encoder, photo, developSettings, size);
+    const { source, spent, memoryError } = detailed(encoder, photo, developSettings, size);
     renderPass(encoder, pipeline, source.createView(), target, { viewport, extraEntries });
     device.queue.submit([encoder.finish()]);
-    for (const copy of copies) copy.destroy();
+    for (const copy of spent) copy.destroy();
+    return memoryError;
   }
 
   // Runs `pipeline` over `photo` through `developSettings` in `workgroups` ([x, y]), with `canvasValues` for the
   // Canvas's numbers. It writes `size` bytes to binding `binding`, which this resolves to.
-  // shortcut: runs the detail pre-pass over the whole photo at full resolution each time, even to read one pixel; keep
-  // its copy between calls, or clean only around the pixel, if the Histogram or the RGB values lag on large photos.
   async function compute(pipeline, photo, developSettings, canvasValues, workgroups, binding, size) {
     // The pre-pass's copies are bigger than the photo's own texture; if they don't fit, the GPU skips the work and the
     // result would read as zeros, so fail instead.
@@ -238,9 +263,9 @@ export async function createPipeline() {
     const output = device.createBuffer({ size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
     const readable = device.createBuffer({ size, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
     const encoder = device.createCommandEncoder();
-    const { source, copies } = detailed(encoder, photo, developSettings, [photo.width, photo.height]);
+    const detail = detailed(encoder, photo, developSettings, [photo.width, photo.height]);
     const entries = [
-      { binding: 0, resource: source.createView() },
+      { binding: 0, resource: detail.source.createView() },
       { binding: 1, resource: sampler },
       ...developEntries(photo, developSettings, canvasValues),
       { binding, resource: { buffer: output } },
@@ -253,12 +278,12 @@ export async function createPipeline() {
     encoder.copyBufferToBuffer(output, 0, readable, 0, size);
     // Submitted before anything is awaited, so the photo may be destroyed meanwhile.
     device.queue.submit([encoder.finish()]);
-    for (const copy of copies) copy.destroy();
+    for (const copy of detail.spent) copy.destroy();
     // Popped before anything is awaited, so it holds only this call's errors, not those of another running meanwhile.
     const memoryError = device.popErrorScope();
     try {
       await readable.mapAsync(GPUMapMode.READ);
-      if (await memoryError) throw new Error('Out of graphics memory', { cause: { reason: 'out-of-memory' } });
+      if ((await memoryError) || (await detail.memoryError)) throw new Error('Out of graphics memory', { cause: { reason: 'out-of-memory' } });
       return readable.getMappedRange().slice(0);
     } finally {
       output.destroy();
@@ -338,7 +363,9 @@ export async function createPipeline() {
         fineSurroundings,
         darkChannel,
         haze,
+        detail: {},
         destroy() {
+          freeDetail(photo);
           texture.destroy();
           surroundings.destroy();
           claritySurroundings.destroy();
@@ -359,18 +386,26 @@ export async function createPipeline() {
     },
 
     /**
-     * Draws `photo` into `context` through `developSettings` at `viewport` ([x, y, w, h] in device px), over a
-     * checkerboard of `checker.size`-px squares, marking the Clipping that `clippingOverlay` ({ shadows, highlights })
-     * says.
+     * Draws `photo` into `context` through `developSettings`, over a checkerboard of `checker.size`-px squares, marking
+     * the Clipping that `clippingOverlay` ({ shadows, highlights }) says. `rect` ({ x, y, w, h } in device px) is where
+     * all of the photo goes, which may reach past the Canvas. `sharp` shows photo pixels as squares instead of blending
+     * them. `pinching` draws a photo shown smaller from the full-size Detail copy, which the Histogram keeps up to date,
+     * as making one for each size on the way lags.
      */
-    draw(context, photo, developSettings, viewport, checker, clippingOverlay) {
-      const [x, y, w, h] = viewport;
+    draw(context, photo, developSettings, { x, y, w, h }, sharp, checker, clippingOverlay, pinching = false) {
+      // Only the part on the Canvas, as the GPU can't draw into a viewport as big as a large photo at 400%.
+      const [left, top] = [Math.max(x, 0), Math.max(y, 0)];
+      const visibleW = Math.min(x + w, context.canvas.width) - left;
+      const visibleH = Math.min(y + h, context.canvas.height) - top;
+      const visible = [(left - x) / w, (top - y) / h, visibleW / w, visibleH / h];
       const { shadows, highlights } = clippingOverlay;
-      const values = [...linear(checker.light), 1, ...linear(checker.dark), 1, x, y, checker.size, +shadows, +highlights];
+      const values = [...linear(checker.light), 1, ...linear(checker.dark), 1, ...visible, x, y, checker.size, +shadows, +highlights, +sharp];
       const target = context.getCurrentTexture().createView({ format: CANVAS_VIEW_FORMAT });
       // The pre-pass at the size shown, but never past the photo's own.
-      const size = [Math.max(1, Math.min(w, photo.width)), Math.max(1, Math.min(h, photo.height))];
-      renderDocument(develop, photo, developSettings, values, target, size, viewport);
+      const fullSize = [photo.width, photo.height];
+      const size = pinching ? fullSize : [Math.max(1, Math.min(w, photo.width)), Math.max(1, Math.min(h, photo.height))];
+      if (size.join() === fullSize.join()) freeDetail(photo, ['shown']); // no longer in use
+      renderDocument(develop, photo, developSettings, values, target, size, [left, top, visibleW, visibleH]);
     },
 
     /**
@@ -383,14 +418,15 @@ export async function createPipeline() {
       const context = configure(surface);
       const target = context.getCurrentTexture().createView();
       const noCheckerboard = new Array(canvasUniformCount).fill(0);
-      renderDocument(exportPipelines[type], photo, developSettings, noCheckerboard, target, [photo.width, photo.height]);
+      const size = [photo.width, photo.height];
+      const detailError = renderDocument(exportPipelines[type], photo, developSettings, noCheckerboard, target, size);
       // Both start before anything is awaited, while the canvas still holds what was drawn.
       const [memoryError, file] = await Promise.allSettled([
         device.popErrorScope(),
         surface.convertToBlob({ type, quality: JPEG_QUALITY }),
       ]);
       context.unconfigure(); // frees the canvas's GPU memory now, not when it's garbage collected
-      if (memoryError.value) throw new Error('Out of graphics memory', { cause: { reason: 'out-of-memory' } });
+      if (memoryError.value || (await detailError)) throw new Error('Out of graphics memory', { cause: { reason: 'out-of-memory' } });
       if (file.status === 'rejected') throw file.reason;
       return new Uint8Array(await file.value.arrayBuffer());
     },
@@ -420,7 +456,7 @@ export async function createPipeline() {
     // shortcut: a semi-transparent pixel's colour can be a level off the PNG's, which rounds it premultiplied.
     async pixel(photo, developSettings, x, y) {
       const values = new Array(canvasUniformCount).fill(0);
-      values.splice(8, 2, x, y); // the origin: after the two checker colours
+      values.splice(12, 2, x, y); // the origin: after the two checker colours and the visible part
       const read = new Float32Array(await compute(readPixel, photo, developSettings, values, [1, 1], 5, 16));
       return Array.from(read, (value) => Math.round(Math.min(Math.max(value, 0), 1) * 255));
     },

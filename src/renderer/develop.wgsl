@@ -3,11 +3,13 @@
 struct Uniforms {
   checkerLight: vec4f,
   checkerDark: vec4f,
+  visible: vec4f, // the part of the photo on the Canvas: its top left (xy) and size (zw), as fractions of the photo's
   origin: vec2f, // the Document's top-left corner on the Canvas, in device px; for readPixel, the photo pixel to read
   checkerSize: f32, // device px
   // The Clipping overlay: 1 to mark it, else 0. Export leaves both at 0, and its entry points never mark anyway.
   markShadows: f32,
   markHighlights: f32,
+  sharp: f32, // 1 to show photo pixels as they are, as squares when enlarged, else 0 to blend them
   // The Develop settings, in the order of ADJUSTMENTS in adjustments.js.
   temp: f32, // -100…100, cool to warm
   tint: f32, // -100…100, green to magenta
@@ -497,12 +499,19 @@ fn vignette(uv: vec2f) -> f32 {
 
 @fragment
 fn develop(in: Varyings) -> @location(0) vec4f {
-  let photo = textureSample(source, sourceSampler, in.uv);
+  var uv = uniforms.visible.xy + in.uv * uniforms.visible.zw;
+  var photo = textureSample(source, sourceSampler, uv);
+  if (uniforms.sharp != 0) {
+    let size = textureDimensions(source);
+    let at = min(vec2u(uv * vec2f(size)), size - 1);
+    photo = textureLoad(source, at, 0);
+    uv = (vec2f(at) + 0.5) / vec2f(size); // the pixel's centre, so all of its square is one colour, as an Export has it
+  }
   let square = vec2u((in.position.xy - uniforms.origin) / uniforms.checkerSize);
   let checker = select(uniforms.checkerLight, uniforms.checkerDark, (square.x + square.y) % 2 == 1);
-  var colour = developed(photo, in.uv);
+  var colour = developed(photo, uv);
   if (uniforms.markHighlights != 0 || uniforms.markShadows != 0) {
-    colour = clippingMark(in.uv, colour);
+    colour = clippingMark(uv, colour);
   }
   return vec4f(mix(checker.rgb, colour, photo.a), 1);
 }

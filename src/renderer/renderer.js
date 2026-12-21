@@ -11,6 +11,7 @@ const exportStatus = document.getElementById('export-status');
 const revealButton = document.getElementById('reveal-export');
 const undoButton = document.getElementById('undo');
 const redoButton = document.getElementById('redo');
+const zoomButton = document.getElementById('zoom');
 const isMac = navigator.userAgent.includes('Mac');
 
 /** @type {{ name: string, photo: import('./pipeline.js').Photo, developSettings: Record<string, number>, cameraInfo: object } | null} */
@@ -34,7 +35,12 @@ let canvas = null;
 let histogram = null;
 const canvasReady = createPipeline().then((created) => {
   pipeline = created;
-  canvas = createCanvas(document.querySelector('.canvas'), pipeline, (pixel) => histogram.hover(pixel));
+  canvas = createCanvas(
+    document.querySelector('.canvas'),
+    pipeline,
+    (pixel) => histogram.hover(pixel),
+    (level) => (zoomButton.textContent = level),
+  );
   if (pipeline) {
     histogram = createHistogram(document.getElementById('histogram'), pipeline, canvas.showClipping, inspector.showCounts);
   } else inspectorPlaceholder.hidden = true;
@@ -86,6 +92,7 @@ window.addEventListener('keydown', (event) => {
 function updateToolbar() {
   undoButton.disabled = !steps.canUndo();
   redoButton.disabled = !steps.canRedo();
+  zoomButton.disabled = !currentDocument;
 }
 
 function undo() {
@@ -117,6 +124,12 @@ undoButton.addEventListener('click', undo);
 redoButton.addEventListener('click', redo);
 window.magenta.onMenuUndo(undo);
 window.magenta.onMenuRedo(redo);
+zoomButton.addEventListener('click', () => canvas.switchZoom());
+zoomButton.addEventListener('wheel', (event) => {
+  event.preventDefault();
+  canvas?.scrollZoom(event.deltaY);
+}, { passive: false });
+window.magenta.onMenuZoom(() => canvas?.switchZoom()); // no Canvas until WebGPU has started
 window.addEventListener('keydown', (event) => {
   if (!(isMac ? event.metaKey : event.ctrlKey) || event.altKey) return;
   const key = event.key.toLowerCase();
