@@ -4,20 +4,24 @@ They often have simple ui with great functionality.  This app should have have g
 
 # Current style (prototype)
 
-The look is quiet and dark, so the user's photo is the most colourful thing on screen. Every colour, the Inspector width and the main corner radius come from tokens in `src/renderer/styles.css`. Don't hard-code a new colour; add a token. Font sizes and spacing are still literals that follow the scales below.
+The look is industrial, like darktable and Lightroom: graphite greys, boxed Modules, nearly square corners and compact one-line sliders. It stays quiet, so the user's photo is the most colourful thing on screen, on a mid-grey Canvas that makes its brightness easy to judge. Every colour, the Inspector width and the main corner radius come from tokens in `src/renderer/styles.css`. Don't hard-code a new colour; add a token. Font sizes and spacing are still literals that follow the scales below.
 
 ## Palette
 
-Greys only until the prototype grows a real accent colour. The exceptions: colour is allowed as a muted functional hint on Adjustment slider tracks, and for the Histogram's channels.
+Greys only, with no accent colour, as colour in the controls changes how the photo's own colours look. The exceptions: colour is allowed as a muted functional hint on Adjustment slider tracks, and for the Histogram's channels.
 
 | Token            | Value     | Used for                                         |
 | ---------------- | --------- | ------------------------------------------------ |
-| `--app-bg`       | `#1a1a1a` | Window background (also `backgroundColor` in `src/main/main.js`; keep the two in step) |
-| `--canvas-bg`    | `#252525` | Canvas area behind the Document; number boxes    |
-| `--inspector-bg` | `#2e2e2e` | Inspector panel; resting button background       |
-| `--border`       | `#3a3a3a` | Dividers, button, key-cap and number box borders; slider tracks; button hover background |
+| `--app-bg`       | `#1e1e1e` | Window background (also `backgroundColor` in `src/main/main.js`; keep the two in step) |
+| `--canvas-bg`    | `#505050` | Canvas area behind the Document                  |
+| `--well-bg`      | `#2a2a2a` | What is sunk into the Inspector: the Histogram, the Tone Curve's graph, number and search boxes |
+| `--inspector-bg` | `#303030` | Inspector panel; resting button background       |
+| `--module-bg`    | `#424242` | Module boxes and Module library rows             |
+| `--module-header-bg` | `#4c4c4c` | Module headers                               |
+| `--module-edge`  | `#222222` | Outline of a Module box, and the line under its header |
+| `--border`       | `#565656` | Dividers, button and number box borders; slider tracks; button hover background |
 | `--text`         | `#e6e6e6` | Primary text; link buttons; focus ring; slider thumbs |
-| `--text-muted`   | `#8a8a8a` | Hints, placeholders, section headings, the exported line; button hover border |
+| `--text-muted`   | `#b0b0b0` | Hints, placeholders, section headings, the exported line; button hover and key-cap borders. Hints on the Canvas use `--text`, as this is too dark there |
 | `--checker-light` | `= --border` | Light squares of the transparency checkerboard |
 | `--checker-dark`  | `= --inspector-bg` | Dark squares of the transparency checkerboard |
 | `--track-temp`    | `#4a6a94` → `#a08c48` | Temp slider track, blue to yellow |
@@ -31,30 +35,31 @@ Greys only until the prototype grows a real accent colour. The exceptions: colou
 
 - System UI font stack (`system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif`), base size 13px.
 - Section headings in the Inspector: 11px, weight 600, uppercase, `0.08em` letter spacing, `--text-muted`.
-- Key caps (`<kbd>`): 12px, 1px `--border` outline, 4px radius.
+- Key caps (`<kbd>`): 12px, 1px `--text-muted` outline, `--radius` corners.
 
 ## Layout
 
-- Two columns, full height: the Canvas takes the remaining width on the left, and the Inspector is fixed at `--inspector-width` (280px) on the right with a 1px `--border` line on its left.
-- Spacing between and around elements is in multiples of 4px (4, 8, 12, 16, 20). Key caps are the one exception (1px × 6px padding).
+- Two columns, full height: the Canvas takes the remaining width on the left, and the Inspector is fixed at `--inspector-width` (320px) on the right with a 1px `--border` line on its left.
+- Spacing between and around elements is in multiples of 4px (4, 8, 12, 16, 20). The exceptions are key caps (1px × 6px padding), number boxes (2px × 4px) and Module headers (6px × 8px).
 - The page never scrolls; panels manage their own overflow.
 - Text in the chrome isn't selectable (`user-select: none`).
 
 ## Components
 
-- **Button** (`.button-primary`): 8px × 20px padding, `--radius` (6px) corners, 1px `--border` outline on `--inspector-bg`, weight 500. On hover the background becomes `--border` and the outline `--text-muted`, with a 120ms ease. Disabled, it fades to 40% opacity with no hover effect.
+- **Button** (`.button-primary`): 8px × 20px padding, `--radius` (3px) corners, 1px `--border` outline on `--inspector-bg`, weight 500. On hover the background becomes `--border` and the outline `--text-muted`, with a 120ms ease. Disabled, it fades to 40% opacity with no hover effect.
 - **Link button** (`.button-link`): a `<button>` that reads as a link: underlined `--text` with no background, outline or padding. For a small action that belongs to a line of text.
-- **Histogram** (`.histogram`): fixed to the top of the Inspector over a 1px `--border` line, so it stays visible while the Adjustments scroll. A 128px-tall `--canvas-bg` band edge to edge, with square corners and no padding, empty until a photo's first count lands. Red, green and blue are drawn as steps, one per level, added together.
+- **Histogram** (`.histogram`): fixed to the top of the Inspector over a 1px `--border` line, so it stays visible while the Adjustments scroll. A 128px-tall `--well-bg` band edge to edge, with square corners and no padding, empty until a photo's first count lands. Red, green and blue are drawn as steps, one per level, added together.
 - **Export area** (`.export`): fixed to the bottom of the Inspector under a 1px `--border` line, with 16px padding, so it stays visible while the Adjustments scroll. A full-width button that reads "Export", or "Exporting…" while it works. Once done, a line 8px above it says what was exported in `--text-muted` (`role="status"`), with a link button on its right. A long name is shortened with an ellipsis, never the link.
-- **Adjustment row** (`.adjustment`): the label on the left, the number box on the right, and a full-width slider below. Rows are 8px apart and groups 16px apart, each group under a section heading. Built from the definitions in `src/renderer/adjustments.js`; don't write rows by hand.
-  - Slider: a 4px rounded track with a 12px round `--text` thumb. The track is `--border`, or a `--track-*` gradient where the Adjustment has a colour direction to hint at.
-  - Number box: 56px wide, right-aligned, `--canvas-bg` with a 1px `--border` outline and 4px radius. Values are signed (`+1.25`, `0.00`, `-1.25`, or whole numbers such as `+12`) in equal-width digits so they don't jitter while dragging.
+- **Module box** (`.module`): a `--module-bg` box with a 1px `--module-edge` outline and `--radius` corners, 8px from the Inspector's edges and from the next one, with 8px padding around its Adjustments. The Histogram and Export stay edge to edge, as they aren't Modules.
+- **Adjustment row** (`.adjustment`): one line with the label (76px), the slider and the number box (48px), 8px apart. The label leaves out its heading's words ("Amount" under Vignette), but the slider's accessible name keeps them. Rows are 4px apart and groups 12px apart, each group under a section heading. Built from the definitions in `src/renderer/adjustments.js`; don't write rows by hand.
+  - Slider: a 4px rounded track with an upright 8px × 14px `--text` thumb, like a mixing desk's fader. The track is `--border`, or a `--track-*` gradient where the Adjustment has a colour direction to hint at.
+  - Number box: right-aligned, `--well-bg` with a 1px `--border` outline and `--radius` corners. Values are signed (`+1.25`, `0.00`, `-1.25`, or whole numbers such as `+12`) in equal-width digits so they don't jitter while dragging.
   - Disabled (no Document open): the whole fieldset fades to 40% opacity, with no hover effects.
 - **Inspector tabs** (`.inspector-tabs`): MAIN and MODULES, in the Histogram tabs' style but uppercase, over a 1px `--border` line, so they stay visible while the Modules scroll.
-- **Module header** (`.module-header`): a chevron and the 14px, weight 600 name, which collapse the Module, and on the right a 10px cross that removes it, at 60% opacity until hovered or focused.
-- **Module library row** (`.library li`): the Module's name, and a 72px-wide button that reads "Add", or "Remove" halfway between `--text` and `--text-muted` (`--text` on hover) for a Module in Main. Rows are 8px apart.
+- **Module header** (`.module-header`): a `--module-header-bg` bar with a chevron and the 13px, weight 600 name, which collapse the Module, and on the right a 10px cross that removes it, at 60% opacity until hovered or focused.
+- **Module library row** (`.library li`): a box like a Module's, with the Module's name, and a 72px-wide button that reads "Add", or "Remove" halfway between `--text` and `--text-muted` (`--text` on hover) for a Module in Main. Rows are 4px apart.
 - **Transparency checkerboard**: drawn only under the Document (never across the whole Canvas) in 8 CSS px squares of `--checker-light` and `--checker-dark`, starting at the Document's top-left corner. The Document and the squares are snapped to whole device pixels so edges stay crisp.
-- **Empty state**: centred in the Canvas. A button and a muted hint, 12px apart. Shortcut hints use the platform's own form (`⌘O` on macOS, `Ctrl+O` elsewhere).
+- **Empty state**: centred in the Canvas. A button and a hint, 12px apart. Shortcut hints use the platform's own form (`⌘O` on macOS, `Ctrl+O` elsewhere).
 
 ## Interaction and accessibility
 

@@ -593,7 +593,8 @@ async function openPatches() {
 }
 
 test('the Adjustments are disabled and skipped by Tab until a Document is open', async () => {
-  await expect(page.locator('.adjustment label')).toHaveText(Object.keys(defaults));
+  // Each says only what its heading doesn't: "Amount" under Vignette. Its slider and number box have the full name.
+  await expect(page.locator('.adjustment label')).toHaveText(Object.keys(defaults).map((label) => label.replace(/^(Sharpening|Noise Reduction|Vignette|Grain) /, '')));
   for (const label of Object.keys(defaults)) {
     await expandModuleOf(label);
     await expect(slider(label)).toBeDisabled();
@@ -1985,7 +1986,7 @@ test('double-clicking the label or the slider resets an Adjustment', async () =>
     expect(await greyPatch()).toEqual(before);
   }
   for (const name of ['Highlights', 'Shadows', 'Whites', 'Blacks', 'Texture', 'Vignette Amount', 'Vignette Midpoint', 'Vignette Roundness', 'Vignette Feather', 'Grain Amount', 'Grain Size', 'Grain Roughness']) {
-    const nameLabel = page.locator('.adjustment label', { hasText: name });
+    const nameLabel = page.locator('.adjustment', { has: slider(name) }).locator('label');
     await expandModuleOf(name);
     for (const doubleClick of [() => nameLabel.dblclick(), () => slider(name).dblclick({ position: { x: 20, y: 8 } })]) {
       await enter(name, '20');
@@ -2571,6 +2572,8 @@ test('in the smallest window the Histogram fits, the Adjustments scroll, and Exp
   await expect(page.getByRole('heading', { name: 'Tone Curve' })).toBeInViewport({ ratio: 1 });
   for (const name of curveTabs) await expect(curveTab(name)).toBeInViewport({ ratio: 1 });
   await slider('Saturation').scrollIntoViewIfNeeded();
+  // Every Adjustment is one line of text, with its label, slider and number box side by side.
+  for (const row of await page.locator('.adjustment').all()) expect((await row.boundingBox()).height).toBeLessThan(26);
 
   await expect(histogram()).toBeInViewport({ ratio: 1 });
   for (const name of histogramTabs) await expect(histogramTab(name)).toBeInViewport({ ratio: 1 });
