@@ -481,8 +481,11 @@ fn pcgHash(value: u32) -> u32 {
 fn vignette(uv: vec2f) -> f32 {
   let roundness = uniforms.vignetteRoundness / 100;
   let size = vec2f(textureDimensions(source));
+  // Counted in whole photo pixels, like the Grain: `uv * 2 - 1` rounds, and on some GPUs, such as Apple's, not the same way
+  // for Export as for the Histogram.
+  let pixel = floor(uv * size) + 0.5;
   // From the centre, 1 at the middle of each side; towards +Roundness, squared up so the shape becomes a circle.
-  let place = abs(uv * 2 - 1) * mix(vec2f(1), size / min(size.x, size.y), max(roundness, 0));
+  let place = abs((pixel * 2 - size) / size) * mix(vec2f(1), size / min(size.x, size.y), max(roundness, 0));
   // A superellipse: 2 is an ellipse, and a higher power squares it off into a rounded rectangle towards -Roundness.
   let power = mix(2.0, 10.0, max(-roundness, 0));
   let distance = pow(pow(place.x, power) + pow(place.y, power), 1 / power);

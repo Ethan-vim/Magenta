@@ -23,6 +23,8 @@ const launch = (folder, { scale = 2, ...options } = {}) => {
 async function start(options) {
   electronApp = await launch(userData, options);
   page = await electronApp.firstWindow();
+  // The computer's own mouse can end a drag or a hover in the middle of a test. Playwright's mouse still works.
+  await electronApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setIgnoreMouseEvents(true));
   // Messages sent before the renderer script registers its listeners are dropped.
   await page.waitForLoadState('domcontentloaded');
 }
