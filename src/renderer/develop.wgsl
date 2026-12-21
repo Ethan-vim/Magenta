@@ -60,10 +60,14 @@ fn fullViewport(@builtin(vertex_index) index: u32) -> Varyings {
   return Varyings(vec4f(uv.x * 2 - 1, 1 - uv.y * 2, 0, 1), uv);
 }
 
+// Where a pass draws one pixel per `source` pixel, it loads that exact pixel: on some GPUs, such as NVIDIA's, a sampler
+// blends in up to 1/256 of the next one on a wide photo, which lifts a black pixel beside a white one to level 13.
+
 // Without this, the hidden colour of transparent pixels would bleed into edges when the photo is scaled.
 @fragment
 fn premultiply(in: Varyings) -> @location(0) vec4f {
-  let colour = textureSample(source, sourceSampler, in.uv);
+  _ = sourceSampler; // keeps the sampler in the automatic bind group layout, like the other entry points
+  let colour = textureLoad(source, vec2u(in.position.xy), 0);
   return vec4f(colour.rgb * colour.a, colour.a);
 }
 
@@ -198,6 +202,16 @@ const COLOUR_DIFFERENCE = 0.05;
 // shortcut: load() makes each mip level with one bilinear sample per pixel, which skips rows or columns of a level with
 // an odd size, so Color blurs a little unevenly on photos whose sides aren't multiples of 4; average them if it shows.
 
+// pipeline.js sets this for a pass that draws its copy at the size of `source`, rather than shrunk from it.
+override SAME_SIZE = false;
+
+// The `source` pixel `offset` whole pixels from the one being drawn, or the nearest one inside its edges.
+fn sourcePixel(in: Varyings, offset: vec2i) -> vec4f {
+  let size = vec2i(textureDimensions(source));
+  if (SAME_SIZE) { return textureLoad(source, clamp(vec2i(in.position.xy) + offset, vec2i(0), size - 1), 0); }
+  return textureSample(source, sourceSampler, in.uv + vec2f(offset) / vec2f(size));
+}
+
 // A colour at luminance 1, the same for a pixel and its premultiplied value. Black counts as grey.
 fn colourOf(colour: vec3f) -> vec3f {
   let brightness = luminance(colour);
@@ -219,7 +233,7 @@ fn alike(neighbour: vec4f, own: f32, difference: f32) -> f32 {
 fn reduceNoise(in: Varyings) -> @location(0) vec4f {
   let size = vec2f(textureDimensions(source));
   let shownLevel = max(log2(abs(dpdx(in.uv.x)) * size.x), 0); // 0 at full size
-  let photo = textureSample(source, sourceSampler, in.uv);
+  let photo = sourcePixel(in, vec2i(0));
   var brightness = luminance(photo.rgb) / max(photo.a, 0.00001);
   let own = perceptual(photo);
 
@@ -231,7 +245,7 @@ fn reduceNoise(in: Varyings) -> @location(0) vec4f {
     for (var y = -NOISE_RADIUS; y <= NOISE_RADIUS; y++) {
       for (var x = -NOISE_RADIUS; x <= NOISE_RADIUS; x++) {
         let offset = vec2f(f32(x), f32(y));
-        let neighbour = textureSample(source, sourceSampler, in.uv + offset / size);
+        let neighbour = sourcePixel(in, vec2i(x, y));
         let weight = exp(-dot(offset, offset) / (2 * NOISE_FALLOFF * NOISE_FALLOFF)) * alike(neighbour, own, difference);
         sums += weight * vec2f(luminance(neighbour.rgb), neighbour.a);
       }
@@ -267,7 +281,7 @@ const SHARPEN_SAMPLES = 4; // Sharpening's blur takes a 9 × 9 grid of samples, 
 fn sharpen(in: Varyings) -> @location(0) vec4f {
   let photoSize = vec2f(uniforms.photoWidth, uniforms.photoHeight);
   let radius = uniforms.sharpeningRadius / 10;
-  let pixel = textureSample(source, sourceSampler, in.uv);
+  let pixel = sourcePixel(in, vec2i(0));
   let own = perceptual(pixel);
   var sums = vec2f(0); // of weight × alpha × perceptual brightness, and of weight × alpha
   for (var y = -SHARPEN_SAMPLES; y <= SHARPEN_SAMPLES; y++) {
@@ -524,17 +538,23 @@ fn decodeSrgb(colour: vec3f) -> vec3f {
   return select(pow((colour + 0.055) / 1.055, vec3f(2.4)), colour / 12.92, colour <= vec3f(0.04045));
 }
 
+// `value` at the nearest of the 256 levels a file has. Export rounds here, like the Histogram and the RGB readout, as GPUs may
+// round a value about halfway between two levels to either one when they store it.
+fn toLevel(value: vec3f) -> vec3f {
+  return round(value * 255) / 255;
+}
+
 @fragment
 fn exportOnWhite(in: Varyings) -> @location(0) vec4f {
   let photo = photoPixel(in);
-  return vec4f(encodeSrgb(mix(vec3f(1), developed(photo, in.uv), photo.a)), 1);
+  return vec4f(toLevel(encodeSrgb(mix(vec3f(1), developed(photo, in.uv), photo.a))), 1);
 }
 
 @fragment
 fn exportTransparent(in: Varyings) -> @location(0) vec4f {
   let photo = photoPixel(in);
   // The browser divides the encoded values by alpha, so multiply after converting, or the colours come out too bright.
-  return vec4f(encodeSrgb(developed(photo, in.uv)) * photo.a, photo.a);
+  return vec4f(toLevel(encodeSrgb(developed(photo, in.uv)) * photo.a), photo.a);
 }
 
 // The Histogram: how many of the photo's pixels, through the Develop settings and encoded as sRGB like an Export, sit
