@@ -36,7 +36,8 @@ function makeResizable(container) {
 
 /**
  * Runs the Main and Modules tabs in `container`, the Inspector: Main shows the Modules the user has added, and the Module
- * library lists all of them. Calls `onChange` with the new Develop settings whenever the user changes one.
+ * library lists all of them. Calls `onChange` with the new Develop settings whenever the user changes one, and when they remove a
+ * Module, which resets its Adjustments, with its id too.
  */
 export function createInspector(container, onChange) {
   const tabs = [...container.querySelectorAll('.inspector-tabs [role="tab"]')];
@@ -61,21 +62,20 @@ export function createInspector(container, onChange) {
     const module = entry.toneCurve ? new ToneCurveModule(entry, change) : new SliderModule(entry, change);
     module.expanded = !savedLayout.collapsed.includes(id);
     module.element.addEventListener('toggle', saveLayout);
-    module.removeButton.addEventListener('click', () => remove(id, title, module));
+    // Neither button takes a double-click's second click: another Module's cross, or Add, is under the cursor by then.
+    module.removeButton.addEventListener('click', (event) => {
+      if (event.detail < 2) remove(id, module);
+    });
     mainList.append(module.element);
 
     const row = document.createElement('li');
     const rowButton = document.createElement('button');
     rowButton.type = 'button';
     rowButton.className = 'button-primary';
-    rowButton.addEventListener('click', () => {
-      if (main.includes(id)) {
-        remove(id, title, module);
-        return;
-      }
-      main = addToMain(main, id);
-      showMain();
-      saveLayout();
+    rowButton.addEventListener('click', (event) => {
+      if (event.detail > 1) return;
+      if (main.includes(id)) remove(id, module);
+      else setInMain(id, true);
     });
     row.append(title, rowButton);
     library.append(row);
@@ -101,23 +101,18 @@ export function createInspector(container, onChange) {
     localStorage.setItem(LAYOUT_KEY, JSON.stringify({ main, collapsed }));
   }
 
-  /** Whether the user is being asked about removing a Module, so a double-click doesn't ask twice. */
-  let asking = false;
-  async function remove(id, title, module) {
-    if (asking) return;
-    if (!module.isDefault(developSettings)) {
-      const defaults = module.defaults();
-      asking = true;
-      const agreed = await window.magenta.confirmRemoveModule(title, Object.keys(defaults).length);
-      asking = false;
-      if (!agreed) return;
-      developSettings = { ...developSettings, ...defaults };
-      module.show(developSettings);
-      onChange(developSettings);
-    }
-    main = removeFromMain(main, id);
+  /** Adds the Module `id` to Main, or takes it out without resetting its Adjustments. */
+  function setInMain(id, added) {
+    main = added ? addToMain(main, id) : removeFromMain(main, id);
     showMain();
     saveLayout();
+  }
+
+  function remove(id, module) {
+    developSettings = { ...developSettings, ...module.defaults() };
+    module.show(developSettings);
+    setInMain(id, false);
+    onChange(developSettings, id);
   }
 
   selectableTabs(tabs, (selected) => {
@@ -135,14 +130,20 @@ export function createInspector(container, onChange) {
   makeResizable(container);
 
   return {
-    /** Shows a newly opened Document's Develop settings, and lets the user change them. */
+    /**
+     * Shows the Develop settings of a newly opened Document, or after Undo or Redo, and lets the user change them. Puts the
+     * Modules they change in Main.
+     */
     open(settings) {
       developSettings = settings;
-      for (const module of modules) {
+      for (const { id, module } of entries) {
         module.body.disabled = false; // first, as the Tone Curve only lets its points be focused in an enabled fieldset
         module.show(settings);
+        if (!module.isDefault(settings)) setInMain(id, true);
       }
     },
+
+    setInMain,
 
     /** Draws the Histogram's counts behind the Tone Curve, or nothing for null. */
     showCounts: (counts) => toneCurve.showCounts(counts),

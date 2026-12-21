@@ -3,18 +3,29 @@ import { createCanvas } from './canvas.js';
 import { createHistogram } from './histogram.js';
 import { createInspector } from './inspector.js';
 import { createPipeline } from './pipeline.js';
+import { createSteps } from './steps.js';
 
 const inspectorPlaceholder = document.querySelector('.inspector-placeholder');
 const exportButton = document.getElementById('export');
 const exportStatus = document.getElementById('export-status');
 const revealButton = document.getElementById('reveal-export');
+const undoButton = document.getElementById('undo');
+const redoButton = document.getElementById('redo');
+const isMac = navigator.userAgent.includes('Mac');
 
 /** @type {{ name: string, photo: import('./pipeline.js').Photo, developSettings: Record<string, number>, cameraInfo: object } | null} */
 let currentDocument = null;
 
-const inspector = createInspector(document.querySelector('.inspector'), (developSettings) => {
+/** The current Document's Steps. */
+let steps = createSteps();
+
+const inspector = createInspector(document.querySelector('.inspector'), (developSettings, removed) => {
+  if (!currentDocument) return; // Modules can be removed before a photo opens
+  steps.change(currentDocument.developSettings, developSettings, removed);
   currentDocument.developSettings = developSettings;
+  typing = false; // the box now shows the applied value, so there is no typing left to undo
   showDocument();
+  updateToolbar();
 });
 
 /** All null until WebGPU has started, and for good if this computer can't run it. */
@@ -37,8 +48,10 @@ function showDocument() {
 }
 
 // Say things the way the user's platform does.
-if (navigator.userAgent.includes('Mac')) {
+if (isMac) {
   document.getElementById('open-shortcut').textContent = '⌘O';
+  undoButton.title = 'Undo (⌘Z)';
+  redoButton.title = 'Redo (⇧⌘Z)';
   revealButton.textContent = 'Show in Finder';
 }
 
@@ -47,6 +60,71 @@ window.magenta.onMenuOpen(openDocument);
 exportButton.addEventListener('click', exportDocument);
 window.magenta.onMenuExport(exportDocument);
 revealButton.addEventListener('click', () => window.magenta.revealExport());
+
+/** Whether the user is typing in a text box, so there is text to undo rather than a Step. */
+let typing = false;
+window.addEventListener('input', (event) => (typing = event.target.matches('input[type="text"], input[type="search"]')));
+window.addEventListener('focusout', () => (typing = false));
+window.addEventListener('change', (event) => {
+  if (event.target.type === 'text') typing = false; // applied, or put back if it was no number
+});
+
+// Each press of the mouse or a key starts a new Step, but a held key's repeats and a double-click's second press carry it on.
+window.addEventListener('pointerdown', (event) => {
+  // Applies what was typed before a slider moves, as the box loses focus only after that.
+  if (typing && event.target !== document.activeElement) document.activeElement.blur();
+  steps.end();
+}, true);
+window.addEventListener('mousedown', (event) => {
+  if (event.detail > 1) steps.resume();
+}, true);
+window.addEventListener('keydown', (event) => {
+  // While the mouse is held, as :active says, a key such as J isn't the end of its drag.
+  if (!event.repeat && !document.querySelector(':active')) steps.end();
+}, true);
+
+function updateToolbar() {
+  undoButton.disabled = !steps.canUndo();
+  redoButton.disabled = !steps.canRedo();
+}
+
+function undo() {
+  if (typing) document.execCommand('undo');
+  else {
+    const step = steps.undo();
+    if (step) restore(step.before, step.removed, true);
+  }
+}
+
+function redo() {
+  if (typing) document.execCommand('redo');
+  else {
+    const step = steps.redo();
+    if (step) restore(step.after, step.removed, false);
+  }
+}
+
+/** Shows `developSettings`, with the Module `removed` by the Step, if any, in Main or not. */
+function restore(developSettings, removed, inMain) {
+  currentDocument.developSettings = developSettings;
+  inspector.open(developSettings);
+  if (removed) inspector.setInMain(removed, inMain);
+  showDocument();
+  updateToolbar();
+}
+
+undoButton.addEventListener('click', undo);
+redoButton.addEventListener('click', redo);
+window.magenta.onMenuUndo(undo);
+window.magenta.onMenuRedo(redo);
+window.addEventListener('keydown', (event) => {
+  if (!(isMac ? event.metaKey : event.ctrlKey) || event.altKey) return;
+  const key = event.key.toLowerCase();
+  if (key !== 'z' && (key !== 'y' || isMac)) return;
+  event.preventDefault(); // or the menu, or the text box, does it as well
+  if (key === 'y' || event.shiftKey) redo();
+  else undo();
+});
 
 /** The ID of the newest file received, so a photo that finishes loading after a newer one arrived is dropped. */
 let newestId = null;
@@ -77,6 +155,8 @@ async function openDocument() {
   // Only now that the Canvas can't draw it any more. exportDocument() frees the one it's exporting.
   if (replaced !== exportingDocument) replaced?.photo.destroy();
   inspector.open(currentDocument.developSettings);
+  steps = createSteps();
+  updateToolbar();
 
   document.title = `${file.name} — Magenta`;
   inspectorPlaceholder.hidden = true;

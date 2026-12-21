@@ -94,7 +94,28 @@ function buildMenu() {
         isMac ? { role: 'close' } : { role: 'quit' },
       ],
     },
-    { role: 'editMenu' },
+    {
+      // The role's own menu, but its Undo and Redo work only on text boxes. These leave it to the renderer, which also
+      // handles their keys, so that they aren't used up by a text box first.
+      role: 'editMenu',
+      submenu: [
+        { id: 'edit-undo', label: 'Undo', accelerator: 'CmdOrCtrl+Z', click: (_item, win) => win?.webContents.send('menu:undo') },
+        { id: 'edit-redo', label: 'Redo', accelerator: 'CmdOrCtrl+Shift+Z', click: (_item, win) => win?.webContents.send('menu:redo') },
+        { type: 'separator' },
+        { role: 'cut' },
+        { role: 'copy' },
+        { role: 'paste' },
+        ...(isMac
+          ? [
+              { role: 'pasteAndMatchStyle' },
+              { role: 'delete' },
+              { role: 'selectAll' },
+              { type: 'separator' },
+              { label: 'Speech', submenu: [{ role: 'startSpeaking' }, { role: 'stopSpeaking' }] },
+            ]
+          : [{ role: 'delete' }, { type: 'separator' }, { role: 'selectAll' }]),
+      ],
+    },
     { role: 'viewMenu' },
     { role: 'windowMenu' },
   ];
@@ -113,17 +134,6 @@ ipcMain.handle('document:choose-export', (event) =>
 ipcMain.handle('document:write-export', (_event, bytes) => exporter.write(bytes));
 ipcMain.on('document:export-failed', (_event, cause) => exporter.failed(cause));
 ipcMain.on('document:reveal-export', () => exporter.reveal());
-ipcMain.handle('module:confirm-remove', async (event, title, count) => {
-  const buttons = ['Remove', 'Cancel'];
-  const { response } = await dialog.showMessageBox(BrowserWindow.fromWebContents(event.sender), {
-    type: 'warning',
-    message: `Remove ${title}? Its ${count} Adjustments go back to their defaults.`,
-    buttons,
-    defaultId: 1,
-    cancelId: 1,
-  });
-  return buttons[response] === 'Remove';
-});
 
 app.whenReady().then(() => {
   buildMenu();

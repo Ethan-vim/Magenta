@@ -58,10 +58,17 @@ body {
 
 /* Canvas */
 
+.canvas-column {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
 .canvas {
   position: relative;
   flex: 1;
-  min-width: 0;
+  min-height: 0;
   display: grid;
   place-items: center;
   background: var(--canvas-bg);
@@ -148,6 +155,55 @@ kbd {
   border-radius: var(--radius);
   font: inherit;
   font-size: 12px;
+}
+
+/* Toolbar */
+
+.toolbar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  height: 28px;
+  padding: 0 4px;
+  border-top: 1px solid var(--border);
+  background: var(--inspector-bg);
+}
+
+.toolbar-button {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius);
+  background: none;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.toolbar-button:enabled:hover {
+  background: var(--border);
+}
+
+.toolbar-button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.toolbar-button:focus {
+  outline: none;
+}
+
+.toolbar-button:focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: -2px; /* inside, or it touches the Canvas and the window's edge */
+}
+
+.toolbar-button svg {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
 }
 
 /* Inspector */
