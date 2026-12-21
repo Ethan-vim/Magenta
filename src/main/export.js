@@ -7,6 +7,8 @@ const path = require('node:path');
 const { insertExif } = require('./exif.js');
 const { formatsFor, resolveName, suggestName } = require('./export-name.js');
 
+const SOMETHING_WRONG = 'something went wrong while writing the file.';
+
 /**
  * Takes the parts of Electron it needs, with the same arguments. Calls `onRunningChange` whenever isRunning() may have
  * changed.
@@ -25,7 +27,7 @@ function createExporter({ showSaveDialog, showMessageBox, showErrorBox, showItem
     onRunningChange();
   }
 
-  function showExportError(original, reason = 'something went wrong while writing the file.') {
+  function showExportError(original, reason = SOMETHING_WRONG) {
     showErrorBox("Couldn't export photo", `Couldn't export ${original.name}: ${reason}`);
   }
 
@@ -108,6 +110,34 @@ function createExporter({ showSaveDialog, showMessageBox, showErrorBox, showItem
       showExportError(original, renderFailedReason(cause));
     },
 
+    /**
+     * Asks on `win` where to write `edits`, the text for a Sidecar of `original`, and writes it there. The dialog starts in
+     * `folder`. Resolves to the file's { name }, or null if the user cancelled or after showing an error.
+     */
+    async exportEdits(win, original, edits, folder) {
+      const options = {
+        defaultPath: path.join(folder, `${original.name}.magenta`),
+        filters: [{ name: 'Magenta edits', extensions: ['magenta'] }],
+        properties: ['showOverwriteConfirmation'],
+      };
+      for (;;) {
+        const { canceled, filePath } = await showSaveDialog(win, options);
+        if (canceled || !filePath) return null;
+        // Always with this extension, so it can't replace a photo.
+        const target = path.extname(filePath).toLowerCase() === '.magenta' ? filePath : `${filePath}.magenta`;
+        const name = path.basename(target);
+        if (target !== filePath && existsSync(target) && !(await confirmReplace(win, name))) continue;
+        try {
+          await writeWhole(target, edits, () => true);
+        } catch (error) {
+          showErrorBox("Couldn't export edits", `Couldn't export the edits to ${original.name}: ${writeFailedReason(error.code)}`);
+          return null;
+        }
+        exported = target;
+        return { name };
+      }
+    },
+
     /** Shows the last exported file in the system's file manager. */
     reveal() {
       if (exported) showItemInFolder(exported);
@@ -141,14 +171,15 @@ async function writeWhole(target, bytes, isWanted) {
   }
 }
 
-// What to tell the user, or undefined for anything without a message of its own.
+// What to tell the user.
 function writeFailedReason(code) {
   if (code === 'ENOSPC') return "there isn't enough space on the disk.";
   if (['EACCES', 'EPERM', 'EROFS'].includes(code)) return "you don't have permission to save in that folder.";
+  return SOMETHING_WRONG;
 }
 
 function renderFailedReason(cause) {
   if (cause?.reason === 'out-of-memory') return "there isn't enough graphics memory (VRAM) to export this photo.";
 }
 
-module.exports = { createExporter };
+module.exports = { createExporter, writeFailedReason, writeWhole };

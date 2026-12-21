@@ -723,8 +723,14 @@ kbd {
   border-top: 1px solid var(--border);
 }
 
+.export-buttons {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
 .export .button-primary {
-  width: 100%;
+  padding-inline: 8px; /* or the text wraps in the narrowest Inspector */
 }
 
 .export-result {
