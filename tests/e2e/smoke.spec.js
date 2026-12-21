@@ -13,12 +13,18 @@ let userData;
 // Each test has its own folder for what the app saves, so nothing leaks between tests or into the user's own Magenta.
 const makeUserData = () => fs.mkdtemp(path.join(os.tmpdir(), 'magenta-e2e-'));
 const removeUserData = (folder) => fs.rm(folder, { recursive: true, force: true, maxRetries: 5 });
-const launch = (folder, options) =>
-  electron.launch({ args: [path.join(__dirname, '..', '..'), `--user-data-dir=${folder}`], ...options });
+// The pixel tests read points beside edges at the 200% of a Retina screen, so other systems are set to that whatever their
+// screen's own scale. Macs keep their own.
+const launch = (folder, { scale = 2, ...options } = {}) => {
+  const scaleArgs = process.platform === 'darwin' ? [] : [`--force-device-scale-factor=${scale}`];
+  return electron.launch({ args: [path.join(__dirname, '..', '..'), `--user-data-dir=${folder}`, ...scaleArgs], ...options });
+};
 
-async function start() {
-  electronApp = await launch(userData);
+async function start(options) {
+  electronApp = await launch(userData, options);
   page = await electronApp.firstWindow();
+  // The computer's own mouse can end a drag or a hover in the middle of a test. Playwright's mouse still works.
+  await electronApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setIgnoreMouseEvents(true));
   // Messages sent before the renderer script registers its listeners are dropped.
   await page.waitForLoadState('domcontentloaded');
 }
@@ -849,6 +855,7 @@ async function dragInspectorEdge(dx) {
 }
 
 test("the gap beside the Inspector's Modules is the same on both sides, with and without a scrollbar", async () => {
+  await changeWindow({ size: [1280, 900] }); // a small screen opens a window too short for even the collapsed Modules
   const gaps = () =>
     page.locator('.inspector').evaluate((inspector) => {
       const [outer, box] = [inspector, inspector.querySelector('.module')].map((element) => element.getBoundingClientRect());
@@ -886,7 +893,9 @@ test("dragging the Inspector's edge resizes it and its sliders, from 280px up to
 test("the Inspector's width survives a small window and a restart, and double-clicking its edge resets it", async () => {
   await dragInspectorEdge(-200);
   await changeWindow({ size: [800, 500] });
-  await expect.poll(inspectorWidth).toBe(400);
+  // Not the Inspector's own width, as on Windows the window's frame takes some of the 800px.
+  await expect.poll(async () => (await page.locator('.canvas').boundingBox()).width).toBe(400);
+  expect(await inspectorWidth()).toBeLessThan(530);
   await changeWindow({ size: [1280, 800] });
   await expect.poll(inspectorWidth).toBe(530);
 
@@ -2142,10 +2151,12 @@ function expectClose(actual, expected, tolerance) {
   }
 }
 
-// patches.png has flat colours, and the 1 px columns of stripes.png would show any blending between pixels.
-for (const name of ['patches.png', 'stripes.png']) {
-  test(`${name} exported to PNG with nothing changed keeps its pixels`, async () => {
+// patches.png has flat colours, and the 1 px columns of stripes.png would show any blending between pixels, also in the
+// detail pre-pass, which reads the photo again. At 1, neither of its Adjustments here changes black or white.
+for (const [name, label] of [['patches.png'], ['stripes.png'], ['stripes.png', 'Noise Reduction Luminance'], ['stripes.png', 'Sharpening Amount']]) {
+  test(`${name} exported to PNG with ${label ? `${label} at 1` : 'nothing changed'} keeps its pixels`, async () => {
     await openFile(fixture(name));
+    if (label) await enter(label, '1');
 
     await exportTo(inFolder('exported.png'));
 
@@ -2319,12 +2330,19 @@ test("choosing the original photo is refused, even through a link, and the dialo
   await recordErrorBoxes();
   const original = await copyFixture('opaque.jpg', 'beach.jpg');
   const bytes = await fs.readFile(original);
-  await fs.symlink(original, inFolder('link.jpg'));
+  // Windows lets only administrators, or anyone in Developer Mode, make symbolic links.
+  const symlinked = await fs.symlink(original, inFolder('link.jpg')).then(
+    () => true,
+    (error) => {
+      if (process.platform !== 'win32' || error.code !== 'EPERM') throw error;
+      return false;
+    },
+  );
   await fs.link(original, inFolder('hard-link.jpg'));
   await openFile(original);
   // 'beach' becomes beach.jpg. BEACH.JPG is the same file where the disk ignores case, as on macOS and Windows.
   const ignoresCase = await fs.stat(inFolder('BEACH.JPG')).then(() => true, () => false);
-  const names = ['beach.jpg', 'link.jpg', 'hard-link.jpg', 'beach', ...(ignoresCase ? ['BEACH.JPG'] : [])];
+  const names = ['beach.jpg', ...(symlinked ? ['link.jpg'] : []), 'hard-link.jpg', 'beach', ...(ignoresCase ? ['BEACH.JPG'] : [])];
 
   await stubSaveDialog(...names.map(inFolder), inFolder('exported.jpg'));
   await clickFileExport();
@@ -2333,7 +2351,7 @@ test("choosing the original photo is refused, even through a link, and the dialo
   await expect.poll(fileExportEnabled).toBe(true);
   expect(await errorBoxes()).toEqual(names.map(() => originalRefused));
   expect(await fs.readFile(original)).toEqual(bytes);
-  expect(await filesInFolder()).toEqual(['beach.jpg', 'exported.jpg', 'hard-link.jpg', 'link.jpg']);
+  expect(await filesInFolder()).toEqual(['beach.jpg', 'exported.jpg', 'hard-link.jpg', ...(symlinked ? ['link.jpg'] : [])]);
 });
 
 test('an added extension that leads to a taken name asks before replacing it', async () => {
@@ -2801,6 +2819,28 @@ test('the values match the same pixel in an exported PNG, with every Adjustment 
   }
 });
 
+test('the Histogram counts every pixel at the level an exported PNG has it', async () => {
+  // Straight from the pipeline, as the drawn bars don't show one pixel in thousands. The Vignette and Grain give nearly
+  // every pixel its own value, by its place in the photo.
+  const photo = (await fs.readFile(fixture('large.jpg'))).toString('base64');
+  const [counted, exported] = await page.evaluate(async (base64) => {
+    const { createPipeline } = await import('./pipeline.js');
+    const { defaultDevelopSettings } = await import('./adjustments.js');
+    const pipeline = await createPipeline();
+    const photo = await pipeline.load(Uint8Array.from(atob(base64), (c) => c.charCodeAt(0)));
+    const developSettings = { ...defaultDevelopSettings(), vignetteAmount: -60, grainAmount: 30 };
+    const { red, green, blue } = await pipeline.histogram(photo, developSettings);
+
+    const bitmap = await createImageBitmap(new Blob([await pipeline.export(photo, developSettings, 'image/png')]));
+    const context = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d');
+    context.drawImage(bitmap, 0, 0);
+    const levels = [0, 1, 2].map(() => new Array(256).fill(0));
+    context.getImageData(0, 0, bitmap.width, bitmap.height).data.forEach((level, i) => i % 4 < 3 && levels[i % 4][level]++);
+    return [[red, green, blue].map((counts) => [...counts]), levels];
+  }, photo);
+  expect(counted).toEqual(exported);
+});
+
 test('with Noise reduction, the Clipping overlay, the RGB values and the Histogram match the exported PNG', async () => {
   // Light grey noise, each channel on its own from 230 up to 255, where 15% of each channel clips.
   const noise = noisyPatch([100, 120, 100, 60], (random) => [0, 0, 0].map(() => Math.min(255, Math.round(230 + 30 * random()))));
@@ -2889,21 +2929,29 @@ test('moving the cursor quickly never leaves values for an earlier position on s
   }
 });
 
-test('the readout keeps its size and place as the numbers change, and does not move the size line', async () => {
-  await openDrawn('levels.png', [[0, 0, 100, 300, '#000000'], [100, 0, 100, 300, '#0a0a0a'], [200, 0, 100, 300, '#7f3a05'], [300, 0, 100, 300, '#ffffff']]);
-  await expect(photoSize()).toBeVisible();
-  const sizeBefore = await photoSize().boundingBox();
+// At 150%, a common scale on Windows, a 1px border is narrower than 1px, so it can't be made up for with a 1px margin.
+// Macs keep their own scale (see launch()), so there it would only repeat the first one.
+for (const scale of process.platform === 'darwin' ? [2] : [2, 1.5]) {
+  test(`the readout keeps its size and place as the numbers change, and does not move the size line, at ${scale * 100}%`, async () => {
+    if (scale !== 2) {
+      await electronApp.close();
+      await start({ scale });
+    }
+    await openDrawn('levels.png', [[0, 0, 100, 300, '#000000'], [100, 0, 100, 300, '#0a0a0a'], [200, 0, 100, 300, '#7f3a05'], [300, 0, 100, 300, '#ffffff']]);
+    await expect(photoSize()).toBeVisible();
+    const sizeBefore = await photoSize().boundingBox();
 
-  const boxes = [];
-  for (const dx of [-150, -50, 50, 150]) {
-    const before = await rgbReadout().isVisible() ? await rgbReadout().textContent() : null;
-    await hover(dx, 0);
-    await expect(rgbReadout()).not.toHaveText(before ?? '');
-    boxes.push(await rgbReadout().boundingBox());
-    expect(await photoSize().boundingBox()).toEqual(sizeBefore);
-  }
-  for (const box of boxes) expect(box).toEqual(boxes[0]);
-});
+    const boxes = [];
+    for (const dx of [-150, -50, 50, 150]) {
+      const before = await rgbReadout().isVisible() ? await rgbReadout().textContent() : null;
+      await hover(dx, 0);
+      await expect(rgbReadout()).not.toHaveText(before ?? '');
+      boxes.push(await rgbReadout().boundingBox());
+      expect(await photoSize().boundingBox()).toEqual(sizeBefore);
+    }
+    for (const box of boxes) expect(box).toEqual(boxes[0]);
+  });
+}
 
 test('opening another photo while the cursor rests on the Canvas brings back the camera info', async () => {
   await openPatches();

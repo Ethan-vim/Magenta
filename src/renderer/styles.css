@@ -646,13 +646,14 @@ kbd {
   visibility: hidden;
 }
 
-/* In the camera info's place while the cursor is over the photo: a box whose border and padding overlap the space
-   around the line instead of moving it. Its text never changes width (see rgbText()). */
+/* In the camera info's place while the cursor is over the photo: a box whose frame and padding overlap the space
+   around the line instead of moving it. The frame is a shadow, as a border would take up space. Its text never changes
+   width (see rgbText()). */
 .rgb-readout {
   align-self: flex-start;
-  margin: -1px -5px; /* minus the border and padding, so the text lines up with the size line */
+  margin: 0 -4px; /* minus the padding, so the text lines up with the size line */
   padding: 0 4px;
-  border: 1px solid var(--border);
+  box-shadow: 0 0 0 1px var(--border);
   border-radius: var(--radius);
   background: var(--well-bg);
   color: var(--text);

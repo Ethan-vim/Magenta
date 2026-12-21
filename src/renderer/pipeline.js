@@ -66,8 +66,11 @@ export async function createPipeline() {
     renderPipeline('coefficientsAcross', SUMS_FORMAT),
     renderPipeline('coefficientsDown', SURROUNDINGS_FORMAT),
   ];
-  const reduceNoise = renderPipeline('reduceNoise', DETAIL_FORMAT);
-  const sharpen = renderPipeline('sharpen', DETAIL_FORMAT);
+  // Each detail pass, for a copy shrunk from what it reads and for one the same size (see sourcePixel() in develop.wgsl).
+  const [reduceNoise, sharpen] = ['reduceNoise', 'sharpen'].map((entryPoint) => ({
+    shrunk: renderPipeline(entryPoint, DETAIL_FORMAT),
+    sameSize: renderPipeline(entryPoint, DETAIL_FORMAT, { SAME_SIZE: 1 }),
+  }));
   const darkChannelPasses = [
     renderPipeline('surroundingsAcross', SUMS_FORMAT, { DARK_CHANNEL: 1 }),
     ...surroundingsPasses.slice(1),
@@ -203,8 +206,9 @@ export async function createPipeline() {
     const extraEntries = [{ binding: 2, resource: { buffer: uniforms } }];
     const copies = [];
     let source = photo.texture;
-    for (const pipeline of passes) {
+    for (const { shrunk, sameSize } of passes) {
       const copy = device.createTexture({ size, format: DETAIL_FORMAT, usage });
+      const pipeline = source.width === copy.width && source.height === copy.height ? sameSize : shrunk;
       renderPass(encoder, pipeline, source.createView(), copy.createView(), { extraEntries });
       copies.push(copy);
       source = copy;
