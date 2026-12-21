@@ -1,9 +1,9 @@
 // What a Sidecar holds: JSON with a format version, the Develop settings and the Crop. src/main/sidecar.js keeps the file.
 import { ADJUSTMENTS, clamp, defaultDevelopSettings } from './adjustments.js';
-import { isWhole, wholePhoto } from './crop.js';
+import { STRAIGHTEN, fitted, isWhole, surrounding, wholePhoto } from './crop.js';
 import { CURVES } from './tone-curve.js';
 
-/** The newest version, which added the Crop. Older ones are still read. */
+/** The newest version, which added the Crop with all that it holds. Older ones are still read. */
 const VERSION = 2;
 
 /**
@@ -46,11 +46,19 @@ export function readSidecar(text, photo) {
 
 // The part of a Crop that's inside `photo`, in whole pixels. Undefined if there is none, or it isn't a rectangle.
 function readCrop(crop, photo) {
-  const { x, y, width, height } = crop ?? {};
+  const { x, y, width, height, angle, turns, flipped } = crop ?? {};
   if (![x, y, width, height].every((value) => typeof value === 'number')) return undefined;
-  const [left, right] = [x, x + width].map((at) => Math.round(clamp({ min: 0, max: photo.width }, at)));
-  const [top, bottom] = [y, y + height].map((at) => Math.round(clamp({ min: 0, max: photo.height }, at)));
-  return right > left && bottom > top ? { x: left, y: top, width: right - left, height: bottom - top } : undefined;
+  const view = {
+    ...wholePhoto(photo),
+    angle: typeof angle === 'number' ? Math.round(clamp(STRAIGHTEN, angle)) + 0 : 0, // no -0
+    turns: [1, 2, 3].includes(turns) ? turns : 0,
+    flipped: flipped === true,
+  };
+  const area = surrounding(view, photo);
+  const [left, right] = [x, x + width].map((at) => Math.round(clamp({ min: area.x, max: area.x + area.width }, at)));
+  const [top, bottom] = [y, y + height].map((at) => Math.round(clamp({ min: area.y, max: area.y + area.height }, at)));
+  if (!(right > left && bottom > top)) return undefined;
+  return fitted({ ...view, x: left, y: top, width: right - left, height: bottom - top }, photo);
 }
 
 // A curve's points, in range, sorted and at most one per input, as the spline needs them. Undefined if they make no curve.
