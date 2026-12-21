@@ -42,7 +42,13 @@ test.afterEach(async () => {
 });
 
 // The native file dialog can't be driven by Playwright, so make it return `filePath` (null = cancel).
+// A fixture opens as a new copy, so its edits aren't saved next to the fixture, or seen by a later open.
 async function stubOpenDialog(filePath) {
+  if (filePath && path.dirname(filePath) === fixture('')) {
+    const copy = path.join(await fs.mkdtemp(path.join(userData, 'photo-')), path.basename(filePath));
+    await fs.copyFile(filePath, copy).catch(() => {}); // missing.png stays missing
+    filePath = copy;
+  }
   await electronApp.evaluate(({ dialog }, filePath) => {
     dialog.showOpenDialog = async () =>
       filePath ? { canceled: false, filePaths: [filePath] } : { canceled: true, filePaths: [] };
@@ -2475,7 +2481,7 @@ async function finishExport() {
   await page.evaluate(release);
 }
 
-const exportButton = () => page.getByRole('button', { name: /^Export/ });
+const exportButton = () => page.getByRole('button', { name: /^Export(ing…)?$/ });
 const exportStatus = () => page.getByRole('status');
 const revealButton = () => page.getByRole('button', { name: /^Show in/ });
 
@@ -3424,4 +3430,344 @@ test('while the user types in a text box, Undo and Redo work on the typing', asy
   await expect(searchBox()).not.toHaveValue('zz');
   await inspectorTab('Main').click();
   await expect(exposureBox()).toHaveValue('+1.00');
+});
+
+// Sidecar
+const sidecarOf = async (name) => JSON.parse(await fs.readFile(inFolder(`${name}.magenta`), 'utf8'));
+const exposureIn = async (name) => (await sidecarOf(name).catch(() => null))?.developSettings.exposure;
+
+// Writes a Sidecar for the photo `name` in this test's folder: `content` as it is if it's text, or else as Develop settings.
+async function writeSidecar(name, content) {
+  const text = typeof content === 'string' ? content : JSON.stringify({ version: 1, developSettings: content });
+  await fs.writeFile(inFolder(`${name}.magenta`), text);
+}
+
+// Replaces the native question dialogs with one that records each question in `questions` and picks the button `answer`.
+async function stubQuestions(answer) {
+  await electronApp.evaluate(({ dialog }, answer) => {
+    globalThis.questions = [];
+    dialog.showMessageBox = async (_win, options) => {
+      globalThis.questions.push(options.message);
+      return { response: options.buttons.indexOf(answer) };
+    };
+  }, answer);
+}
+const questions = () => electronApp.evaluate(() => globalThis.questions);
+
+const clickClose = () => electronApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close());
+const clickQuit = () => electronApp.evaluate(({ app }) => void setImmediate(() => app.quit()));
+
+test('edits, curves included, save by themselves and are back after opening another photo and after a restart', async () => {
+  const photo = await copyFixture('patches.png');
+  const bytes = await fs.readFile(photo);
+  await openFile(photo);
+  const straight = await greyPatch();
+  await enter('Exposure', '-1');
+  await changePointCurve();
+  const [point, grey] = [await pointLevels(2), await greyPatch()];
+  expect(grey).not.toEqual(straight);
+  await expect.poll(async () => (await sidecarOf('patches.png').catch(() => null))?.developSettings.pointCurve[1]).toEqual(point);
+
+  const expectEdits = async () => {
+    await expect(exposureBox()).toHaveValue('-1.00');
+    expect(await pointLevels(2)).toEqual(point);
+    await expect.poll(greyPatch).toEqual(grey);
+  };
+  await openFile(await copyFixture('opaque.jpg'));
+  await expect(exposureBox()).toHaveValue('0.00');
+  await openFile(photo);
+  await expectEdits();
+  await expect(undoButton()).toBeDisabled();
+
+  await electronApp.close();
+  await start();
+  await openFile(photo);
+  await expectEdits();
+  expect(await fs.readFile(photo)).toEqual(bytes);
+  expect(await filesInFolder()).toEqual(['opaque.jpg', 'patches.png', 'patches.png.magenta']);
+});
+
+for (const [how, leave] of [['closing the window', clickClose], ['quitting', clickQuit]]) {
+  test(`${how} straight after a change saves it, also while an earlier save is still running`, async () => {
+    await openFile(await copyFixture('patches.png'));
+    // Every save now takes a while.
+    await electronApp.evaluate(() => {
+      const fs = process.getBuiltinModule('node:fs/promises');
+      const { rename } = fs;
+      fs.rename = async (...args) => {
+        globalThis.saving = true;
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+        return rename(...args);
+      };
+    });
+    await enter('Exposure', '1');
+    await expect.poll(() => electronApp.evaluate(() => globalThis.saving)).toBe(true);
+    await exposureBox().press('ArrowUp');
+    const closed = electronApp.waitForEvent('close');
+    await leave();
+    await closed;
+
+    expect(await exposureIn('patches.png')).toBe(101);
+    expect(await filesInFolder()).toEqual(['patches.png', 'patches.png.magenta']); // no temporary file either
+  });
+}
+
+test('quitting while the page is still busy saves the key press it has not handled yet', async () => {
+  await openFile(await copyFixture('patches.png'));
+  await exposureSlider().focus();
+  await page.evaluate(() => {
+    const block = () => {
+      const end = performance.now() + 800;
+      while (performance.now() < end);
+    };
+    setTimeout(block, 50);
+  });
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  page.keyboard.press('ArrowUp').catch(() => {}); // not awaited, as the page answers only once it's free, if it still can
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  const closed = electronApp.waitForEvent('close');
+  await clickQuit();
+  await closed;
+
+  expect(await exposureIn('patches.png')).toBe(1);
+});
+
+test('quitting works even if the page is frozen for good', async () => {
+  await page.evaluate(() => {
+    const freeze = () => {
+      for (;;);
+    };
+    setTimeout(freeze, 50);
+  });
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  const closed = electronApp.waitForEvent('close', { timeout: 10_000 });
+  await clickQuit();
+  await closed;
+});
+
+test('opening the same photo again, or reloading, straight after a change keeps it', async () => {
+  const photo = await copyFixture('patches.png');
+  await openFile(photo);
+  await enter('Exposure', '1');
+  await clickFileOpen();
+  await expect(undoButton()).toBeDisabled(); // it has opened again
+  await expect(exposureBox()).toHaveValue('+1.00');
+
+  await enter('Exposure', '2');
+  await page.reload();
+  await openFile(photo);
+  await expect(exposureBox()).toHaveValue('+2.00');
+});
+
+test('there is no Sidecar at the defaults, and undoing everything deletes it', async () => {
+  await openFile(await copyFixture('patches.png'));
+  await enter('Exposure', '1');
+  await enter('Contrast', '20');
+  await expect.poll(async () => (await sidecarOf('patches.png').catch(() => null))?.developSettings.contrast).toBe(20);
+
+  await undoButton().click();
+  await expect.poll(async () => (await sidecarOf('patches.png')).developSettings.contrast).toBe(0);
+  await undoButton().click();
+  await expect.poll(filesInFolder).toEqual(['patches.png']);
+  await redoButton().click();
+  await expect.poll(() => exposureIn('patches.png')).toBe(100);
+});
+
+test('a damaged or newer Sidecar is reported and renamed, and the photo opens without edits', async () => {
+  await recordErrorBoxes();
+  const photo = await copyFixture('patches.png');
+  const newer = '{"version": 2, "developSettings": {"exposure": 100}}';
+  const opened = (why, kept) => ({
+    title: "Couldn't read edits",
+    content: `The edits saved for patches.png ${why}, so it opened without them. They were kept as ${kept}.`,
+  });
+  await writeSidecar('patches.png', '{"version": 1, "devel');
+  await openFile(photo);
+  await expect.poll(errorBoxes).toEqual([opened('are damaged', 'patches.png.magenta.bak')]);
+  await expect(exposureBox()).toHaveValue('0.00');
+  await enter('Exposure', '1');
+  await expect.poll(() => exposureIn('patches.png')).toBe(100);
+
+  await writeSidecar('patches.png', newer);
+  await openFile(await copyFixture('opaque.jpg'));
+  await openFile(photo);
+  await expect.poll(async () => (await errorBoxes())[1]).toEqual(opened('were saved by a newer version of Magenta', 'patches.png.magenta-2.bak'));
+  await expect(exposureBox()).toHaveValue('0.00');
+  expect(await filesInFolder()).toEqual(['opaque.jpg', 'patches.png', 'patches.png.magenta-2.bak', 'patches.png.magenta.bak']);
+  expect(await fs.readFile(inFolder('patches.png.magenta.bak'), 'utf8')).toBe('{"version": 1, "devel');
+  expect(await fs.readFile(inFolder('patches.png.magenta-2.bak'), 'utf8')).toBe(newer);
+});
+
+test('a Sidecar with values out of range opens at the limit, and brings a removed Module back to Main', async () => {
+  await removeButton('Effects').click();
+  await removeButton('Detail').click();
+  const photo = await copyFixture('patches.png');
+  await writeSidecar('patches.png', { grainAmount: 700 });
+
+  await openFile(photo);
+
+  await expect(headings()).toHaveText(['Basic', 'Tone Curve', 'Local contrast', 'Effects']);
+  await expect(box('Grain Amount')).toHaveValue('100');
+  await expect(exposureBox()).toHaveValue('0.00');
+});
+
+test('in a read-only folder the user is told once, can keep editing, and is asked before the edits are lost', async () => {
+  test.skip(process.platform === 'win32', 'folders have no read-only mode there');
+  await recordErrorBoxes();
+  await stubQuestions('Cancel');
+  const opaque = await copyFixture('opaque.jpg');
+  await fs.mkdir(inFolder('locked'), { recursive: true });
+  await fs.copyFile(fixture('patches.png'), inFolder('locked/patches.png'));
+  await fs.chmod(inFolder('locked'), 0o555);
+  try {
+    await openFile(inFolder('locked/patches.png'));
+    await enter('Exposure', '1');
+    const told = {
+      title: "Couldn't save edits",
+      content: "Couldn't save your edits to patches.png: you don't have permission to save in that folder. You can keep editing.",
+    };
+    await expect.poll(errorBoxes).toEqual([told]);
+    await enter('Exposure', '2');
+    await page.waitForTimeout(600); // long enough for the next save to fail too
+    expect(await errorBoxes()).toEqual([told]);
+
+    const question = 'Your edits to “patches.png” couldn\'t be saved. Do you want to discard them?';
+    await stubOpenDialog(opaque);
+    for (const [i, leave] of [clickFileOpen, clickClose, clickQuit].entries()) {
+      await leave();
+      await expect.poll(questions).toEqual(Array(i + 1).fill(question));
+      await page.waitForTimeout(300); // long enough for it to have closed all the same
+      await expect(page).toHaveTitle('patches.png — Magenta');
+      await expect(exposureBox()).toHaveValue('+2.00');
+    }
+
+    // Back at the defaults there is nothing to lose.
+    await undoButton().click();
+    await undoButton().click();
+    await openFile(opaque);
+    expect(await questions()).toHaveLength(3);
+
+    await openFile(inFolder('locked/patches.png'));
+    await enter('Exposure', '1');
+    await stubQuestions('Discard edits');
+    await openFile(opaque);
+    await openFile(inFolder('locked/patches.png'));
+    await expect(exposureBox()).toHaveValue('0.00');
+    await enter('Exposure', '1');
+    const closed = electronApp.waitForEvent('close');
+    await clickQuit();
+    await closed;
+    expect(await fs.readdir(inFolder('locked'))).toEqual(['patches.png']);
+  } finally {
+    await fs.chmod(inFolder('locked'), 0o755);
+  }
+});
+
+const exportEditsButton = () => page.getByRole('button', { name: 'Export edits' });
+const downloads = () => electronApp.evaluate(({ app }) => app.getPath('downloads'));
+
+test('Export edits writes a Sidecar that gives a copy of the photo the same look, and says what was exported', async () => {
+  await expect(exportEditsButton()).toBeDisabled();
+  await openFile(await copyFixture('patches.png'));
+  await enter('Exposure', '-1');
+  await changePointCurve();
+  const [point, grey] = [await pointLevels(2), await greyPatch()];
+  const exportedPath = inFolder('copy.png.magenta');
+
+  await stubSaveDialog(exportedPath);
+  await exportEditsButton().click();
+
+  await expect(exportStatus()).toHaveText('Exported copy.png.magenta');
+  expect(await saveDialogCalls()).toEqual([{
+    defaultPath: path.join(await downloads(), 'patches.png.magenta'),
+    filters: [{ name: 'Magenta edits', extensions: ['magenta'] }],
+    properties: ['showOverwriteConfirmation'],
+  }]);
+  await electronApp.evaluate(({ shell }) => (shell.showItemInFolder = (filePath) => (globalThis.revealed = filePath)));
+  await revealButton().click();
+  await expect.poll(() => electronApp.evaluate(() => globalThis.revealed)).toBe(exportedPath);
+
+  await openFile(await copyFixture('patches.png', 'copy.png'));
+  await expect(exportStatus()).toHaveText('');
+  await expect(exposureBox()).toHaveValue('-1.00');
+  expect(await pointLevels(2)).toEqual(point);
+  await expect.poll(greyPatch).toEqual(grey);
+});
+
+test('File → Export Edits… works with nothing changed, adds a missing extension, and tells when it fails', async () => {
+  const item = (use) => electronApp.evaluate(({ Menu, BrowserWindow }, use) => {
+    const { enabled, click } = Menu.getApplicationMenu().getMenuItemById('file-export-edits');
+    if (use) click(null, BrowserWindow.getAllWindows()[0]);
+    return enabled;
+  }, use);
+  expect(await item(false)).toBe(false);
+  await recordErrorBoxes();
+  await stubQuestions('Replace');
+  await openFile(await copyFixture('patches.png'));
+  expect(await item(false)).toBe(true);
+  await fs.writeFile(inFolder('taken.magenta'), 'someone else');
+
+  await stubSaveDialog(inFolder('taken'));
+  await item(true);
+  await expect(exportStatus()).toHaveText('Exported taken.magenta');
+  expect(await questions()).toEqual(['“taken.magenta” already exists. Do you want to replace it?']);
+  expect((await sidecarOf('taken')).developSettings.exposure).toBe(0);
+  expect(await filesInFolder()).toEqual(['patches.png', 'taken.magenta']);
+
+  await stubSaveDialog(null);
+  await item(true);
+  await expect.poll(async () => (await saveDialogCalls()).length).toBe(1);
+  await expect(exportEditsButton()).toBeEnabled();
+  await expect(exportStatus()).toHaveText('Exported taken.magenta'); // cancelled
+
+  await stubSaveDialog(inFolder('missing/edits.magenta'));
+  await exportEditsButton().click();
+  await expect.poll(errorBoxes).toEqual([
+    { title: "Couldn't export edits", content: "Couldn't export the edits to patches.png: something went wrong while writing the file." },
+  ]);
+  await expect(exportEditsButton()).toBeEnabled();
+});
+
+test('the Export and Export edits buttons share one line and fit the narrowest Inspector', async () => {
+  await openPatches();
+  await dragInspectorEdge(1000);
+  expect(await inspectorWidth()).toBe(280);
+  const [first, second] = [await exportButton().boundingBox(), await exportEditsButton().boundingBox()];
+  expect(second.y).toBe(first.y);
+  expect(second.height).toBe(first.height);
+  await stubSaveDialog(inFolder('exported.png'));
+  await holdExport('it is being encoded');
+  await exportButton().click();
+  await expect(exportButton()).toHaveText('Exporting…');
+  expect(await exportButton().boundingBox()).toEqual(first); // the longer text doesn't move anything
+  for (const button of [exportButton(), exportEditsButton()]) {
+    expect(await button.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+  }
+  await finishExport();
+  await expect(exportStatus()).toHaveText('Exported exported.png');
+});
+
+test('a damaged Sidecar in a read-only folder stays as it is, and nothing is asked once a change is undone', async () => {
+  test.skip(process.platform === 'win32', 'folders have no read-only mode there');
+  await recordErrorBoxes();
+  await stubQuestions('Cancel');
+  const opaque = await copyFixture('opaque.jpg');
+  await fs.mkdir(inFolder('locked'), { recursive: true });
+  await fs.copyFile(fixture('patches.png'), inFolder('locked/patches.png'));
+  await writeSidecar('locked/patches.png', 'damaged');
+  await fs.chmod(inFolder('locked'), 0o555);
+  try {
+    await openFile(inFolder('locked/patches.png'));
+    await expect.poll(errorBoxes).toEqual([
+      { title: "Couldn't read edits", content: 'The edits saved for patches.png are damaged, so it opened without them.' },
+    ]);
+    await enter('Exposure', '1');
+    await expect.poll(async () => (await errorBoxes())[1]?.title).toBe("Couldn't save edits");
+    await undoButton().click();
+    await openFile(opaque);
+    expect(await questions()).toEqual([]);
+    expect(await fs.readFile(inFolder('locked/patches.png.magenta'), 'utf8')).toBe('damaged');
+  } finally {
+    await fs.chmod(inFolder('locked'), 0o755);
+  }
 });
