@@ -5,7 +5,7 @@ An open-source desktop photo editor. This glossary names the things a user sees 
 ## Language
 
 **Document**:
-One opened photo and everything known about it: where it came from, its original pixels, and its Develop settings. Editing never changes the original pixels. A window holds at most one Document.
+One opened photo and everything known about it: where it came from, its original pixels, its Develop settings and its Crop. Editing never changes the original pixels. A window holds at most one Document.
 _Avoid_: Image, file, project
 
 **Canvas**:
@@ -15,6 +15,10 @@ _Avoid_: Viewport, preview, stage
 **Inspector**:
 The vertical panel on the right side of the window that holds controls for working on the Document. The user chooses its width, which is part of the app's layout, not of any Document.
 _Avoid_: Adjustments panel, sidebar, properties panel
+
+**Toolbar**:
+The thin row of icons under the Canvas for working on the whole Document: Undo and Redo, Crop, Before and the zoom level.
+_Avoid_: Status bar, bottom bar, tools panel
 
 ### Editing
 
@@ -27,7 +31,7 @@ A named, collapsible block of related Adjustments in the Inspector: Basic, Tone 
 _Avoid_: Panel, tab, section, group, plugin
 
 **Main**:
-The Inspector tab that shows the Modules the user has added, always in the same order. Only Modules in Main change the Document.
+The Inspector tab that shows the Modules the user has added, always in the same order. Only Modules in Main change the Document, so a Module with changed Adjustments joins Main when its Document opens.
 _Avoid_: Workspace, active modules, stack
 
 **Module library**:
@@ -43,11 +47,19 @@ A point the user places on a curve of the Tone Curve, at an input level and the 
 _Avoid_: Node, handle, anchor, knot
 
 **Develop settings**:
-The complete set of Adjustments for one Document. The Document's look is always its original pixels rendered through its Develop settings.
+The complete set of Adjustments for one Document. The Document's look is always its original pixels rendered through its Develop settings, inside its Crop.
 _Avoid_: Recipe, edit stack, look, preset
 
+**Crop**:
+The part of the Document that is kept, with its straightening, 90° rotation and flips. It belongs to the Document but is not an Adjustment, and it can be changed or reset at any time.
+_Avoid_: Trim, cut, transform
+
+**Step**:
+One finished change to the Develop settings or the Crop, such as a whole slider drag, that Undo takes back and Redo brings back. Steps last until another Document opens or the app quits.
+_Avoid_: History entry, action, snapshot
+
 **Sidecar**:
-The small file saved next to a photo that holds its Develop settings, so edits survive restarts and travel with the photo.
+The small file next to a photo that holds its Develop settings and Crop. It saves by itself after every change, so edits survive restarts and travel with the photo. "Export edits" writes a copy of it wherever the user chooses.
 _Avoid_: Settings file, metadata file, project file
 
 **Export**:
@@ -57,9 +69,17 @@ _Avoid_: Save, render, output
 ### Viewing
 
 **Histogram**:
-The graph at the top of the Inspector of how many of the Document's pixels sit at each brightness, from black on the left to white on the right, as it currently looks. Tabs choose what it graphs: all colour channels at once, luminance, or a single channel.
+The graph at the top of the Inspector of how many of the Document's pixels, inside its Crop, sit at each brightness, from black on the left to white on the right, as it currently looks. Tabs choose what it graphs: all colour channels at once, luminance, or a single channel.
 _Avoid_: Levels, graph, chart
 
 **Clipping**:
 Pixels of the Document that, as it currently looks, are pure black or pure white in at least one colour channel, so any detail in them is lost. The Histogram reports it, and the Canvas can mark it.
 _Avoid_: Blown out, crushed, overexposed
+
+**Before**:
+The Document shown without its Develop settings but with its Crop, to compare with how it currently looks.
+_Avoid_: Original, preview, compare mode
+
+**Fit**:
+The zoom level at which the whole Document shows on the Canvas. At the level called 100%, one photo pixel covers exactly one pixel of the screen.
+_Avoid_: Fill, full view, actual size
