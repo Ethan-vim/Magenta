@@ -25,6 +25,8 @@ contextBridge.exposeInMainWorld('magenta', {
   // Call `callback` when the user picks Edit → Undo or Redo.
   onMenuUndo: (callback) => ipcRenderer.on('menu:undo', () => callback()),
   onMenuRedo: (callback) => ipcRenderer.on('menu:redo', () => callback()),
+  // Calls `callback` when the user picks View → Switch Between Fit and 100%.
+  onMenuZoom: (callback) => ipcRenderer.on('menu:zoom', () => callback()),
 
   // Asks the user where to Export the open Document. Resolves to { type }, the MIME type to encode it as, or null if
   // they cancelled. After that, main waits for exactly one of writeExport and reportExportFailed.

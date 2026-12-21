@@ -3432,6 +3432,418 @@ test('while the user types in a text box, Undo and Redo work on the typing', asy
   await expect(exposureBox()).toHaveValue('+1.00');
 });
 
+// Zoom and pan
+
+const zoomButton = () => toolbar().getByRole('button', { name: /^(Fit|\d+%)$/ });
+
+// Where photo pixel (x, y) of a photo of `size` is at Fit, as an offset in CSS px from the Canvas's centre.
+async function atFit([x, y], size) {
+  const box = await page.locator('#document-canvas').boundingBox();
+  const scale = Math.min(box.width / size[0], box.height / size[1], 1);
+  return [(x - size[0] / 2) * scale, (y - size[1] / 2) * scale];
+}
+
+// The bounds, in device px from the Canvas's top left, of what shows in pure red, or null: { x, y, width, height, count }.
+async function redArea() {
+  await shootCanvas();
+  return page.evaluate(() => {
+    const { width, height } = canvasShot.canvas;
+    const { data } = canvasShot.getImageData(0, 0, width, height);
+    let [left, top, right, bottom, count] = [Infinity, Infinity, -1, -1, 0];
+    for (let i = 0; i < data.length; i += 4) {
+      if (data[i] !== 255 || data[i + 1] !== 0 || data[i + 2] !== 0) continue;
+      const [x, y] = [(i / 4) % width, Math.floor(i / 4 / width)];
+      [left, top, right, bottom] = [Math.min(left, x), Math.min(top, y), Math.max(right, x), Math.max(bottom, y)];
+      count++;
+    }
+    return count === 0 ? null : { x: left, y: top, width: right - left + 1, height: bottom - top + 1, count };
+  });
+}
+
+// A 3000×2000 grey photo with one red square, 40×40 with its top left at (700, 500).
+const SPOT_SIZE = [3000, 2000];
+const SPOT = [720, 520]; // the square's middle
+async function openSpot(name = 'spot.png') {
+  await openDrawn(name, [[0, 0, ...SPOT_SIZE, '#808080'], [700, 500, 40, 40, '#ff0000']], SPOT_SIZE);
+}
+
+// `point`, an offset in CSS px from the Canvas's centre, in device px from its top left.
+async function devicePoint([dx, dy]) {
+  const { width, height } = await page.locator('#document-canvas').boundingBox();
+  const dpr = await page.evaluate(() => devicePixelRatio);
+  return [(width / 2 + dx) * dpr, (height / 2 + dy) * dpr];
+}
+
+// The red square is drawn `size` device px big, with its middle at `point` (see devicePoint()).
+async function expectSpotAt(point, size) {
+  const [x, y] = await devicePoint(point);
+  await expect.poll(async () => (await redArea())?.width).toBe(size);
+  const area = await redArea();
+  expect(area).toMatchObject({ width: size, height: size, count: size * size });
+  expect(Math.abs(area.x + size / 2 - x)).toBeLessThanOrEqual(size / 40 + 1); // a photo pixel, and rounding
+  expect(Math.abs(area.y + size / 2 - y)).toBeLessThanOrEqual(size / 40 + 1);
+}
+
+test('a click on the photo zooms to 100% there, one photo pixel per screen pixel, and another click goes back to Fit', async () => {
+  await expect(zoomButton()).toBeDisabled();
+  await openSpot();
+  await expect(zoomButton()).toHaveText('Fit');
+  const fitted = await redArea();
+
+  const spot = await atFit(SPOT, SPOT_SIZE);
+  await hover(...spot);
+  await page.mouse.down();
+  await page.mouse.up();
+  await expect(zoomButton()).toHaveText('100%');
+  await expectSpotAt(spot, 40);
+
+  await page.mouse.down();
+  await page.mouse.up();
+  await expect(zoomButton()).toHaveText('Fit');
+  await expect.poll(redArea).toEqual(fitted);
+
+  // Beside the photo a click does nothing.
+  await openFile(fixture('patches.png'));
+  await hover(-250, 0);
+  await page.mouse.down();
+  await page.mouse.up();
+  await expect(zoomButton()).toHaveText('Fit');
+});
+
+test('at 100% the 1 px columns of a photo each cover exactly one screen pixel', async () => {
+  await openFile(fixture('stripes.png'));
+  await zoomButton().click();
+  await expect(zoomButton()).toHaveText('100%');
+
+  await expect.poll(async () => (await rowRuns(-190, 190)).runs[1].length).toBe(1);
+  const { dpr, runs } = await rowRuns(-190, 190);
+  expect(runs.length).toBe(380 * dpr);
+  expect(new Set(runs.map(({ rgba }) => rgba.join()))).toEqual(new Set(['0,0,0,255', '255,255,255,255']));
+});
+
+// Presses the mouse at `from`, offsets in CSS px from the Canvas's centre, and lets go at `to`.
+async function drag(from, to) {
+  const box = await page.locator('#document-canvas').boundingBox();
+  await hover(...from);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width / 2 + to[0], box.y + box.height / 2 + to[1], { steps: 5 });
+  await page.mouse.up();
+}
+
+test('a drag pans the photo, no further than its edge, and is not a click', async () => {
+  await openSpot();
+  const spot = await atFit(SPOT, SPOT_SIZE);
+  await drag(spot, [spot[0] + 50, spot[1] + 30]);
+  await expect(zoomButton()).toHaveText('Fit');
+
+  await hover(...spot);
+  await page.keyboard.press('z');
+  await expectSpotAt(spot, 40);
+  const [dx, dy] = [spot[0] + 60, spot[1] - 40];
+  await drag(spot, [dx, dy]);
+  await expectSpotAt([dx, dy], 40);
+  await expect(zoomButton()).toHaveText('100%');
+
+  // Past the window's edge, the photo's top left corner stops at the Canvas's.
+  await drag([dx, dy], [dx + 3000, dy + 3000]);
+  await expect.poll(redArea).toEqual({ x: 700, y: 500, width: 40, height: 40, count: 1600 });
+  await expect(zoomButton()).toHaveText('100%');
+});
+
+// Scrolls over the point under the cursor with Ctrl held, as a pinch arrives, until the zoom level reads `level`.
+async function pinchTo(level, deltaY) {
+  await page.keyboard.down('Control');
+  for (let i = 0; i < 100 && (await zoomButton().textContent()) !== level; i++) await page.mouse.wheel(0, deltaY);
+  await page.keyboard.up('Control');
+  await expect(zoomButton()).toHaveText(level);
+}
+
+test('pinching or Ctrl+scrolling zooms up to 400% and back to Fit around the cursor, and plain scrolling pans', async () => {
+  await openSpot();
+  const fitted = await redArea();
+  const spot = await atFit(SPOT, SPOT_SIZE);
+  await hover(...spot);
+
+  // Not from Fit: there the photo's height still fits the Canvas, so it stays centred rather than under the cursor.
+  await page.keyboard.press('z');
+  await expectSpotAt(spot, 40);
+  await pinchTo('400%', -7);
+  await expectSpotAt(spot, 160);
+
+  await page.mouse.wheel(30, 50);
+  await expectSpotAt([spot[0] - 30, spot[1] - 50], 160);
+  await page.mouse.wheel(-30, -50);
+  await expectSpotAt(spot, 160);
+
+  await pinchTo('Fit', 7);
+  await expect.poll(redArea).toEqual(fitted);
+
+  // Over the Inspector, scrolling still scrolls it.
+  await changeWindow({ size: [1000, 500] });
+  const panel = await page.locator('#main-panel').boundingBox();
+  await page.mouse.move(panel.x + 50, panel.y + 50);
+  await page.mouse.wheel(0, 100);
+  await expect.poll(() => page.locator('#main-panel').evaluate((element) => element.scrollTop)).toBe(100);
+  await expect(zoomButton()).toHaveText('Fit');
+});
+
+test('scrolling over the zoom button zooms at the centre, up to go in and down to go out, and it still clicks', async () => {
+  await openDrawn('middle.png', [[0, 0, ...SPOT_SIZE, '#808080'], [1480, 980, 40, 40, '#ff0000']], SPOT_SIZE);
+  await zoomButton().hover();
+  const scrollTo = async (level, deltaY) => {
+    for (let i = 0; i < 100 && (await zoomButton().textContent()) !== level; i++) await page.mouse.wheel(0, deltaY);
+    await expect(zoomButton()).toHaveText(level);
+  };
+  await scrollTo('400%', -100);
+  await expectSpotAt([0, 0], 160);
+  await scrollTo('Fit', 100);
+  await zoomButton().click();
+  await expect(zoomButton()).toHaveText('100%');
+  await expectSpotAt([0, 0], 40);
+  await zoomButton().click();
+  await expect(zoomButton()).toHaveText('Fit');
+});
+
+test('Z zooms at the cursor, or at the centre like the button and the menu item, but only types in a text box', async () => {
+  await openSpot();
+  const spot = await atFit(SPOT, SPOT_SIZE);
+  await hover(...spot);
+  await page.keyboard.press('z');
+  await expectSpotAt(spot, 40);
+  await page.keyboard.press('z');
+  await expect(zoomButton()).toHaveText('Fit');
+
+  // The photo's middle, (1500, 1000), in the Canvas's.
+  const dpr = await page.evaluate(() => devicePixelRatio);
+  const centred = [(SPOT[0] - 1500) / dpr, (SPOT[1] - 1000) / dpr];
+  await undoButton().hover({ force: true }); // off the Canvas
+  await page.keyboard.press('z');
+  await expectSpotAt(centred, 40);
+  await zoomButton().click();
+  await expect(zoomButton()).toHaveText('Fit');
+  await zoomButton().click();
+  await expectSpotAt(centred, 40);
+  await clickEdit('view-zoom');
+  await expect(zoomButton()).toHaveText('Fit');
+  await clickEdit('view-zoom');
+  await expectSpotAt(centred, 40);
+
+  await enter('Exposure', '1');
+  await box('Exposure').selectText();
+  await box('Exposure').pressSequentially('z');
+  await expect(box('Exposure')).toHaveValue('z');
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect(zoomButton()).toHaveText('100%');
+
+  await openSpot('another.png');
+  await expect(zoomButton()).toHaveText('Fit');
+});
+
+test('resizing the window while zoomed keeps the middle in the middle, and goes to Fit once the photo would fall short of it', async () => {
+  await openDrawn('middle.png', [[0, 0, ...SPOT_SIZE, '#808080'], [1480, 980, 40, 40, '#ff0000']], SPOT_SIZE);
+  await zoomButton().click();
+  await expectSpotAt([0, 0], 40);
+  await changeWindow({ size: [900, 550] });
+  await expectSpotAt([0, 0], 40);
+
+  await zoomButton().click();
+  await expect(zoomButton()).toHaveText('Fit');
+  await hover(0, 0);
+  await page.keyboard.down('Control');
+  await page.mouse.wheel(0, -5);
+  await page.keyboard.up('Control');
+  await expect(zoomButton()).toHaveText(/%/);
+  await changeWindow({ size: [1200, 800] });
+  await expect(zoomButton()).toHaveText('Fit');
+});
+
+test('at 400% the far end of a 6000 px wide photo is drawn, read out and marked at the right pixel', async () => {
+  // One white pixel at (5990, 200) on grey.
+  const size = [6000, 400];
+  await openDrawn('wide.png', [[0, 0, ...size, '#808080'], [5990, 200, 1, 1, '#ffffff']], size);
+  await page.keyboard.press('k');
+  await hover(0, 0);
+  await pinchTo('400%', -20);
+  await page.mouse.wheel(15000, 0); // to the photo's right edge
+
+  const canvas = await page.evaluate(() => {
+    const { width, height } = document.getElementById('document-canvas');
+    return { width, height, dpr: devicePixelRatio };
+  });
+  await expect.poll(async () => (await redArea())?.x).toBe(canvas.width - 40);
+  const area = await redArea();
+  expect(area).toMatchObject({ width: 4, height: 4, count: 16 });
+  // Its corners, and just outside each.
+  const at = (x, y) => hover((x + 0.5 - canvas.width / 2) / canvas.dpr, (y + 0.5 - canvas.height / 2) / canvas.dpr);
+  for (const [x, y, value] of [[0, 0, '100.0'], [-1, 0, '50.2'], [0, -1, '50.2'], [3, 3, '100.0'], [4, 3, '50.2'], [3, 4, '50.2']]) {
+    await at(area.x + x, area.y + y);
+    await expect.poll(readoutValues, `at ${x}, ${y}`).toEqual([value, value, value]);
+  }
+});
+
+test('zoomed in, every pixel looks as it does in an Export, with the Adjustments that depend on its place', async () => {
+  // Straight from the pipeline, as a screenshot shifts some colours by a few levels.
+  const photo = (await fs.readFile(fixture('large.jpg'))).toString('base64');
+  const differences = await page.evaluate(async (base64) => {
+    const { createPipeline } = await import('./pipeline.js');
+    const { defaultDevelopSettings } = await import('./adjustments.js');
+    const pipeline = await createPipeline();
+    const photo = await pipeline.load(Uint8Array.from(atob(base64), (c) => c.charCodeAt(0)));
+    const developSettings = { ...defaultDevelopSettings(), shadows: 40, texture: 60, clarity: 40, dehaze: 30, vignetteAmount: -60, grainAmount: 30, noiseReductionLuminance: 60, sharpeningAmount: 80 };
+    const read = (image) => {
+      const context = new OffscreenCanvas(image.width, image.height).getContext('2d');
+      context.drawImage(image, 0, 0);
+      return context.getImageData(0, 0, image.width, image.height);
+    };
+    // The part of the photo, enlarged by `level`, that a `width` × `height` Canvas shows from (x, y) on.
+    const shown = (level, x, y, width, height) => {
+      const surface = new OffscreenCanvas(width, height);
+      const rect = { x: -x, y: -y, w: 1600 * level, h: 1200 * level };
+      const checker = { light: '#565656', dark: '#303030', size: 16 };
+      pipeline.draw(pipeline.configure(surface), photo, developSettings, rect, level >= 1, checker, { shadows: false, highlights: false });
+      return read(surface);
+    };
+    // The largest between `part` and what `pixelAt` says is at each of its pixels in `whole`.
+    const largestDifference = (part, whole, pixelAt) => {
+      let largest = 0;
+      for (let i = 0; i < part.data.length; i += 4) {
+        const [x, y] = pixelAt((i / 4) % part.width, Math.floor(i / 4 / part.width));
+        for (let c = 0; c < 3; c++) largest = Math.max(largest, Math.abs(part.data[i + c] - whole.data[(y * whole.width + x) * 4 + c]));
+      }
+      return largest;
+    };
+    const exported = read(await createImageBitmap(new Blob([await pipeline.export(photo, developSettings, 'image/png')])));
+    return {
+      '60%, against all of it at 60%': largestDifference(shown(0.6, 300, 200, 500, 400), shown(0.6, 0, 0, 960, 720), (x, y) => [x + 300, y + 200]),
+      '100%, against the Export': largestDifference(shown(1, 700, 500, 900, 700), exported, (x, y) => [x + 700, y + 500]),
+      '400%, against the Export': largestDifference(shown(4, 5500, 4100, 900, 700), exported, (x, y) => [Math.floor((x + 5500) / 4), Math.floor((y + 4100) / 4)]),
+    };
+  }, photo);
+  for (const [name, difference] of Object.entries(differences)) expect(difference, name).toBeLessThanOrEqual(1); // rounding
+});
+
+// The detail pre-pass's copies
+
+// Records the detail pre-pass's copies from now on, for detailCopies(). The photo must be open already, as opening one makes
+// textures of the same format. To open another after it, give the `width` of the copies to record.
+async function recordDetailCopies(width) {
+  await page.evaluate((width) => {
+    globalThis.detailCopies = [];
+    const createTexture = GPUDevice.prototype.createTexture;
+    GPUDevice.prototype.createTexture = function (descriptor) {
+      const texture = createTexture.call(this, descriptor);
+      if (descriptor.format !== 'rgba16float' || (width && texture.width !== width)) return texture;
+      const copy = { live: true };
+      detailCopies.push(copy);
+      texture.destroy = () => {
+        copy.live = false;
+        GPUTexture.prototype.destroy.call(texture);
+      };
+      return texture;
+    };
+  }, width);
+}
+
+// Waits until what was asked for so far is on its way to the GPU.
+const drawn = () => page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+
+// How many copies were made, and how many of them still take up memory.
+const detailCopies = () => page.evaluate(() => ({ made: detailCopies.length, live: detailCopies.filter(({ live }) => live).length }));
+
+test('with Detail on, the photo is cleaned again only when a Detail setting changes, and the copy goes with the photo', async () => {
+  await openFile(fixture('large.jpg'));
+  await zoomButton().click();
+  await recordDetailCopies(1600);
+  await enter('Noise Reduction Luminance', '60');
+  await enter('Sharpening Amount', '80');
+  await drawn();
+  const { made, live } = await detailCopies();
+  expect(made).toBeGreaterThan(0);
+  expect(live).toBe(1);
+
+  const { x, y, width, height } = await exposureSlider().boundingBox();
+  await page.mouse.move(x + width / 2, y + height / 2);
+  await page.mouse.down();
+  await page.mouse.move(x + width * 0.7, y + height / 2, { steps: 10 });
+  await page.mouse.up();
+  await hover(0, 0);
+  await expect(rgbReadout()).toBeVisible();
+  await exportTo(inFolder('exported.png'));
+  expect(await detailCopies()).toEqual({ made, live: 1 });
+
+  await enter('Sharpening Amount', '0');
+  await expect.poll(detailCopies).toEqual({ made: made + 1, live: 1 });
+  await enter('Noise Reduction Luminance', '0');
+  await expect.poll(detailCopies).toEqual({ made: made + 1, live: 0 });
+  await enter('Sharpening Amount', '80');
+  await expect.poll(detailCopies).toEqual({ made: made + 2, live: 1 });
+  await openFile(fixture('patches.png'));
+  await expect.poll(detailCopies).toEqual({ made: made + 2, live: 0 });
+});
+
+test('with Detail on, a pinch cleans the photo again only once it stops, and 100% keeps no copy for a smaller size', async () => {
+  await openSpot(); // larger than the Canvas
+  await recordDetailCopies();
+  await enter('Sharpening Amount', '80');
+  await countedColumns();
+  await expect.poll(detailCopies).toEqual({ made: 2, live: 2 }); // for the Histogram, and for the Canvas at Fit
+
+  await hover(0, 0);
+  await page.keyboard.down('Control');
+  for (let i = 0; i < 10; i++) {
+    await page.mouse.wheel(0, i % 2 ? 1 : -2);
+    await drawn();
+  }
+  await page.keyboard.up('Control');
+  await expect(zoomButton()).toHaveText(/%/);
+  await expect.poll(async () => (await detailCopies()).live).toBe(2);
+  const { made } = await detailCopies();
+  expect(made).toBeLessThan(7); // 3, but a slow computer may take a gap between two events for the end
+
+  await zoomButton().click(); // to Fit
+  await expect.poll(detailCopies).toEqual({ made: made + 1, live: 2 });
+  await zoomButton().click();
+  await expect(zoomButton()).toHaveText('100%');
+  await expect.poll(detailCopies).toEqual({ made: made + 1, live: 1 });
+});
+
+test('an Export with Detail on keeps to its own photo while another of the same size opens', async () => {
+  await openEdge();
+  await enter('Sharpening Amount', '150');
+  await exportTo(inFolder('alone.png'));
+  await stubSaveDialog(inFolder('exported.png'));
+  await holdExport('the save dialog is open');
+  await exportButton().click();
+
+  await openFile(fixture('patches.png'));
+  await enter('Sharpening Amount', '150');
+  await countedColumns();
+  await finishExport();
+
+  await expect(exportStatus()).toHaveText('Exported exported.png');
+  const exported = await readImage(inFolder('exported.png'));
+  expect(await exported.differenceFrom(await readImage(inFolder('alone.png')))).toBe(0);
+});
+
+test('a copy that ran out of graphics memory is made again, not kept', async () => {
+  await openEdge();
+  await recordDetailCopies();
+  // A real shortage can't be caused reliably, so fake the GPU's report of one.
+  await page.evaluate(() => {
+    globalThis.popErrorScope = GPUDevice.prototype.popErrorScope;
+    GPUDevice.prototype.popErrorScope = async () => new GPUOutOfMemoryError('faked by the test');
+  });
+  await enter('Sharpening Amount', '80');
+  await expect.poll(async () => (await detailCopies()).made).toBeGreaterThan(0);
+  await expect.poll(async () => (await detailCopies()).live).toBe(0);
+  const { made } = await detailCopies();
+
+  await page.evaluate(() => (GPUDevice.prototype.popErrorScope = globalThis.popErrorScope));
+  await exportTo(inFolder('exported.png'));
+  expect(await detailCopies()).toEqual({ made: made + 1, live: 1 });
+});
+
 // Sidecar
 const sidecarOf = async (name) => JSON.parse(await fs.readFile(inFolder(`${name}.magenta`), 'utf8'));
 const exposureIn = async (name) => (await sidecarOf(name).catch(() => null))?.developSettings.exposure;

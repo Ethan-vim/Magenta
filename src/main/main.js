@@ -150,7 +150,24 @@ function buildMenu() {
           : [{ role: 'delete' }, { type: 'separator' }, { role: 'selectAll' }]),
       ],
     },
-    { role: 'viewMenu' },
+    {
+      // The role's own menu, with the photo's zoom first; the others zoom the whole window. No accelerator, as Z on a Mac
+      // would then never reach a text box: the renderer handles the key.
+      role: 'viewMenu',
+      submenu: [
+        { id: 'view-zoom', label: 'Switch Between Fit and 100%', click: (_item, win) => win?.webContents.send('menu:zoom') },
+        { type: 'separator' },
+        { role: 'reload' },
+        { role: 'forceReload' },
+        { role: 'toggleDevTools' },
+        { type: 'separator' },
+        { role: 'resetZoom' },
+        { role: 'zoomIn' },
+        { role: 'zoomOut' },
+        { type: 'separator' },
+        { role: 'togglefullscreen' },
+      ],
+    },
     { role: 'windowMenu' },
   ];
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
