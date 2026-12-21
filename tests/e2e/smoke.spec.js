@@ -3264,6 +3264,9 @@ test('the Toolbar is a thin row under the Canvas only, and fits it at 400px wide
   const mac = process.platform === 'darwin';
   await expect(undoButton()).toHaveAttribute('title', mac ? 'Undo (⌘Z)' : 'Undo (Ctrl+Z)');
   await expect(redoButton()).toHaveAttribute('title', mac ? 'Redo (⇧⌘Z)' : 'Redo (Ctrl+Shift+Z)');
+  await expect(beforeButton()).toHaveAttribute('title', 'Before (\\)');
+  const { x, width } = await beforeButton().boundingBox();
+  expect(x + width / 2).toBe(200); // in the middle
 });
 
 test('Undo takes back a whole slider drag, on the Canvas and in the Histogram too, and Redo brings it back', async () => {
@@ -3430,6 +3433,128 @@ test('while the user types in a text box, Undo and Redo work on the typing', asy
   await expect(searchBox()).not.toHaveValue('zz');
   await inspectorTab('Main').click();
   await expect(exposureBox()).toHaveValue('+1.00');
+});
+
+// Before
+const beforeButton = () => toolbar().getByRole('button', { name: 'Before' });
+const beforeLabel = () => page.locator('.canvas').getByText('Before', { exact: true });
+
+async function clickViewBefore() {
+  await electronApp.evaluate(({ Menu, BrowserWindow }) => {
+    Menu.getApplicationMenu().getMenuItemById('view-before').click(null, BrowserWindow.getAllWindows()[0]);
+  });
+}
+
+async function expectBefore(on) {
+  await expect(beforeButton()).toHaveAttribute('aria-pressed', String(on));
+  await expect(beforeLabel()).toBeVisible({ visible: on });
+}
+
+test('Before shows the unedited photo on the Canvas, in the Histogram and in the RGB values, and then the edits again', async () => {
+  await expect(beforeButton()).toBeDisabled();
+  await page.keyboard.press('\\');
+  await expectBefore(false);
+
+  await openDrawn('grey.png', [[0, 0, 400, 300, '#606060']]);
+  await countedColumns();
+  await hover(0, 0);
+  await expect(rgbReadout()).toBeVisible();
+  // The bar's place only, as a graph read back several times is drawn with slightly different edges.
+  const look = async () => ({ grey: await canvasPixel(0, 0), bar: peak(await histogramColumns()).toFixed(1), rgb: await readoutValues() });
+  const unedited = await look();
+  expect(unedited.bar).toBe('0.4');
+  await enter('Exposure', '1');
+  await changePointCurve();
+  await hover(0, 0);
+  await expect.poll(async () => (await look()).bar).toBe('0.7');
+  await expect.poll(async () => Number((await readoutValues())[0])).toBeGreaterThan(60);
+  const edited = await look();
+  expect(edited.grey[0]).toBeGreaterThan(unedited.grey[0] + 50);
+  await expectBefore(false);
+
+  const ways = [
+    () => page.keyboard.press('\\'),
+    () => clickViewBefore(),
+    // Without moving the cursor off the photo.
+    () => beforeButton().press('Enter'),
+  ];
+  for (const toggle of ways) {
+    await toggle();
+    await expectBefore(true);
+    await expect.poll(look).toEqual(unedited);
+    await expect(exposureBox()).toHaveValue('+1.00');
+    await toggle();
+    await expectBefore(false);
+    await expect.poll(look).toEqual(edited);
+  }
+});
+
+test('a change, Undo, Redo and opening another photo switch Before off, and the Clipping overlay follows it', async () => {
+  await openPatches();
+  await enter('Exposure', '4'); // the grey patch turns white
+  await page.keyboard.press('Tab'); // out of the box
+  await page.keyboard.press('k');
+  const greyMark = async () => mark(await greyPatch());
+  await expect.poll(greyMark).toBe('red');
+
+  const switchesOff = async (change, exposure) => {
+    await beforeButton().click();
+    await expectBefore(true);
+    await expect.poll(greyMark).toBe(null);
+    await change();
+    await expectBefore(false);
+    await expect(exposureBox()).toHaveValue(exposure);
+    await expect.poll(greyMark).toBe('red');
+  };
+  await switchesOff(() => exposureSlider().press('ArrowRight'), '+4.01');
+  await switchesOff(() => undoButton().click(), '+4.00');
+  await switchesOff(() => redoButton().click(), '+4.01');
+  await switchesOff(() => removeButton('Effects').click(), '+4.01');
+
+  await beforeButton().click();
+  await openFile(fixture('opaque.jpg'));
+  await expectBefore(false);
+  await expect(undoButton()).toBeDisabled(); // Before was not a Step
+});
+
+test('exporting during Before writes the edited photo', async () => {
+  await openPatches();
+  await enter('Exposure', '1');
+  await expect.poll(async () => (await greyPatch())[0]).toBeGreaterThan(150);
+  const edited = await greyPatch();
+  await beforeButton().click();
+  await expect.poll(async () => (await greyPatch())[0]).toBeLessThan(140);
+  await exportTo(inFolder('exported.png'));
+  await expectBefore(true);
+  expectClose(await (await readImage(inFolder('exported.png'))).pixel(100, 75), edited, 2);
+});
+
+test('the \\ key switches Before by the character it types, once when held, and not in a text box or with Ctrl or Cmd', async () => {
+  await openPatches();
+  for (let i = 0; i < 3; i++) await page.keyboard.down('\\'); // held: all but the first are repeats
+  await page.keyboard.up('\\');
+  await expectBefore(true);
+  await page.keyboard.press('ControlOrMeta+\\');
+  await expectBefore(true);
+
+  // Option+Shift+7 on a German Mac.
+  const press = (options) => page.evaluate((options) => {
+    const event = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...options });
+    document.body.dispatchEvent(event);
+    return event.defaultPrevented; // or a Mac's menu switches it as well
+  }, options);
+  expect(await press({ key: '\\', code: 'Digit7', altKey: true, shiftKey: true })).toBe(true);
+  await expectBefore(false);
+  expect(await press({ key: '#', code: 'Backslash' })).toBe(false);
+  await expectBefore(false);
+
+  await exposureBox().selectText();
+  await exposureBox().press('\\');
+  await expect(exposureBox()).toHaveValue('\\');
+  await inspectorTab('Modules').click();
+  await searchBox().press('\\');
+  await expect(searchBox()).toHaveValue('\\');
+  await expectBefore(false);
 });
 
 // Zoom and pan
@@ -4182,4 +4307,28 @@ test('a damaged Sidecar in a read-only folder stays as it is, and nothing is ask
   } finally {
     await fs.chmod(inFolder('locked'), 0o755);
   }
+});
+
+test('Before keeps the zoom level and place, and leaves the Sidecar as it is', async () => {
+  await openSpot();
+  await enter('Exposure', '-1');
+  await expect.poll(() => exposureIn('spot.png')).toBe(-100);
+  await page.keyboard.press('Tab'); // out of the box
+  const spot = await atFit(SPOT, SPOT_SIZE);
+  await hover(...spot);
+  await page.mouse.down();
+  await page.mouse.up();
+  await expect(zoomButton()).toHaveText('100%');
+
+  await page.keyboard.press('\\');
+  await expectBefore(true);
+  await expectSpotAt(spot, 40); // in its unedited red
+  await expect(zoomButton()).toHaveText('100%');
+  await page.waitForTimeout(600); // long enough for a save
+  expect(await exposureIn('spot.png')).toBe(-100);
+
+  await page.keyboard.press('\\');
+  await expectBefore(false);
+  await expect.poll(redArea).toBe(null); // darkened again
+  await expect(zoomButton()).toHaveText('100%');
 });

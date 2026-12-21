@@ -151,10 +151,19 @@ function buildMenu() {
       ],
     },
     {
-      // The role's own menu, with the photo's zoom first; the others zoom the whole window. No accelerator, as Z on a Mac
-      // would then never reach a text box: the renderer handles the key.
+      // The role's own menu, with the photo's own items first; its zoom items zoom the whole window.
       role: 'viewMenu',
       submenu: [
+        {
+          id: 'view-before',
+          label: 'Before',
+          accelerator: '\\',
+          // The renderer handles the key, as it can be typed in a text box and sits elsewhere on some keyboards. On a Mac
+          // the menu only gets the key if the renderer didn't take it.
+          registerAccelerator: false,
+          click: (_item, win) => win?.webContents.send('menu:before'),
+        },
+        // No accelerator, as Z on a Mac would then never reach a text box: the renderer handles the key.
         { id: 'view-zoom', label: 'Switch Between Fit and 100%', click: (_item, win) => win?.webContents.send('menu:zoom') },
         { type: 'separator' },
         { role: 'reload' },
