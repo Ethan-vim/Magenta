@@ -557,16 +557,17 @@ const moduleOf = (label) =>
   : 'Basic';
 const moduleHeader = (name) => page.getByRole('button', { name, exact: true });
 const inspectorTab = (name) => page.getByRole('tab', { name, exact: true });
+// On the tab that shows: the cross in Main, or the Module library's button for a Module in Main.
 const removeButton = (name) => page.getByRole('button', { name: `Remove ${name}` });
-// A Module's button in the Module library, which reads "Add" or "Added".
-const addButton = (name) => page.getByRole('button', { name: new RegExp(`^Add(ed)? ${name}$`) });
+// The Module library's button for a Module not in Main.
+const addButton = (name) => page.getByRole('button', { name: `Add ${name}`, exact: true });
 // Makes sure the Module that `label` is in is in Main and expanded, with Main showing.
 async function expandModuleOf(label) {
   const name = moduleOf(label);
   const header = moduleHeader(name);
   if (await header.isHidden()) {
     await inspectorTab('Modules').click();
-    if (await addButton(name).isEnabled()) await addButton(name).click();
+    if (await addButton(name).isVisible()) await addButton(name).click();
     await inspectorTab('Main').click();
   }
   if ((await header.getAttribute('aria-expanded')) === 'false') await header.click();
@@ -682,8 +683,7 @@ test('the Main and Modules tabs switch the list, start on Main, and move with th
   await expect(inspectorTab('Modules')).toHaveAttribute('aria-selected', 'true');
   await expect(headings()).toHaveCount(0);
   await expect(searchBox()).toBeVisible();
-  await expect(libraryRows()).toHaveText(moduleNames.map((name) => `${name}Added`));
-  for (const name of moduleNames) await expect(addButton(name)).toBeDisabled();
+  await expect(libraryRows()).toHaveText(moduleNames.map((name) => `${name}Remove`));
 
   await inspectorTab('Modules').press('ArrowLeft');
   await expect(inspectorTab('Main')).toBeFocused();
@@ -711,8 +711,8 @@ test('before a photo opens, Modules at their defaults are removed without asking
   await expect(inspectorTab('Modules')).toBeFocused();
 
   await addButton('Detail').click();
-  await expect(addButton('Detail')).toHaveText('Added');
-  await expect(addButton('Detail')).toBeDisabled();
+  await expect(removeButton('Detail')).toHaveText('Remove');
+  await expect(removeButton('Detail')).toBeFocused();
   await addButton('Basic').click();
   await expect(addButton('Effects')).toHaveText('Add');
   await expect(searchBox()).toBeVisible(); // still on Modules
@@ -761,6 +761,32 @@ test('removing a changed Module asks first, and resets it on the Canvas only if 
   await expect(box('Sharpening Radius')).toHaveValue('2.0');
   await enter('Exposure', '1');
   await expect.poll(greyPatch).toEqual(brighter);
+});
+
+test('the Module library removes Modules too, asking first if they are changed', async () => {
+  await openPatches();
+  const before = await greyPatch();
+  await enter('Exposure', '1');
+  const brighter = await greyPatch();
+  expect(brighter).not.toEqual(before);
+  await inspectorTab('Modules').click();
+
+  await answerRemoveDialog('Cancel');
+  await removeButton('Detail').click(); // at its defaults, so no dialog
+  await expect(addButton('Detail')).toBeFocused();
+  expect(await removeDialogs()).toEqual([]);
+  await removeButton('Basic').click();
+  await expect.poll(async () => (await removeDialogs()).map(({ message }) => message)).toEqual(['Remove Basic? Its 10 Adjustments go back to their defaults.']);
+  await expect(removeButton('Basic')).toBeVisible();
+  expect(await greyPatch()).toEqual(brighter);
+
+  await answerRemoveDialog('Remove');
+  await removeButton('Basic').click();
+  await expect(addButton('Basic')).toHaveText('Add');
+  await expect(searchBox()).toBeVisible(); // still on Modules
+  await expect.poll(greyPatch).toEqual(before);
+  await inspectorTab('Main').click();
+  await expect(headings()).toHaveText(['Tone Curve', 'Local contrast', 'Effects']);
 });
 
 test('removing a changed Tone Curve straightens its curves', async () => {
@@ -816,7 +842,7 @@ test("searching the Module library finds Modules by their name or their Adjustme
   await inspectorTab('Modules').click();
   for (const [query, names] of [['clarity', ['Local contrast']], ['BASIC', ['Basic']], ['amount', ['Detail', 'Effects']], ['', moduleNames]]) {
     await searchBox().fill(query);
-    await expect(libraryRows()).toHaveText(names.map((name) => `${name}Added`));
+    await expect(libraryRows()).toHaveText(names.map((name) => `${name}Remove`));
     await expect(page.getByText('No Modules match')).toBeHidden();
   }
   await searchBox().pressSequentially('jk'); // not the Clipping overlay's keys here

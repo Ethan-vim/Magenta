@@ -36,29 +36,33 @@ export function createInspector(container, onChange) {
     mainList.append(module.element);
 
     const row = document.createElement('li');
-    const addButton = document.createElement('button');
-    addButton.type = 'button';
-    addButton.className = 'button-primary';
-    addButton.addEventListener('click', () => {
+    const rowButton = document.createElement('button');
+    rowButton.type = 'button';
+    rowButton.className = 'button-primary';
+    rowButton.addEventListener('click', () => {
+      if (main.includes(id)) {
+        remove(id, title, module);
+        return;
+      }
       main = addToMain(main, id);
       showMain();
       saveLayout();
     });
-    row.append(title, addButton);
+    row.append(title, rowButton);
     library.append(row);
-    return { id, title, module, row, addButton };
+    return { id, title, module, row, rowButton };
   });
   const modules = entries.map(({ module }) => module);
   const toneCurve = modules.find((module) => module instanceof ToneCurveModule);
 
   /** Shows which Modules are in Main, on both tabs. */
   function showMain() {
-    for (const { id, title, module, addButton } of entries) {
+    for (const { id, title, module, rowButton } of entries) {
       const added = main.includes(id);
       module.element.hidden = !added;
-      addButton.disabled = added;
-      addButton.textContent = added ? 'Added' : 'Add';
-      addButton.ariaLabel = `${addButton.textContent} ${title}`;
+      rowButton.classList.toggle('remove', added);
+      rowButton.textContent = added ? 'Remove' : 'Add';
+      rowButton.ariaLabel = `${rowButton.textContent} ${title}`;
     }
     emptyMain.hidden = main.length > 0;
   }

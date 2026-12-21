@@ -31,7 +31,7 @@ The Inspector tab that shows the Modules the user has added, always in the same 
 _Avoid_: Workspace, active modules, stack
 
 **Module library**:
-The Inspector tab, labelled Modules, that lists every Module, where the user searches for one by its name or its Adjustments' names and adds it to Main.
+The Inspector tab, labelled Modules, that lists every Module, where the user searches for one by its name or its Adjustments' names and adds it to Main or removes it from there.
 _Avoid_: Catalogue, browser, store
 
 **Tone Curve**:
