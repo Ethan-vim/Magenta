@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { MODULES, defaultDevelopSettings } = require('../../src/renderer/adjustments.js');
-const { addToMain, removeFromMain, moduleDefaults, isModuleDefault, moduleMatches } = require('../../src/renderer/modules.js');
+const { addToMain, removeFromMain, readLayout, moduleDefaults, isModuleDefault, moduleMatches } = require('../../src/renderer/modules.js');
 
 const titles = (modules) => modules.map((module) => module.title);
 
@@ -50,4 +50,25 @@ test('Main keeps the fixed order whatever order Modules are added in, and can be
   assert.deepEqual(removeFromMain(['basic', 'detail', 'effects'], 'detail'), ['basic', 'effects']);
   assert.deepEqual(removeFromMain(['basic'], 'detail'), ['basic']);
   assert.deepEqual(removeFromMain(['basic'], 'basic'), []);
+});
+
+test('a saved Module layout is read back, and an empty Main stays empty', () => {
+  assert.deepEqual(readLayout('{"main":["basic","detail"],"collapsed":["detail"]}'), { main: ['basic', 'detail'], collapsed: ['detail'] });
+  assert.deepEqual(readLayout('{"main":[],"collapsed":[]}'), { main: [], collapsed: [] });
+});
+
+test('a missing or broken Module layout gives the default for what cannot be read', () => {
+  const main = ['basic', 'toneCurve', 'localContrast', 'detail', 'effects'];
+  for (const saved of [null, '', '{"main":["ba', 'null', '7', '"basic"', '[]', '{}', '{"main":"basic","collapsed":{"basic":true}}']) {
+    assert.deepEqual(readLayout(saved), { main, collapsed: [] }, `saved as ${saved}`);
+  }
+  assert.deepEqual(readLayout('{"main":["basic"],"collapsed":7}'), { main: ['basic'], collapsed: [] });
+  assert.deepEqual(readLayout('{"main":null,"collapsed":["basic"]}'), { main, collapsed: ['basic'] });
+});
+
+test('unknown, repeated and misplaced ids in a saved Module layout are put right', () => {
+  assert.deepEqual(readLayout('{"main":["effects","gone",null,"basic","basic"],"collapsed":["gone",3,"effects"]}'), {
+    main: ['basic', 'effects'],
+    collapsed: ['effects'],
+  });
 });

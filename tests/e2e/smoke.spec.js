@@ -1,5 +1,6 @@
 const { test, expect, _electron: electron } = require('@playwright/test');
 const fs = require('node:fs/promises');
+const os = require('node:os');
 const path = require('node:path');
 const { buildExif, jpegWithExif, pngWithExif } = require('../exif-block.js');
 
@@ -7,16 +8,29 @@ const fixture = (name) => path.join(__dirname, '..', 'fixtures', name);
 
 let electronApp;
 let page;
+let userData;
 
-test.beforeEach(async () => {
-  electronApp = await electron.launch({ args: [path.join(__dirname, '..', '..')] });
+// Each test has its own folder for what the app saves, so nothing leaks between tests or into the user's own Magenta.
+const makeUserData = () => fs.mkdtemp(path.join(os.tmpdir(), 'magenta-e2e-'));
+const removeUserData = (folder) => fs.rm(folder, { recursive: true, force: true, maxRetries: 5 });
+const launch = (folder, options) =>
+  electron.launch({ args: [path.join(__dirname, '..', '..'), `--user-data-dir=${folder}`], ...options });
+
+async function start() {
+  electronApp = await launch(userData);
   page = await electronApp.firstWindow();
   // Messages sent before the renderer script registers its listeners are dropped.
   await page.waitForLoadState('domcontentloaded');
+}
+
+test.beforeEach(async () => {
+  userData = await makeUserData();
+  await start();
 });
 
 test.afterEach(async () => {
   await electronApp.close();
+  await removeUserData(userData);
 });
 
 // The native file dialog can't be driven by Playwright, so make it return `filePath` (null = cancel).
@@ -151,10 +165,8 @@ test('app opens an empty Magenta window with Canvas and Inspector', async () => 
 });
 
 test('in the background the window opens without focus, and closing it quits the app', async () => {
-  const backgroundApp = await electron.launch({
-    args: [path.join(__dirname, '..', '..')],
-    env: { ...process.env, MAGENTA_BACKGROUND: '1' },
-  });
+  const backgroundUserData = await makeUserData();
+  const backgroundApp = await launch(backgroundUserData, { env: { ...process.env, MAGENTA_BACKGROUND: '1' } });
   try {
     await backgroundApp.firstWindow();
     const windowState = () =>
@@ -183,6 +195,7 @@ test('in the background the window opens without focus, and closing it quits the
     await quit;
   } finally {
     await backgroundApp.close();
+    await removeUserData(backgroundUserData);
   }
 });
 
@@ -764,6 +777,38 @@ test('removing a changed Tone Curve straightens its curves', async () => {
 
   await expandModuleOf('Tone Curve');
   await expect(controlPoint(1)).toHaveAttribute('aria-valuetext', 'Input 0, Output 0');
+});
+
+test('the Module layout survives a restart, and the app starts on Main again', async () => {
+  // Or this test would change the layout of the user's own Magenta.
+  expect(await electronApp.evaluate(({ app }) => app.getPath('userData'))).toBe(await fs.realpath(userData));
+  const restart = async () => {
+    await electronApp.close();
+    await start();
+  };
+
+  await removeButton('Detail').click();
+  await moduleHeader('Effects').click();
+  await inspectorTab('Modules').click();
+  await restart();
+  await expect(inspectorTab('Main')).toHaveAttribute('aria-selected', 'true');
+  await expect(headings()).toHaveText(['Basic', 'Tone Curve', 'Local contrast', 'Effects']);
+  await expect(moduleHeader('Effects')).toHaveAttribute('aria-expanded', 'false');
+  await expect(slider('Vignette Amount')).toBeHidden();
+  await expect(moduleHeader('Basic')).toHaveAttribute('aria-expanded', 'true');
+
+  // Adding and expanding are saved too.
+  await expandModuleOf('Sharpening Amount');
+  await moduleHeader('Effects').click();
+  await restart();
+  await expect(headings()).toHaveText(moduleNames);
+  for (const name of moduleNames) await expect(moduleHeader(name)).toHaveAttribute('aria-expanded', 'true');
+
+  // An empty Main stays empty.
+  for (const name of moduleNames) await removeButton(name).click();
+  await restart();
+  await expect(page.getByText('No Modules added')).toBeVisible();
+  await expect(headings()).toHaveCount(0);
 });
 
 test("searching the Module library finds Modules by their name or their Adjustments' names", async () => {

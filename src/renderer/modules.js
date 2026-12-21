@@ -40,6 +40,22 @@ export function removeFromMain(main, id) {
   return main.filter((each) => each !== id);
 }
 
+/**
+ * The Module layout in `text`, its saved JSON or null: the ids of the Modules in Main and of the collapsed ones. What can't
+ * be read is at its default, every Module in Main and expanded, and ids of no Module are left out.
+ */
+export function readLayout(text) {
+  let saved;
+  try {
+    saved = JSON.parse(text);
+  } catch {
+    // Left undefined, so both lists below are at their defaults.
+  }
+  const ids = MODULES.map(({ id }) => id);
+  const read = (list, byDefault) => (Array.isArray(list) ? ids.filter((id) => list.includes(id)) : byDefault);
+  return { main: read(saved?.main, ids), collapsed: read(saved?.collapsed, []) };
+}
+
 /** One Adjustment's label, number box and slider. Calls `onChange` with the new value whenever the user changes it. */
 class Slider {
   #adjustment;
@@ -94,7 +110,7 @@ class Slider {
 /**
  * What both kinds of Module share: a header button, with a chevron and the Module's name, that collapses it to the header
  * and expands it again, beside it `removeButton`, which does nothing by itself, and below them `body`, the fieldset its
- * Adjustments go in. Starts expanded and disabled.
+ * Adjustments go in. Starts expanded and disabled. `element` gets a `toggle` event when it collapses or expands.
  */
 class Module {
   #module;
@@ -123,6 +139,7 @@ class Module {
   set expanded(expanded) {
     this.body.hidden = !expanded;
     this.#header.ariaExpanded = String(expanded);
+    this.element.dispatchEvent(new Event('toggle'));
   }
 
   defaults() {
