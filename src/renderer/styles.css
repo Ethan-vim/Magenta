@@ -311,7 +311,7 @@ kbd {
 }
 
 .library .remove:not(:hover) {
-  color: var(--text-muted);
+  color: color-mix(in srgb, var(--text), var(--text-muted));
 }
 
 .inspector-placeholder {
