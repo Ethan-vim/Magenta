@@ -1,0 +1,165 @@
+// The Inspector's building blocks: a Slider per Adjustment, and a Module per entry of MODULES. Both kinds of Module,
+// SliderModule and ToneCurveModule, have show(settings), defaults(), isDefault(settings), matches(query) and element.
+import { ADJUSTMENTS, clamp, defaultDevelopSettings, format, parse } from './adjustments.js';
+import { CURVES, createToneCurve } from './tone-curve.js';
+
+const adjustmentByKey = new Map(ADJUSTMENTS.map((adjustment) => [adjustment.key, adjustment]));
+
+/** A Module's Adjustments, as { key, label }: its sliders', or the Tone Curve's curves. */
+function adjustmentsOf(module) {
+  if (module.toneCurve) return CURVES.map(({ key, name }) => ({ key, label: name }));
+  return module.headings.flatMap(({ keys }) => keys.map((key) => adjustmentByKey.get(key)));
+}
+
+/** The default values of a Module's Adjustments, by key. */
+export function moduleDefaults(module) {
+  const defaults = defaultDevelopSettings();
+  return Object.fromEntries(adjustmentsOf(module).map(({ key }) => [key, defaults[key]]));
+}
+
+/** Whether every one of a Module's Adjustments is at its default in `settings`. */
+export function isModuleDefault(module, settings) {
+  // A curve's value is its points, so compare by content.
+  return Object.entries(moduleDefaults(module)).every(([key, value]) => JSON.stringify(settings[key]) === JSON.stringify(value));
+}
+
+/** Whether `query` is in a Module's name or any of its Adjustments' labels, ignoring case. */
+export function moduleMatches(module, query) {
+  const text = query.trim().toLowerCase();
+  return [module.title, ...adjustmentsOf(module).map(({ label }) => label)].some((label) => label.toLowerCase().includes(text));
+}
+
+/** One Adjustment's label, number box and slider. Calls `onChange` with the new value whenever the user changes it. */
+class Slider {
+  #adjustment;
+  #range;
+  #box;
+  #value;
+
+  constructor(adjustment, onChange) {
+    const { key, label, min, max, step } = adjustment;
+    const id = `adjustment-${key}`;
+    const range = (this.#range = element('input', { type: 'range', id, min, max, step }));
+    const box = (this.#box = element('input', { type: 'text', inputMode: 'decimal', ariaLabel: `${label} value` }));
+    const name = element('label', { htmlFor: id, textContent: label });
+    this.#adjustment = adjustment;
+    this.element = element('div', { className: 'adjustment' });
+    this.element.append(name, box, range);
+
+    const change = (value) => {
+      this.show(value);
+      onChange(value);
+    };
+    range.addEventListener('input', () => change(range.valueAsNumber));
+    // Fires on Enter, and on leaving the box if its text was edited.
+    box.addEventListener('change', () => {
+      const value = parse(adjustment, box.value);
+      if (value === null) this.show(this.#value);
+      else change(clamp(adjustment, value));
+    });
+    box.addEventListener('keydown', (event) => {
+      const direction = { ArrowUp: 1, ArrowDown: -1 }[event.key];
+      if (!direction) return;
+      event.preventDefault(); // or the cursor jumps to the start or end of the text
+      const value = parse(adjustment, box.value) ?? this.#value;
+      change(clamp(adjustment, value + direction * step * (event.shiftKey ? 10 : 1)));
+    });
+    for (const target of [name, range]) {
+      target.addEventListener('dblclick', () => {
+        // A disabled fieldset doesn't stop clicks on a label, but it does make the slider :disabled.
+        if (!range.matches(':disabled')) change(adjustment.default);
+      });
+    }
+    this.show(adjustment.default);
+  }
+
+  show(value) {
+    this.#value = value;
+    this.#range.value = value;
+    this.#box.value = this.#range.ariaValueText = format(this.#adjustment, value);
+  }
+}
+
+/** A Module of Sliders under its headings. Calls `onChange` with an Adjustment's key and new value whenever the user changes one. */
+export class SliderModule {
+  #module;
+  #sliders = new Map();
+
+  constructor(module, onChange) {
+    this.#module = module;
+    this.element = moduleElement(module);
+    for (const { title, keys } of module.headings) {
+      const group = element('section', { className: 'adjustment-group' });
+      if (title) group.append(element('h3', { className: 'inspector-title', textContent: title }));
+      for (const key of keys) {
+        const slider = new Slider(adjustmentByKey.get(key), (value) => onChange(key, value));
+        group.append(slider.element);
+        this.#sliders.set(key, slider);
+      }
+      this.element.append(group);
+    }
+  }
+
+  show(settings) {
+    for (const [key, slider] of this.#sliders) slider.show(settings[key]);
+  }
+
+  defaults() {
+    return moduleDefaults(this.#module);
+  }
+
+  isDefault(settings) {
+    return isModuleDefault(this.#module, settings);
+  }
+
+  matches(query) {
+    return moduleMatches(this.#module, query);
+  }
+}
+
+/**
+ * The Tone Curve Module. Calls `onChange` with a curve's key and new points whenever the user changes them. It is
+ * disabled while `fieldset` is.
+ */
+export class ToneCurveModule {
+  #module;
+  #toneCurve;
+
+  constructor(module, fieldset, onChange) {
+    this.#module = module;
+    this.element = moduleElement(module);
+    this.#toneCurve = createToneCurve(this.element, fieldset, onChange);
+  }
+
+  /** Shows the curves in `settings`, and lets the user change them if the fieldset is now enabled. */
+  show(settings) {
+    this.#toneCurve.show(settings);
+  }
+
+  /** Draws the Histogram's counts behind the curve, or nothing for null. */
+  showCounts(counts) {
+    this.#toneCurve.showCounts(counts);
+  }
+
+  defaults() {
+    return moduleDefaults(this.#module);
+  }
+
+  isDefault(settings) {
+    return isModuleDefault(this.#module, settings);
+  }
+
+  matches(query) {
+    return moduleMatches(this.#module, query);
+  }
+}
+
+function moduleElement({ title }) {
+  const section = element('section', { className: 'module' });
+  section.append(element('h2', { className: 'module-title', textContent: title }));
+  return section;
+}
+
+function element(tag, properties) {
+  return Object.assign(document.createElement(tag), properties);
+}

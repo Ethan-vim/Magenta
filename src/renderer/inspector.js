@@ -1,9 +1,12 @@
-import { ADJUSTMENTS, clamp, defaultDevelopSettings, format, parse } from './adjustments.js';
-import { createToneCurve } from './tone-curve.js';
+import { MODULES, defaultDevelopSettings } from './adjustments.js';
+import { SliderModule, ToneCurveModule } from './modules.js';
+
+// shortcut: the Panel menu shows Basic and Tone Curve, or the rest; it goes when the Modules become one collapsible list (#70).
+const basicPanel = ['basic', 'toneCurve'];
 
 /**
- * Fills `fieldset` with a slider and a number box for every Adjustment, one Panel at a time as the Panel menu picks,
- * and the Tone Curve at the bottom of Basic. Calls `onChange` with the new Develop settings whenever the user changes one.
+ * Fills `fieldset` with every Module, one Panel at a time as the Panel menu picks. Calls `onChange` with the new
+ * Develop settings whenever the user changes one.
  */
 export function createInspector(fieldset, onChange) {
   let developSettings = defaultDevelopSettings();
@@ -21,74 +24,27 @@ export function createInspector(fieldset, onChange) {
     for (const [value, panel] of panels) panel.hidden = value !== menu.value;
   });
 
-  const groups = new Map();
-  const showRows = ADJUSTMENTS.map((adjustment) => {
-    const { key, label, panel, group, min, max, step } = adjustment;
-    if (!groups.has(group)) {
-      const section = element('section', { className: 'adjustment-group' });
-      section.append(element('h3', { className: 'inspector-title', textContent: group }));
-      panels.get(panel).append(section);
-      groups.set(group, section);
-    }
-
-    const id = `adjustment-${key}`;
-    const slider = element('input', { type: 'range', id, min, max, step });
-    const box = element('input', { type: 'text', inputMode: 'decimal', ariaLabel: `${label} value` });
-    const name = element('label', { htmlFor: id, textContent: label });
-    const row = element('div', { className: 'adjustment' });
-    row.append(name, box, slider);
-    groups.get(group).append(row);
-
-    const show = () => {
-      const value = developSettings[key];
-      slider.value = value;
-      box.value = slider.ariaValueText = format(adjustment, value);
-    };
-    const change = (value) => {
-      developSettings = { ...developSettings, [key]: value };
-      show();
-      onChange(developSettings);
-    };
-    slider.addEventListener('input', () => change(slider.valueAsNumber));
-    // Fires on Enter, and on leaving the box if its text was edited.
-    box.addEventListener('change', () => {
-      const value = parse(adjustment, box.value);
-      if (value === null) show();
-      else change(clamp(adjustment, value));
-    });
-    box.addEventListener('keydown', (event) => {
-      const direction = { ArrowUp: 1, ArrowDown: -1 }[event.key];
-      if (!direction) return;
-      event.preventDefault(); // or the cursor jumps to the start or end of the text
-      const value = parse(adjustment, box.value) ?? developSettings[key];
-      change(clamp(adjustment, value + direction * step * (event.shiftKey ? 10 : 1)));
-    });
-    for (const target of [name, slider]) {
-      target.addEventListener('dblclick', () => {
-        // Disabling the fieldset doesn't stop clicks on a label.
-        if (!fieldset.disabled) change(adjustment.default);
-      });
-    }
-    show();
-    return show;
-  });
-
-  const toneCurve = createToneCurve(panels.get('Basic'), fieldset, (key, points) => {
-    developSettings = { ...developSettings, [key]: points };
+  const change = (key, value) => {
+    developSettings = { ...developSettings, [key]: value };
     onChange(developSettings);
+  };
+  const modules = MODULES.map((entry) => {
+    const module = entry.toneCurve ? new ToneCurveModule(entry, fieldset, change) : new SliderModule(entry, change);
+    panels.get(basicPanel.includes(entry.id) ? 'Basic' : 'Effects').append(module.element);
+    return module;
   });
+  const toneCurve = modules.find((module) => module instanceof ToneCurveModule);
 
   return {
     /** Shows a newly opened Document's Develop settings, and lets the user change them. */
     open(settings) {
       developSettings = settings;
-      for (const show of showRows) show();
-      fieldset.disabled = false;
-      toneCurve.show(settings);
+      fieldset.disabled = false; // first, as the Tone Curve only lets its points be focused in an enabled fieldset
+      for (const module of modules) module.show(settings);
     },
 
     /** Draws the Histogram's counts behind the Tone Curve, or nothing for null. */
-    showCounts: toneCurve.showCounts,
+    showCounts: (counts) => toneCurve.showCounts(counts),
   };
 }
 
