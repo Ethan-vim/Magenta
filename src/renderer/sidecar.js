@@ -1,38 +1,56 @@
-// What a Sidecar holds: JSON with a format version and the Develop settings. src/main/sidecar.js keeps the file.
+// What a Sidecar holds: JSON with a format version, the Develop settings and the Crop. src/main/sidecar.js keeps the file.
 import { ADJUSTMENTS, clamp, defaultDevelopSettings } from './adjustments.js';
+import { isWhole, wholePhoto } from './crop.js';
 import { CURVES } from './tone-curve.js';
 
-const VERSION = 1;
+/** The newest version, which added the Crop. Older ones are still read. */
+const VERSION = 2;
 
-/** The text of a Sidecar with these Develop settings. */
-export function sidecarText(developSettings) {
-  return JSON.stringify({ version: VERSION, developSettings }, null, 2);
+/**
+ * The text of a Sidecar with these Develop settings, and this Crop of `photo`. Without a Crop it's version 1, which a
+ * Magenta from before the Crop can still read. With one it's version 2, or that Magenta would open the photo uncropped
+ * and drop the Crop at its next save.
+ */
+export function sidecarText(developSettings, crop, photo) {
+  const edits = isWhole(crop, photo) ? { version: 1, developSettings } : { version: VERSION, developSettings, crop };
+  return JSON.stringify(edits, null, 2);
 }
 
 /**
- * The Develop settings in a Sidecar's `text`, or the defaults if it's null. The file can come from anyone, so every value
- * is checked. One that can't be read gives the defaults too, with `problem`: 'damaged', or 'newer' for a newer version's.
+ * The Develop settings and the Crop of `photo` in a Sidecar's `text`, or the defaults if it's null. The file can come from
+ * anyone, so every value is checked. One that can't be read gives the defaults too, with `problem`: 'damaged', or 'newer' for
+ * a newer version's.
  */
-export function readSidecar(text) {
+export function readSidecar(text, photo) {
   const developSettings = defaultDevelopSettings();
-  if (text === null) return { developSettings };
+  const crop = wholePhoto(photo);
+  if (text === null) return { developSettings, crop };
   let saved;
   try {
     saved = JSON.parse(text);
   } catch {
     // Left undefined, so it's damaged.
   }
-  if (saved?.version > VERSION) return { developSettings, problem: 'newer' };
+  if (saved?.version > VERSION) return { developSettings, crop, problem: 'newer' };
   const values = saved?.developSettings;
-  if (saved?.version !== VERSION || typeof values !== 'object' || values === null || Array.isArray(values)) {
-    return { developSettings, problem: 'damaged' };
+  if (![1, VERSION].includes(saved?.version) || typeof values !== 'object' || values === null || Array.isArray(values)) {
+    return { developSettings, crop, problem: 'damaged' };
   }
   for (const adjustment of ADJUSTMENTS) {
     const value = values[adjustment.key];
     if (typeof value === 'number') developSettings[adjustment.key] = Math.round(clamp(adjustment, value));
   }
   for (const { key } of CURVES) developSettings[key] = readCurve(values[key]) ?? developSettings[key];
-  return { developSettings };
+  return { developSettings, crop: readCrop(saved.crop, photo) ?? crop };
+}
+
+// The part of a Crop that's inside `photo`, in whole pixels. Undefined if there is none, or it isn't a rectangle.
+function readCrop(crop, photo) {
+  const { x, y, width, height } = crop ?? {};
+  if (![x, y, width, height].every((value) => typeof value === 'number')) return undefined;
+  const [left, right] = [x, x + width].map((at) => Math.round(clamp({ min: 0, max: photo.width }, at)));
+  const [top, bottom] = [y, y + height].map((at) => Math.round(clamp({ min: 0, max: photo.height }, at)));
+  return right > left && bottom > top ? { x: left, y: top, width: right - left, height: bottom - top } : undefined;
 }
 
 // A curve's points, in range, sorted and at most one per input, as the spline needs them. Undefined if they make no curve.

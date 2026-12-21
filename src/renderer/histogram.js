@@ -1,8 +1,8 @@
 // The Histogram at the top of the Inspector, counted on the GPU. Its tabs pick the graph: red, green and blue drawn
 // over each other (All), or one of luminance, red, green or blue alone. Its Clipping triangles light up for the
 // channels the tab graphs that clip at the black end (shadows) or white end (highlights), in their colour, and turn the
-// Canvas's Clipping overlay on and off. Under it, the photo's camera info and size, or while the cursor is over the
-// photo, the RGB values of the pixel under it in place of the camera info.
+// Canvas's Clipping overlay on and off. Under it, the photo's camera info and the Crop's size, or while the cursor is
+// over the photo, the RGB values of the pixel under it in place of the camera info.
 
 /** The counts each tab draws, by the tab's id after `histogram-`. */
 const TAB_CHANNELS = {
@@ -67,8 +67,8 @@ export function createHistogram(surface, pipeline, onClippingOverlay, onCounted)
   let shownPhoto = null;
   /** Its latest counts ({ red, green, blue, luminance }), or null until the first count lands. */
   let counts = null;
-  /** Its Develop settings. */
-  let shownSettings = null;
+  /** Its Crop and Develop settings. */
+  let shownEdits = null;
   /** The photo pixel under the cursor ({ x, y }), or null. */
   let hovered = null;
   /** The newest read of the hovered pixel, or null. A read that lands after a newer one was asked for is dropped. */
@@ -76,12 +76,12 @@ export function createHistogram(surface, pipeline, onClippingOverlay, onCounted)
 
   const read = latestOnly(async (job) => {
     if (job !== reading) return; // already replaced, and maybe its photo destroyed
-    const levels = await pipeline.pixel(job.photo, job.developSettings, job.x, job.y);
+    const levels = await pipeline.pixel(job.photo, job.crop, job.developSettings, job.x, job.y);
     if (job === reading) showReadout(levels);
   });
 
   function readHovered() {
-    reading = hovered && { photo: shownPhoto, developSettings: shownSettings, ...hovered };
+    reading = hovered && { photo: shownPhoto, ...shownEdits, ...hovered };
     if (reading) read(reading);
     else showReadout(null);
   }
@@ -94,8 +94,8 @@ export function createHistogram(surface, pipeline, onClippingOverlay, onCounted)
     cameraInfoLine.hidden = on;
   }
 
-  const count = latestOnly(async ({ photo, developSettings }) => {
-    const counted = await pipeline.histogram(photo, developSettings);
+  const count = latestOnly(async ({ photo, crop, developSettings }) => {
+    const counted = await pipeline.histogram(photo, crop, developSettings);
     if (photo !== shownPhoto) return; // the photo was replaced meanwhile
     counts = counted;
     draw();
@@ -145,10 +145,10 @@ export function createHistogram(surface, pipeline, onClippingOverlay, onCounted)
 
   return {
     /**
-     * Graphs `photo` through `developSettings`, as soon as the count already running has finished, and shows its
-     * `cameraInfo` (see cameraInfoText()) and size.
+     * Graphs `crop` of `photo` through `developSettings`, as soon as the count already running has finished, and shows
+     * its size and the photo's `cameraInfo` (see cameraInfoText()).
      */
-    show(photo, developSettings, cameraInfo) {
+    show(photo, crop, developSettings, cameraInfo) {
       if (photo !== shownPhoto) {
         for (const button of [...tabs, ...Object.values(triangles)]) button.disabled = false;
         shownPhoto = photo;
@@ -157,11 +157,11 @@ export function createHistogram(surface, pipeline, onClippingOverlay, onCounted)
         onCounted(null);
         // The title shows all of a line that's too long for the Inspector.
         cameraInfoLine.textContent = cameraInfoLine.title = cameraInfoText(cameraInfo);
-        sizeLine.textContent = `${photo.width}\u202f×\u202f${photo.height} px`; // narrow spaces, so the × sits close
         hovered = null; // until the cursor moves over the new photo
       }
-      shownSettings = developSettings;
-      count({ photo, developSettings });
+      sizeLine.textContent = `${crop.width}\u202f×\u202f${crop.height} px`; // narrow spaces, so the × sits close
+      shownEdits = { crop, developSettings };
+      count({ photo, crop, developSettings });
       readHovered();
     },
 

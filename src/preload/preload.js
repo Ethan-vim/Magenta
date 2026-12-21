@@ -25,6 +25,8 @@ contextBridge.exposeInMainWorld('magenta', {
   // Call `callback` when the user picks Edit → Undo or Redo.
   onMenuUndo: (callback) => ipcRenderer.on('menu:undo', () => callback()),
   onMenuRedo: (callback) => ipcRenderer.on('menu:redo', () => callback()),
+  // Calls `callback` when the user picks View → Crop.
+  onMenuCrop: (callback) => ipcRenderer.on('menu:crop', () => callback()),
   // Calls `callback` when the user picks View → Before.
   onMenuBefore: (callback) => ipcRenderer.on('menu:before', () => callback()),
   // Calls `callback` when the user picks View → Switch Between Fit and 100%.

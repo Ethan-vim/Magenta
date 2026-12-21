@@ -18,11 +18,21 @@
             <button type="button" class="button-primary" id="open-image">Open image</button>
             <p class="hint">or press <kbd id="open-shortcut">Ctrl+O</kbd></p>
           </div>
+          <div class="crop-frame" aria-hidden="true" hidden>
+            <div data-handle="n"></div>
+            <div data-handle="e"></div>
+            <div data-handle="s"></div>
+            <div data-handle="w"></div>
+            <div data-handle="nw"></div>
+            <div data-handle="ne"></div>
+            <div data-handle="sw"></div>
+            <div data-handle="se"></div>
+          </div>
           <p class="before-label" id="before-label" hidden>Before</p>
           <p class="hint" id="unsupported" hidden>This computer's graphics aren't supported. Magenta needs WebGPU.</p>
         </section>
         <section class="toolbar" aria-label="Toolbar">
-          <div class="toolbar-left">
+          <div class="toolbar-group">
             <button type="button" class="toolbar-button" id="undo" aria-label="Undo" title="Undo (Ctrl+Z)" disabled>
               <svg width="16" height="16" aria-hidden="true"><path d="M6 3L2.5 6.5L6 10M3 6.5h7a3.25 3.25 0 0 1 0 6.5H6.5" /></svg>
             </button>
@@ -30,10 +40,23 @@
               <svg width="16" height="16" aria-hidden="true"><path d="M10 3l3.5 3.5L10 10M13 6.5H6a3.25 3.25 0 0 0 0 6.5h3.5" /></svg>
             </button>
           </div>
-          <button type="button" class="toolbar-button" id="before" aria-label="Before" aria-pressed="false" title="Before (\)" disabled>
-            <svg width="16" height="16" aria-hidden="true"><path d="M2.5 3.5h11v9h-11zM8 1.5v13" /><path d="M2.5 3.5H8v9H2.5z" fill="currentColor" /></svg>
-          </button>
-          <button type="button" class="toolbar-button" id="zoom" title="Switch between Fit and 100% (Z), or scroll here to zoom" disabled>Fit</button>
+          <div class="toolbar-group">
+            <button type="button" class="toolbar-button" id="crop" aria-label="Crop" aria-pressed="false" title="Crop (R)" disabled>
+              <svg width="16" height="16" aria-hidden="true"><path d="M4.5 1v10.5H15M1 4.5h10.5V15" /></svg>
+            </button>
+            <button type="button" class="toolbar-button" id="before" aria-label="Before" aria-pressed="false" title="Before (\)" disabled>
+              <svg width="16" height="16" aria-hidden="true"><path d="M2.5 3.5h11v9h-11zM8 1.5v13" /><path d="M2.5 3.5H8v9H2.5z" fill="currentColor" /></svg>
+            </button>
+          </div>
+          <div class="crop-box" role="group" aria-label="Crop" hidden>
+            <div class="crop-shapes" role="radiogroup" aria-label="Shape"></div>
+            <button type="button" class="toolbar-button" id="crop-swap" aria-label="Swap portrait and landscape" title="Swap portrait and landscape">
+              <svg width="16" height="16" aria-hidden="true"><path d="M1.5 1.5h6v9h-6zM9.5 8.5h5v6h-9v-2" /></svg>
+            </button>
+            <button type="button" class="toolbar-button toolbar-text" id="crop-reset">Reset</button>
+            <button type="button" class="toolbar-button toolbar-text" id="crop-done">Done</button>
+          </div>
+          <button type="button" class="toolbar-button toolbar-text" id="zoom" title="Switch between Fit and 100% (Z), or scroll here to zoom" disabled>Fit</button>
         </section>
       </div>
       <aside class="inspector" aria-label="Inspector">

@@ -1,6 +1,6 @@
 /**
- * The open Document's Steps, for Undo and Redo. A Step is { before, after, removed }: the Develop settings before and after
- * it, and the id of the Module it took out of Main, if it did.
+ * The open Document's Steps, for Undo and Redo. A Step is { before, after, removed }: the Develop settings and Crop before
+ * and after it, and the id of the Module it took out of Main, if it did.
  */
 export function createSteps() {
   let undoable = [];
