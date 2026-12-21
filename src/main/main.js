@@ -113,6 +113,17 @@ ipcMain.handle('document:choose-export', (event) =>
 ipcMain.handle('document:write-export', (_event, bytes) => exporter.write(bytes));
 ipcMain.on('document:export-failed', (_event, cause) => exporter.failed(cause));
 ipcMain.on('document:reveal-export', () => exporter.reveal());
+ipcMain.handle('module:confirm-remove', async (event, title, count) => {
+  const buttons = ['Remove', 'Cancel'];
+  const { response } = await dialog.showMessageBox(BrowserWindow.fromWebContents(event.sender), {
+    type: 'warning',
+    message: `Remove ${title}? Its ${count} Adjustments go back to their defaults.`,
+    buttons,
+    defaultId: 1,
+    cancelId: 1,
+  });
+  return buttons[response] === 'Remove';
+});
 
 app.whenReady().then(() => {
   buildMenu();

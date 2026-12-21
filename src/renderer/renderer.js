@@ -12,7 +12,7 @@ const revealButton = document.getElementById('reveal-export');
 /** @type {{ name: string, photo: import('./pipeline.js').Photo, developSettings: Record<string, number>, cameraInfo: object } | null} */
 let currentDocument = null;
 
-const inspector = createInspector(document.querySelector('.adjustments'), (developSettings) => {
+const inspector = createInspector(document.querySelector('.inspector'), (developSettings) => {
   currentDocument.developSettings = developSettings;
   showDocument();
 });

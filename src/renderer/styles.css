@@ -143,6 +143,10 @@ kbd {
 
 /* Inspector */
 
+.inspector-tabs {
+  border-bottom: 1px solid var(--border);
+}
+
 .inspector {
   flex: 0 0 var(--inspector-width);
   display: flex;
@@ -170,7 +174,7 @@ kbd {
   color: var(--text-muted);
 }
 
-.module + .module {
+.module:not([hidden]) ~ .module {
   margin-top: 24px;
 }
 
@@ -179,6 +183,16 @@ kbd {
   margin: 0;
   font-size: 14px;
   font-weight: 600;
+}
+
+.module-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.module-title {
+  flex: 1;
 }
 
 .module-title button {
@@ -196,11 +210,32 @@ kbd {
   cursor: pointer;
 }
 
-.module-title button:focus {
+/* A cross. Its margins keep it from making the header taller, and line the cross up with the right edge. */
+.module-remove {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  margin: -2px -5px -2px 0;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10'%3E%3Cpath d='M1 1l8 8M9 1l-8 8' fill='none' stroke='%23e6e6e6' stroke-width='1.5'/%3E%3C/svg%3E") center no-repeat;
+  opacity: 0.6;
+  cursor: pointer;
+}
+
+.module-remove:hover,
+.module-remove:focus-visible {
+  opacity: 1;
+}
+
+.module-title button:focus,
+.module-remove:focus {
   outline: none;
 }
 
-.module-title button:focus-visible {
+.module-title button:focus-visible,
+.module-remove:focus-visible {
   outline: 2px solid var(--text);
   outline-offset: 2px;
 }
@@ -227,6 +262,52 @@ kbd {
 
 .module-body:disabled {
   opacity: 0.4;
+}
+
+/* Main with every Module removed */
+
+.main-empty:not([hidden]) {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  padding-top: 16px;
+}
+
+/* Module library */
+
+#module-search {
+  width: 100%;
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--canvas-bg);
+  color: var(--text);
+  font: inherit;
+}
+
+#module-search:focus {
+  outline: 2px solid var(--text);
+  outline-offset: 2px;
+}
+
+.library {
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.library li:not([hidden]) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+
+/* As wide for "Add" as for "Added", so it doesn't move when clicked. */
+.library .button-primary {
+  width: 72px;
+  padding: 4px 0;
 }
 
 .inspector-placeholder {
@@ -319,6 +400,10 @@ kbd {
 .histogram-tabs.tone-curve-tabs {
   min-width: max-content;
   padding: 0 0 4px;
+}
+
+.tone-curve-tabs [role='tab']:first-child {
+  padding-inline: 4px; /* or its text touches its edges in the smallest window */
 }
 
 .tone-curve-tabs [role='tab']:not(:first-child) {

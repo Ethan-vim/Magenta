@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { MODULES, defaultDevelopSettings } = require('../../src/renderer/adjustments.js');
-const { moduleDefaults, isModuleDefault, moduleMatches } = require('../../src/renderer/modules.js');
+const { addToMain, removeFromMain, moduleDefaults, isModuleDefault, moduleMatches } = require('../../src/renderer/modules.js');
 
 const titles = (modules) => modules.map((module) => module.title);
 
@@ -40,4 +40,14 @@ test('a Module is at its defaults until one of its Adjustments changes', () => {
   const extraPoint = { ...settings, pointCurve: [[0, 0], [128, 128], [255, 255]] };
   assert.equal(isModuleDefault(toneCurve, extraPoint), false);
   assert.ok(isModuleDefault(basic, extraPoint));
+});
+
+test('Main keeps the fixed order whatever order Modules are added in, and can be emptied', () => {
+  assert.deepEqual(addToMain(['basic', 'effects'], 'detail'), ['basic', 'detail', 'effects']);
+  assert.deepEqual(addToMain(addToMain([], 'effects'), 'basic'), ['basic', 'effects']);
+  assert.deepEqual(addToMain(['basic'], 'basic'), ['basic']); // never twice
+
+  assert.deepEqual(removeFromMain(['basic', 'detail', 'effects'], 'detail'), ['basic', 'effects']);
+  assert.deepEqual(removeFromMain(['basic'], 'detail'), ['basic']);
+  assert.deepEqual(removeFromMain(['basic'], 'basic'), []);
 });

@@ -1,20 +1,91 @@
 import { MODULES, defaultDevelopSettings } from './adjustments.js';
-import { SliderModule, ToneCurveModule } from './modules.js';
+import { selectableTabs } from './histogram.js';
+import { SliderModule, ToneCurveModule, addToMain, removeFromMain } from './modules.js';
 
-/** Fills `container` with every Module, in order. Calls `onChange` with the new Develop settings whenever the user changes one. */
+/**
+ * Runs the Main and Modules tabs in `container`, the Inspector: Main shows the Modules the user has added, and the Module
+ * library lists all of them. Calls `onChange` with the new Develop settings whenever the user changes one.
+ */
 export function createInspector(container, onChange) {
+  const tabs = [...container.querySelectorAll('.inspector-tabs [role="tab"]')];
+  const [, modulesTab] = tabs;
+  const mainList = container.querySelector('.adjustments');
+  const emptyMain = container.querySelector('.main-empty');
+  const search = container.querySelector('#module-search');
+  const library = container.querySelector('.library');
+  const noMatch = container.querySelector('#no-match');
+
   let developSettings = defaultDevelopSettings();
+  /** The ids of the Modules in Main. Not saved yet, so a restart is back on all of them. */
+  let main = MODULES.map(({ id }) => id);
 
   const change = (key, value) => {
     developSettings = { ...developSettings, [key]: value };
     onChange(developSettings);
   };
-  const modules = MODULES.map((entry) => {
+  const entries = MODULES.map((entry) => {
+    const { id, title } = entry;
     const module = entry.toneCurve ? new ToneCurveModule(entry, change) : new SliderModule(entry, change);
-    container.append(module.element);
-    return module;
+    module.removeButton.addEventListener('click', () => remove(id, title, module));
+    mainList.append(module.element);
+
+    const row = document.createElement('li');
+    const addButton = document.createElement('button');
+    addButton.type = 'button';
+    addButton.className = 'button-primary';
+    addButton.addEventListener('click', () => {
+      main = addToMain(main, id);
+      showMain();
+    });
+    row.append(title, addButton);
+    library.append(row);
+    return { id, title, module, row, addButton };
   });
+  const modules = entries.map(({ module }) => module);
   const toneCurve = modules.find((module) => module instanceof ToneCurveModule);
+
+  /** Shows which Modules are in Main, on both tabs. */
+  function showMain() {
+    for (const { id, title, module, addButton } of entries) {
+      const added = main.includes(id);
+      module.element.hidden = !added;
+      addButton.disabled = added;
+      addButton.textContent = added ? 'Added' : 'Add';
+      addButton.ariaLabel = `${addButton.textContent} ${title}`;
+    }
+    emptyMain.hidden = main.length > 0;
+  }
+
+  /** Whether the user is being asked about removing a Module, so a double-click doesn't ask twice. */
+  let asking = false;
+  async function remove(id, title, module) {
+    if (asking) return;
+    if (!module.isDefault(developSettings)) {
+      const defaults = module.defaults();
+      asking = true;
+      const agreed = await window.magenta.confirmRemoveModule(title, Object.keys(defaults).length);
+      asking = false;
+      if (!agreed) return;
+      developSettings = { ...developSettings, ...defaults };
+      module.show(developSettings);
+      onChange(developSettings);
+    }
+    main = removeFromMain(main, id);
+    showMain();
+  }
+
+  selectableTabs(tabs, (selected) => {
+    for (const tab of tabs) container.querySelector(`#${tab.getAttribute('aria-controls')}`).hidden = tab !== selected;
+  });
+  container.querySelector('#add-modules').addEventListener('click', () => {
+    modulesTab.focus(); // as this button is about to be hidden
+    modulesTab.click();
+  });
+  search.addEventListener('input', () => {
+    for (const { module, row } of entries) row.hidden = !module.matches(search.value);
+    noMatch.textContent = entries.every(({ row }) => row.hidden) ? 'No Modules match' : '';
+  });
+  showMain();
 
   return {
     /** Shows a newly opened Document's Develop settings, and lets the user change them. */

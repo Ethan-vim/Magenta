@@ -543,8 +543,19 @@ const moduleOf = (label) =>
   : /Curve$/.test(label) ? 'Tone Curve'
   : 'Basic';
 const moduleHeader = (name) => page.getByRole('button', { name, exact: true });
+const inspectorTab = (name) => page.getByRole('tab', { name, exact: true });
+const removeButton = (name) => page.getByRole('button', { name: `Remove ${name}` });
+// A Module's button in the Module library, which reads "Add" or "Added".
+const addButton = (name) => page.getByRole('button', { name: new RegExp(`^Add(ed)? ${name}$`) });
+// Makes sure the Module that `label` is in is in Main and expanded, with Main showing.
 async function expandModuleOf(label) {
-  const header = moduleHeader(moduleOf(label));
+  const name = moduleOf(label);
+  const header = moduleHeader(name);
+  if (await header.isHidden()) {
+    await inspectorTab('Modules').click();
+    if (await addButton(name).isEnabled()) await addButton(name).click();
+    await inspectorTab('Main').click();
+  }
   if ((await header.getAttribute('aria-expanded')) === 'false') await header.click();
 }
 
@@ -577,8 +588,8 @@ test('the Adjustments are disabled and skipped by Tab until a Document is open',
   for (let i = 0; i < 4; i++) {
     await page.keyboard.press('Tab');
     // The Inspector's scrolling area itself can take focus when it overflows, so the keyboard can scroll it. The Module
-    // headers work before a Document is open.
-    expect(await page.evaluate(() => document.activeElement.matches('.inspector :not(.inspector-scroll, .module-title button)'))).toBe(false);
+    // headers and the Inspector's tabs work before a Document is open.
+    expect(await page.evaluate(() => document.activeElement.matches('.inspector :not(.inspector-scroll, .module-header button, .inspector-tabs button)'))).toBe(false);
   }
 
   await openPatches();
@@ -617,7 +628,7 @@ test('every Module shows in one list, and its header collapses and expands it on
 
   // The list scrolls under the Histogram, which stays put.
   const histogramBox = await histogram().boundingBox();
-  await page.locator('.inspector-scroll').evaluate((scroll) => scroll.scrollTo(0, scroll.scrollHeight));
+  await page.locator('#main-panel').evaluate((scroll) => scroll.scrollTo(0, scroll.scrollHeight));
   await expect(slider('Grain Roughness')).toBeInViewport();
   expect(await histogram().boundingBox()).toEqual(histogramBox);
 
@@ -630,6 +641,143 @@ test('every Module shows in one list, and its header collapses and expands it on
   expect(await greyPatch()).toEqual(before);
   await moduleHeader('Basic').click();
   await expect(box('Exposure')).toHaveValue('+1.00');
+});
+
+// Replaces the native "Remove Detail?" dialog with one that records its options and answers with `button`.
+async function answerRemoveDialog(button) {
+  await electronApp.evaluate(({ dialog }, button) => {
+    globalThis.removeDialogs = [];
+    dialog.showMessageBox = async (_win, options) => {
+      globalThis.removeDialogs.push(options);
+      return { response: options.buttons.indexOf(button) };
+    };
+  }, button);
+}
+const removeDialogs = () => electronApp.evaluate(() => globalThis.removeDialogs.map(({ message, buttons }) => ({ message, buttons })));
+
+const headings = () => page.getByRole('heading', { level: 2 });
+const searchBox = () => page.getByRole('searchbox', { name: 'Search Modules' });
+const libraryRows = () => page.locator('.library li:visible');
+
+test('the Main and Modules tabs switch the list, start on Main, and move with the arrow keys', async () => {
+  await expect(inspectorTab('Main')).toHaveText('MAIN');
+  await expect(inspectorTab('Modules')).toHaveText('MODULES');
+  await expect(inspectorTab('Main')).toHaveAttribute('aria-selected', 'true');
+  await expect(searchBox()).toBeHidden();
+
+  await inspectorTab('Modules').click();
+  await expect(inspectorTab('Modules')).toHaveAttribute('aria-selected', 'true');
+  await expect(headings()).toHaveCount(0);
+  await expect(searchBox()).toBeVisible();
+  await expect(libraryRows()).toHaveText(moduleNames.map((name) => `${name}Added`));
+  for (const name of moduleNames) await expect(addButton(name)).toBeDisabled();
+
+  await inspectorTab('Modules').press('ArrowLeft');
+  await expect(inspectorTab('Main')).toBeFocused();
+  await expect(headings()).toHaveText(moduleNames);
+  await expect(searchBox()).toBeHidden();
+  await inspectorTab('Main').press('ArrowRight');
+  await expect(inspectorTab('Modules')).toBeFocused();
+  await expect(searchBox()).toBeVisible();
+});
+
+test('before a photo opens, Modules at their defaults are removed without asking, and added back in their place', async () => {
+  await answerRemoveDialog('Cancel');
+  await removeButton('Detail').click();
+  await expect(headings()).toHaveText(['Basic', 'Tone Curve', 'Local contrast', 'Effects']);
+  await removeButton('Basic').press('Enter');
+  await expect(headings()).toHaveText(['Tone Curve', 'Local contrast', 'Effects']);
+  await page.keyboard.press('Tab'); // the keyboard carries on from where the removed Module was
+  await expect(moduleHeader('Tone Curve')).toBeFocused();
+  for (const name of ['Effects', 'Local contrast', 'Tone Curve']) await removeButton(name).click();
+  await expect(headings()).toHaveCount(0);
+
+  await expect(page.getByText('No Modules added')).toBeVisible();
+  await page.getByRole('button', { name: 'Add Modules' }).click();
+  await expect(inspectorTab('Modules')).toHaveAttribute('aria-selected', 'true');
+  await expect(inspectorTab('Modules')).toBeFocused();
+
+  await addButton('Detail').click();
+  await expect(addButton('Detail')).toHaveText('Added');
+  await expect(addButton('Detail')).toBeDisabled();
+  await addButton('Basic').click();
+  await expect(addButton('Effects')).toHaveText('Add');
+  await expect(searchBox()).toBeVisible(); // still on Modules
+  await inspectorTab('Main').click();
+  await expect(headings()).toHaveText(['Basic', 'Detail']);
+  await expect(page.getByText('No Modules added')).toBeHidden();
+  await expect(slider('Exposure')).toBeDisabled();
+  expect(await removeDialogs()).toEqual([]);
+
+  // Opening photos keeps Main as it is.
+  await openPatches();
+  await expect(headings()).toHaveText(['Basic', 'Detail']);
+  await expect(slider('Exposure')).toBeEnabled();
+  await stubOpenDialog(fixture('opaque.jpg'));
+  await clickFileOpen();
+  await expect(page).toHaveTitle('opaque.jpg — Magenta');
+  await expect(headings()).toHaveText(['Basic', 'Detail']);
+});
+
+test('removing a changed Module asks first, and resets it on the Canvas only if the user agrees', async () => {
+  await openPatches();
+  const before = await greyPatch();
+  await enter('Exposure', '1');
+  await enter('Sharpening Radius', '2');
+  const brighter = await greyPatch();
+  expect(brighter).not.toEqual(before);
+
+  await answerRemoveDialog('Cancel');
+  await removeButton('Detail').click();
+  await expect.poll(removeDialogs).toEqual([{ message: 'Remove Detail? Its 4 Adjustments go back to their defaults.', buttons: ['Remove', 'Cancel'] }]);
+  await removeButton('Basic').click();
+  await expect.poll(async () => (await removeDialogs()).at(-1).message).toBe('Remove Basic? Its 10 Adjustments go back to their defaults.');
+  await expect(headings()).toHaveText(moduleNames);
+  await expect(box('Exposure')).toHaveValue('+1.00');
+  expect(await greyPatch()).toEqual(brighter);
+
+  await answerRemoveDialog('Remove');
+  await removeButton('Basic').click();
+  await expect(headings()).toHaveText(moduleNames.slice(1));
+  await expect.poll(greyPatch).toEqual(before);
+
+  // Back at its defaults, and the other Modules kept theirs.
+  await expandModuleOf('Exposure');
+  await expect(headings()).toHaveText(moduleNames);
+  await expect(box('Exposure')).toHaveValue('0.00');
+  await expect(box('Sharpening Radius')).toHaveValue('2.0');
+  await enter('Exposure', '1');
+  await expect.poll(greyPatch).toEqual(brighter);
+});
+
+test('removing a changed Tone Curve straightens its curves', async () => {
+  await openPatches();
+  const before = await greyPatch();
+  await controlPoint(1).press('Shift+ArrowUp');
+  await expect.poll(greyPatch).not.toEqual(before);
+
+  await answerRemoveDialog('Remove');
+  await removeButton('Tone Curve').click();
+  await expect(headings()).toHaveText(moduleNames.filter((name) => name !== 'Tone Curve'));
+  expect((await removeDialogs())[0].message).toBe('Remove Tone Curve? Its 4 Adjustments go back to their defaults.');
+  await expect.poll(greyPatch).toEqual(before);
+
+  await expandModuleOf('Tone Curve');
+  await expect(controlPoint(1)).toHaveAttribute('aria-valuetext', 'Input 0, Output 0');
+});
+
+test("searching the Module library finds Modules by their name or their Adjustments' names", async () => {
+  await openPatches();
+  await inspectorTab('Modules').click();
+  for (const [query, names] of [['clarity', ['Local contrast']], ['BASIC', ['Basic']], ['amount', ['Detail', 'Effects']], ['', moduleNames]]) {
+    await searchBox().fill(query);
+    await expect(libraryRows()).toHaveText(names.map((name) => `${name}Added`));
+    await expect(page.getByText('No Modules match')).toBeHidden();
+  }
+  await searchBox().pressSequentially('jk'); // not the Clipping overlay's keys here
+  await expect(libraryRows()).toHaveCount(0);
+  await expect(page.getByText('No Modules match')).toBeVisible();
+  for (const end of ['Shadow', 'Highlight']) await expect(triangle(end)).toHaveAttribute('aria-pressed', 'false');
 });
 
 test('Exposure typed in the box brightens the Document and moves the slider', async () => {
@@ -1329,7 +1477,7 @@ function peak(columns) {
 test('the Histogram is an empty frame until a photo opens, and the Inspector does not move when one does', async () => {
   await expect(histogram()).toBeVisible();
   expect((await histogramColumns()).every((height) => height === 0)).toBe(true);
-  const modules = page.locator('.inspector-scroll');
+  const modules = page.locator('#main-panel');
   const before = await modules.boundingBox();
 
   await openPatches();
@@ -2359,6 +2507,11 @@ test('in the smallest window the Histogram fits, the Adjustments scroll, and Exp
   await expect(exportButton()).toBeInViewport({ ratio: 1 });
   await expect(revealButton()).toBeInViewport({ ratio: 1 }); // not pushed out by the long name
   expect(await page.evaluate(() => document.documentElement.scrollHeight - innerHeight)).toBe(0);
+
+  // The Inspector's tabs stay put, and nothing in the Module library is cut off at the side.
+  await inspectorTab('Modules').click();
+  for (const name of ['Main', 'Modules']) await expect(inspectorTab(name)).toBeInViewport({ ratio: 1 });
+  expect(await page.locator('#modules-panel').evaluate((panel) => panel.scrollWidth - panel.clientWidth)).toBe(0);
 });
 
 // Both are stored as 400×300 and turned a quarter clockwise by their EXIF, like a photo taken in portrait.

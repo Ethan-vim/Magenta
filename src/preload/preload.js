@@ -14,6 +14,10 @@ contextBridge.exposeInMainWorld('magenta', {
   // Calls `callback` when the user picks File → Open… or presses Cmd/Ctrl+O.
   onMenuOpen: (callback) => ipcRenderer.on('menu:open', () => callback()),
 
+  // Asks the user before removing the changed Module called `title`, which has `count` Adjustments. Resolves to whether
+  // they agreed.
+  confirmRemoveModule: (title, count) => ipcRenderer.invoke('module:confirm-remove', title, count),
+
   // Asks the user where to Export the open Document. Resolves to { type }, the MIME type to encode it as, or null if
   // they cancelled. After that, main waits for exactly one of writeExport and reportExportFailed.
   chooseExport: () => ipcRenderer.invoke('document:choose-export'),
