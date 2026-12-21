@@ -372,9 +372,10 @@ kbd {
 
 .adjustment {
   display: grid;
-  grid-template-columns: 76px 1fr 48px;
+  grid-template-columns: 64px 1fr 32px;
   align-items: center;
   gap: 8px;
+  font-size: 11px;
 }
 
 .adjustment + .adjustment {
@@ -387,10 +388,10 @@ kbd {
 }
 
 .adjustment input[type='text'] {
-  padding: 2px 4px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--well-bg);
+  padding: 3px 0;
+  border: 0;
+  border-radius: var(--radius); /* rounds the focus ring */
+  background: none;
   color: var(--text);
   font: inherit;
   font-variant-numeric: tabular-nums;
