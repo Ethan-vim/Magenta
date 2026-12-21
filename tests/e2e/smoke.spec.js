@@ -838,6 +838,54 @@ test('the Module layout survives a restart, and the app starts on Main again', a
   await expect(headings()).toHaveCount(0);
 });
 
+const inspectorWidth = async () => (await page.locator('.inspector').boundingBox()).width;
+// Drags the line between the Canvas and the Inspector by `dx`, to the left when negative.
+async function dragInspectorEdge(dx) {
+  const { x } = await page.locator('.inspector').boundingBox();
+  await page.mouse.move(x, 300);
+  await page.mouse.down();
+  await page.mouse.move(x + dx, 300, { steps: 5 });
+  await page.mouse.up();
+}
+
+test("dragging the Inspector's edge resizes it and its sliders, from 280px up to where the Canvas is 400px", async () => {
+  await openPatches();
+  const sliderWidth = async () => (await slider('Exposure').boundingBox()).width;
+  const before = await sliderWidth();
+  expect(await inspectorWidth()).toBe(330);
+
+  await dragInspectorEdge(-100);
+  expect(await inspectorWidth()).toBe(430);
+  expect(await sliderWidth()).toBe(before + 100);
+
+  await dragInspectorEdge(400);
+  expect(await inspectorWidth()).toBe(280);
+  for (const row of await page.locator('.adjustment').all()) expect((await row.boundingBox()).height).toBeLessThan(26);
+
+  await dragInspectorEdge(-1000);
+  expect((await page.locator('.canvas').boundingBox()).width).toBe(400);
+  await page.mouse.move(200, 300); // the button is up, so nothing is dragged any more
+  expect((await page.locator('.canvas').boundingBox()).width).toBe(400);
+});
+
+test("the Inspector's width survives a small window and a restart, and double-clicking its edge resets it", async () => {
+  await dragInspectorEdge(-200);
+  await changeWindow({ size: [800, 500] });
+  await expect.poll(inspectorWidth).toBe(400);
+  await changeWindow({ size: [1280, 800] });
+  await expect.poll(inspectorWidth).toBe(530);
+
+  await electronApp.close();
+  await start();
+  expect(await inspectorWidth()).toBe(530);
+
+  await page.mouse.dblclick((await page.locator('.inspector').boundingBox()).x, 300);
+  expect(await inspectorWidth()).toBe(330);
+  await electronApp.close();
+  await start();
+  expect(await inspectorWidth()).toBe(330);
+});
+
 test("searching the Module library finds Modules by their name or their Adjustments' names", async () => {
   await openPatches();
   await inspectorTab('Modules').click();

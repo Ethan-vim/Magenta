@@ -29,7 +29,7 @@
   --tone-curve-histogram-green: #2a4a2a;
   --tone-curve-histogram-blue: #30306c;
 
-  --inspector-width: 400px;
+  --inspector-width: 330px;
   --radius: 3px;
 
   color-scheme: dark;
@@ -157,12 +157,22 @@ kbd {
 }
 
 .inspector {
-  flex: 0 0 var(--inspector-width);
+  position: relative;
+  flex: 0 0 clamp(280px, var(--inspector-width), 100vw - 400px); /* leaves the Canvas at least 400px */
   display: flex;
   flex-direction: column;
   min-width: 0;
   border-left: 1px solid var(--border);
   background: var(--inspector-bg);
+}
+
+/* Dragged to resize the Inspector. Lies over its left border, and is wider so it's easy to grab. */
+.inspector-edge {
+  position: absolute;
+  inset: 0 auto 0 -5px;
+  width: 8px;
+  cursor: col-resize;
+  touch-action: none;
 }
 
 .inspector-scroll {

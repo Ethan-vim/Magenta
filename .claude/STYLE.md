@@ -39,7 +39,7 @@ Greys only, with no accent colour, as colour in the controls changes how the pho
 
 ## Layout
 
-- Two columns, full height: the Canvas takes the remaining width on the left, and the Inspector is fixed at `--inspector-width` (400px) on the right with a 1px `--border` line on its left.
+- Two columns, full height: the Canvas takes the remaining width on the left, and the Inspector is on the right with a 1px `--border` line on its left. The Inspector starts at `--inspector-width` (330px), and the user drags that line to resize it, from 280px up to where the Canvas is 400px wide. An invisible 8px strip over the line (`.inspector-edge`) shows the resize cursor. Double-clicking it goes back to 330px. Sliders and Module boxes take the extra width; labels and number boxes don't.
 - Spacing between and around elements is in multiples of 4px (4, 8, 12, 16, 20). The exceptions are key caps (1px × 6px padding), number boxes (2px × 4px) and Module headers (6px × 8px).
 - The page never scrolls; panels manage their own overflow.
 - Text in the chrome isn't selectable (`user-select: none`).
