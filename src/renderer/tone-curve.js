@@ -1,4 +1,4 @@
-// The Tone Curve section at the bottom of the Basic Panel: tabs that pick the Point, Red, Green or Blue Curve, and a
+// The Tone Curve Module's contents: tabs that pick the Point, Red, Green or Blue Curve, and a
 // graph that draws the picked curve over the Histogram's counts for its channel, whose control points the user places,
 // drags and removes with the mouse or the keyboard. Points are [input, output] pairs of whole sRGB levels, 0…255,
 // sorted by input. develop.wgsl applies the curves through the table curvesTable() bakes.
@@ -92,12 +92,10 @@ export function isStraight(points) {
 }
 
 /**
- * Adds the Tone Curve section to `panel`. Calls `onChange` with the changed curve's Develop settings key and its new
+ * Adds the Tone Curve's tabs and graph to `container`. Calls `onChange` with the changed curve's Develop settings key and its new
  * points whenever the user changes them. It is disabled while `fieldset` is.
  */
-export function createToneCurve(panel, fieldset, onChange) {
-  const section = element('section', { className: 'adjustment-group' });
-  const heading = element('h3', { className: 'inspector-title', textContent: 'Tone Curve' });
+export function createToneCurve(container, fieldset, onChange) {
   // In the Histogram's style. Which tab is picked isn't saved, so a restart is back on Point.
   const tabRow = element('div', { className: 'histogram-tabs tone-curve-tabs', role: 'tablist', ariaLabel: 'Curves' });
   const graph = element('div', { className: 'tone-curve-graph', id: 'tone-curve-graph', role: 'group' });
@@ -110,8 +108,7 @@ export function createToneCurve(panel, fieldset, onChange) {
   const readout = element('p', { className: 'tone-curve-readout', hidden: true });
   tabRow.append(...tabs);
   graph.append(surface, readout);
-  section.append(heading, tabRow, graph);
-  panel.append(section);
+  container.append(tabRow, graph);
 
   const context = surface.getContext('2d');
   const style = getComputedStyle(surface);

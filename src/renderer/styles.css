@@ -170,6 +170,18 @@ kbd {
   color: var(--text-muted);
 }
 
+.module + .module {
+  margin-top: 24px;
+}
+
+/* Above the small uppercase headings inside a Module, so it reads as the larger block. */
+.module-title {
+  margin: 0 0 12px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+}
+
 .panel-menu {
   display: block;
   width: fit-content;
@@ -293,7 +305,7 @@ kbd {
    seen whole. The tabs take its width. */
 .tone-curve-tabs,
 .tone-curve-graph {
-  width: min(100%, 100cqh - 47px);
+  width: min(100%, 100cqh - 50px);
   margin-inline: auto;
 }
 

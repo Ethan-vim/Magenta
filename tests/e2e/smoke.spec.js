@@ -587,10 +587,12 @@ test('the Adjustments are disabled and skipped by Tab until a Document is open',
   for (const channel of [r, g, b]) expect(Math.abs(channel - 119)).toBeLessThanOrEqual(3); // drawn as it is
 });
 
-test('the Panel menu shows Basic or Effects, one Panel of Adjustments at a time', async () => {
+test('the Panel menu shows Basic or Effects, one Panel of Modules at a time', async () => {
+  const modules = page.getByRole('heading', { level: 2 });
   const headings = page.getByRole('heading', { level: 3 });
   await expect(panelMenu().getByRole('option')).toHaveText(['Basic', 'Effects']);
-  await expect(headings).toHaveText(['White balance', 'Tone', 'Presence', 'Tone Curve']);
+  await expect(modules).toHaveText(['Basic', 'Tone Curve']);
+  await expect(headings).toHaveText(['White balance', 'Tone', 'Presence']);
   await expect(slider('Vignette Amount')).toBeHidden();
   const menuBox = await panelMenu().boundingBox();
   await page.locator('.inspector-scroll').evaluate((scroll) => scroll.scrollTo(0, scroll.scrollHeight));
@@ -598,12 +600,13 @@ test('the Panel menu shows Basic or Effects, one Panel of Adjustments at a time'
   expect(await panelMenu().boundingBox()).toEqual(menuBox); // stays put while the sliders scroll
 
   await panelMenu().selectOption('Effects'); // works before a Document is open
-  await expect(headings).toHaveText(['Detail', 'Sharpening', 'Noise Reduction', 'Vignette', 'Grain']);
+  await expect(modules).toHaveText(['Local contrast', 'Detail', 'Effects']);
+  await expect(headings).toHaveText(['Sharpening', 'Noise Reduction', 'Vignette', 'Grain']);
   await expect(slider('Exposure')).toBeHidden();
   await expect(slider('Vignette Amount')).toBeVisible();
 
   await panelMenu().selectOption('Basic');
-  await expect(headings).toHaveText(['White balance', 'Tone', 'Presence', 'Tone Curve']);
+  await expect(headings).toHaveText(['White balance', 'Tone', 'Presence']);
 
   await panelMenu().selectOption('Effects');
   await openPatches(); // keeps the Panel
