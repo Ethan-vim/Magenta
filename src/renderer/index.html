@@ -39,9 +39,22 @@
             <p class="histogram-line" id="photo-size"></p>
           </div>
         </div>
-        <div class="inspector-scroll">
+        <div class="histogram-tabs inspector-tabs" role="tablist" aria-label="Inspector">
+          <button type="button" role="tab" id="main-tab" aria-label="Main" aria-selected="true" aria-controls="main-panel">MAIN</button>
+          <button type="button" role="tab" id="modules-tab" aria-label="Modules" aria-selected="false" aria-controls="modules-panel" tabindex="-1">MODULES</button>
+        </div>
+        <div class="inspector-scroll" id="main-panel" role="tabpanel" aria-labelledby="main-tab">
           <p class="inspector-placeholder">Open an image to start editing</p>
           <div class="adjustments"></div>
+          <div class="main-empty" hidden>
+            <p class="hint">No Modules added</p>
+            <button type="button" class="button-primary" id="add-modules">Add Modules</button>
+          </div>
+        </div>
+        <div class="inspector-scroll" id="modules-panel" role="tabpanel" aria-labelledby="modules-tab" hidden>
+          <input type="search" id="module-search" aria-label="Search Modules" placeholder="Search Modules" />
+          <ul class="library"></ul>
+          <p class="hint" id="no-match" role="status"></p>
         </div>
         <div class="export">
           <div class="export-result">

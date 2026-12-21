@@ -52,12 +52,12 @@ export function createHistogram(surface, pipeline, onClippingOverlay, onCounted)
   for (const [end, triangle] of Object.entries(triangles)) {
     triangle.addEventListener('click', () => showOverlay({ [end]: !overlay[end] }));
   }
-  // J turns the shadows overlay on or off, K the highlights one. Not while typing in a number box, nor while the
+  // J turns the shadows overlay on or off, K the highlights one. Not while typing in a number or search box, nor while the
   // triangles are disabled. Holding a key toggles once, as its repeats are ignored.
   const KEY_ENDS = { j: 'shadows', k: 'highlights' };
   document.addEventListener('keydown', (event) => {
     const end = KEY_ENDS[event.key.toLowerCase()];
-    const typing = event.target.matches('input[type="text"]');
+    const typing = event.target.matches('input[type="text"], input[type="search"]');
     if (!end || event.repeat || event.ctrlKey || event.metaKey || event.altKey || typing) return;
     if (triangles[end].disabled) return;
     showOverlay({ [end]: !overlay[end] });

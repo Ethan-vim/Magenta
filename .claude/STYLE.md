@@ -50,6 +50,9 @@ Greys only until the prototype grows a real accent colour. The exceptions: colou
   - Slider: a 4px rounded track with a 12px round `--text` thumb. The track is `--border`, or a `--track-*` gradient where the Adjustment has a colour direction to hint at.
   - Number box: 56px wide, right-aligned, `--canvas-bg` with a 1px `--border` outline and 4px radius. Values are signed (`+1.25`, `0.00`, `-1.25`, or whole numbers such as `+12`) in equal-width digits so they don't jitter while dragging.
   - Disabled (no Document open): the whole fieldset fades to 40% opacity, with no hover effects.
+- **Inspector tabs** (`.inspector-tabs`): MAIN and MODULES, in the Histogram tabs' style but uppercase, over a 1px `--border` line, so they stay visible while the Modules scroll.
+- **Module header** (`.module-header`): a chevron and the 14px, weight 600 name, which collapse the Module, and on the right a 10px cross that removes it, at 60% opacity until hovered or focused.
+- **Module library row** (`.library li`): the Module's name, and a 72px-wide button that reads "Add", or "Added" while disabled. Rows are 8px apart.
 - **Transparency checkerboard**: drawn only under the Document (never across the whole Canvas) in 8 CSS px squares of `--checker-light` and `--checker-dark`, starting at the Document's top-left corner. The Document and the squares are snapped to whole device pixels so edges stay crisp.
 - **Empty state**: centred in the Canvas. A button and a muted hint, 12px apart. Shortcut hints use the platform's own form (`⌘O` on macOS, `Ctrl+O` elsewhere).
 

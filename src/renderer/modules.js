@@ -1,7 +1,7 @@
 // The Inspector's building blocks: a Slider per Adjustment, and a Module per entry of MODULES. Both kinds of Module,
-// SliderModule and ToneCurveModule, have show(settings), defaults(), isDefault(settings), matches(query), expanded, body
-// and element.
-import { ADJUSTMENTS, clamp, defaultDevelopSettings, format, parse } from './adjustments.js';
+// SliderModule and ToneCurveModule, have show(settings), defaults(), isDefault(settings), matches(query), expanded, body,
+// removeButton and element.
+import { ADJUSTMENTS, MODULES, clamp, defaultDevelopSettings, format, parse } from './adjustments.js';
 import { CURVES, createToneCurve } from './tone-curve.js';
 
 const adjustmentByKey = new Map(ADJUSTMENTS.map((adjustment) => [adjustment.key, adjustment]));
@@ -28,6 +28,16 @@ export function isModuleDefault(module, settings) {
 export function moduleMatches(module, query) {
   const text = query.trim().toLowerCase();
   return [module.title, ...adjustmentsOf(module).map(({ label }) => label)].some((label) => label.toLowerCase().includes(text));
+}
+
+/** `main`, the ids of the Modules in Main, with the Module `id` added in its fixed place. */
+export function addToMain(main, id) {
+  return MODULES.map((module) => module.id).filter((each) => each === id || main.includes(each));
+}
+
+/** `main` without the Module `id`. */
+export function removeFromMain(main, id) {
+  return main.filter((each) => each !== id);
 }
 
 /** One Adjustment's label, number box and slider. Calls `onChange` with the new value whenever the user changes it. */
@@ -83,7 +93,8 @@ class Slider {
 
 /**
  * What both kinds of Module share: a header button, with a chevron and the Module's name, that collapses it to the header
- * and expands it again, and below it `body`, the fieldset its Adjustments go in. Starts expanded and disabled.
+ * and expands it again, beside it `removeButton`, which does nothing by itself, and below them `body`, the fieldset its
+ * Adjustments go in. Starts expanded and disabled.
  */
 class Module {
   #module;
@@ -96,10 +107,13 @@ class Module {
     this.#header.addEventListener('click', () => (this.expanded = !this.expanded));
     const title = element('h2', { className: 'module-title' });
     title.append(this.#header);
+    this.removeButton = element('button', { type: 'button', className: 'module-remove', ariaLabel: `Remove ${module.title}`, title: 'Remove' });
+    const header = element('div', { className: 'module-header' });
+    header.append(title, this.removeButton);
     // Its own fieldset, as a disabled one would disable the header too.
     this.body = element('fieldset', { className: 'module-body', disabled: true });
     this.element = element('section', { className: 'module' });
-    this.element.append(title, this.body);
+    this.element.append(header, this.body);
   }
 
   get expanded() {
