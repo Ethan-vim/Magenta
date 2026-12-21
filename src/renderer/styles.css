@@ -1,10 +1,14 @@
 :root {
-  --app-bg: #1a1a1a;
-  --canvas-bg: #252525;
-  --inspector-bg: #2e2e2e;
-  --border: #3a3a3a;
+  --app-bg: #1e1e1e;
+  --canvas-bg: #505050;
+  --well-bg: #2a2a2a;
+  --inspector-bg: #303030;
+  --module-bg: #424242;
+  --module-header-bg: #4c4c4c;
+  --module-edge: #222222;
+  --border: #565656;
   --text: #e6e6e6;
-  --text-muted: #8a8a8a;
+  --text-muted: #b0b0b0;
   --checker-light: var(--border);
   --checker-dark: var(--inspector-bg);
   --track-temp: linear-gradient(to right, #4a6a94, #a08c48);
@@ -25,8 +29,8 @@
   --tone-curve-histogram-green: #2a4a2a;
   --tone-curve-histogram-blue: #30306c;
 
-  --inspector-width: 280px;
-  --radius: 6px;
+  --inspector-width: 320px;
+  --radius: 3px;
 
   color-scheme: dark;
   font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
@@ -133,10 +137,15 @@ body {
   color: var(--text-muted);
 }
 
+/* --text-muted is too dark on the Canvas's grey. */
+.canvas .hint {
+  color: var(--text);
+}
+
 kbd {
   padding: 1px 6px;
-  border: 1px solid var(--border);
-  border-radius: 4px;
+  border: 1px solid var(--text-muted);
+  border-radius: var(--radius);
   font: inherit;
   font-size: 12px;
 }
@@ -159,14 +168,14 @@ kbd {
 .inspector-scroll {
   flex: 1;
   min-height: 0;
-  padding: 16px;
+  padding: 8px;
   overflow-y: auto;
   scrollbar-gutter: stable; /* so collapsing Modules doesn't widen them */
   container-type: size; /* for the Tone Curve's graph */
 }
 
 .inspector-title {
-  margin: 0 0 12px;
+  margin: 0 0 4px;
   font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.08em;
@@ -174,25 +183,32 @@ kbd {
   color: var(--text-muted);
 }
 
-.module:not([hidden]) ~ .module {
-  margin-top: 24px;
+.module,
+.library li {
+  border: 1px solid var(--module-edge);
+  border-radius: var(--radius);
+  background: var(--module-bg);
 }
 
-/* Above the small uppercase headings inside a Module, so it reads as the larger block. */
-.module-title {
-  margin: 0;
-  font-size: 14px;
-  font-weight: 600;
+.module {
+  overflow: clip; /* or the header's corners cover the box's */
+}
+
+.module:not([hidden]) ~ .module {
+  margin-top: 8px;
 }
 
 .module-header {
   display: flex;
   align-items: center;
-  gap: 8px;
+  background: var(--module-header-bg);
 }
 
 .module-title {
   flex: 1;
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
 }
 
 .module-title button {
@@ -200,7 +216,7 @@ kbd {
   align-items: center;
   gap: 8px;
   width: 100%;
-  padding: 0;
+  padding: 6px 8px;
   border: 0;
   border-radius: var(--radius);
   background: none;
@@ -210,15 +226,15 @@ kbd {
   cursor: pointer;
 }
 
-/* A cross. Its margins keep it from making the header taller, and line the cross up with the right edge. */
+/* A cross. Its margin lines it up with the right edge of the number boxes. */
 .module-remove {
   flex: none;
   width: 20px;
   height: 20px;
-  margin: -2px -5px -2px 0;
+  margin-right: 3px;
   padding: 0;
   border: 0;
-  border-radius: 4px;
+  border-radius: var(--radius);
   background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10'%3E%3Cpath d='M1 1l8 8M9 1l-8 8' fill='none' stroke='%23e6e6e6' stroke-width='1.5'/%3E%3C/svg%3E") center no-repeat;
   opacity: 0.6;
   cursor: pointer;
@@ -237,7 +253,7 @@ kbd {
 .module-title button:focus-visible,
 .module-remove:focus-visible {
   outline: 2px solid var(--text);
-  outline-offset: 2px;
+  outline-offset: -2px; /* inside, as the box clips it */
 }
 
 /* Points down while the Module is expanded, right while it's collapsed. */
@@ -255,9 +271,10 @@ kbd {
 
 .module-body {
   min-width: 0;
-  margin: 12px 0 0;
-  padding: 0;
+  margin: 0;
+  padding: 8px;
   border: 0;
+  border-top: 1px solid var(--module-edge);
 }
 
 .module-body:disabled {
@@ -280,8 +297,8 @@ kbd {
   width: 100%;
   padding: 4px 8px;
   border: 1px solid var(--border);
-  border-radius: 4px;
-  background: var(--canvas-bg);
+  border-radius: var(--radius);
+  background: var(--well-bg);
   color: var(--text);
   font: inherit;
 }
@@ -292,7 +309,7 @@ kbd {
 }
 
 .library {
-  margin: 12px 0 0;
+  margin: 8px 0 0;
   padding: 0;
   list-style: none;
 }
@@ -301,7 +318,8 @@ kbd {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 8px;
+  margin-bottom: 4px;
+  padding: 4px 4px 4px 8px;
 }
 
 /* As wide for "Add" as for "Remove", so it doesn't move when clicked. */
@@ -320,22 +338,22 @@ kbd {
 }
 
 .inspector-placeholder:not([hidden]) + .adjustments {
-  margin-top: 16px;
+  margin-top: 8px;
 }
 
 .adjustment-group + .adjustment-group {
-  margin-top: 16px;
+  margin-top: 12px;
 }
 
 .adjustment {
   display: grid;
-  grid-template-columns: 1fr 56px;
+  grid-template-columns: 76px 1fr 48px;
   align-items: center;
-  gap: 4px 8px;
+  gap: 8px;
 }
 
 .adjustment + .adjustment {
-  margin-top: 8px;
+  margin-top: 4px;
 }
 
 .adjustment input {
@@ -344,10 +362,10 @@ kbd {
 }
 
 .adjustment input[type='text'] {
-  padding: 4px;
+  padding: 2px 4px;
   border: 1px solid var(--border);
-  border-radius: 4px;
-  background: var(--canvas-bg);
+  border-radius: var(--radius);
+  background: var(--well-bg);
   color: var(--text);
   font: inherit;
   font-variant-numeric: tabular-nums;
@@ -355,10 +373,9 @@ kbd {
 }
 
 .adjustment input[type='range'] {
-  grid-column: 1 / -1;
   height: 16px;
   appearance: none;
-  border-radius: 4px;
+  border-radius: var(--radius);
   background: none;
 }
 
@@ -382,21 +399,21 @@ kbd {
 }
 
 .adjustment input::-webkit-slider-thumb {
-  width: 12px;
-  height: 12px;
-  margin-top: -4px; /* centres it on the track */
+  width: 8px;
+  height: 14px;
+  margin-top: -5px; /* centres it on the track */
   appearance: none;
-  border-radius: 50%;
+  border-radius: 2px;
   background: var(--text);
 }
 
 /* Tone Curve */
 
-/* Square, the Inspector's width, but no taller than the scrolling area minus the heading and tabs, so it can always be
+/* Square, the Inspector's width, but no taller than the scrolling area minus the rest of its box, so it can always be
    seen whole. The tabs take its width. */
 .tone-curve-tabs,
 .tone-curve-graph {
-  width: min(100%, 100cqh - 50px);
+  width: min(100%, 100cqh - 67px);
   margin-inline: auto;
 }
 
@@ -418,7 +435,7 @@ kbd {
   position: relative;
   aspect-ratio: 1;
   border: 1px solid var(--border);
-  background: var(--canvas-bg);
+  background: var(--well-bg);
   touch-action: none;
 }
 
@@ -449,7 +466,7 @@ kbd {
   position: absolute;
   width: 9px;
   height: 9px;
-  border: 1px solid var(--canvas-bg);
+  border: 1px solid var(--well-bg);
   border-radius: 50%;
   background: currentColor; /* the curve's colour */
   transform: translate(-50%, -50%);
@@ -484,7 +501,7 @@ kbd {
   flex: 1;
   padding: 2px 0;
   border: 0;
-  border-radius: 4px;
+  border-radius: var(--radius);
   background: none;
   color: var(--text-muted);
   font: inherit;
@@ -525,7 +542,7 @@ kbd {
   display: block;
   width: 100%;
   height: 128px;
-  background: var(--canvas-bg);
+  background: var(--well-bg);
 }
 
 .histogram-graph {
@@ -610,8 +627,8 @@ kbd {
   margin: -1px -5px; /* minus the border and padding, so the text lines up with the size line */
   padding: 0 4px;
   border: 1px solid var(--border);
-  border-radius: 4px;
-  background: var(--canvas-bg);
+  border-radius: var(--radius);
+  background: var(--well-bg);
   color: var(--text);
   font-variant-numeric: tabular-nums;
 }

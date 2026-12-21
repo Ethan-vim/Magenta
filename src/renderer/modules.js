@@ -56,22 +56,26 @@ export function readLayout(text) {
   return { main: read(saved?.main, ids), collapsed: read(saved?.collapsed, []) };
 }
 
-/** One Adjustment's label, number box and slider. Calls `onChange` with the new value whenever the user changes it. */
+/**
+ * One Adjustment's label, slider and number box, under `heading` if there is one. Calls `onChange` with the new value
+ * whenever the user changes it.
+ */
 class Slider {
   #adjustment;
   #range;
   #box;
   #value;
 
-  constructor(adjustment, onChange) {
+  constructor(adjustment, heading, onChange) {
     const { key, label, min, max, step } = adjustment;
     const id = `adjustment-${key}`;
-    const range = (this.#range = element('input', { type: 'range', id, min, max, step }));
+    const range = (this.#range = element('input', { type: 'range', id, min, max, step, ariaLabel: label }));
     const box = (this.#box = element('input', { type: 'text', inputMode: 'decimal', ariaLabel: `${label} value` }));
-    const name = element('label', { htmlFor: id, textContent: label });
+    // Without the heading's words, which are just above it: "Amount" under Vignette.
+    const name = element('label', { htmlFor: id, textContent: label.replace(`${heading} `, '') });
     this.#adjustment = adjustment;
     this.element = element('div', { className: 'adjustment' });
-    this.element.append(name, box, range);
+    this.element.append(name, range, box);
 
     const change = (value) => {
       this.show(value);
@@ -165,7 +169,7 @@ export class SliderModule extends Module {
       const group = element('section', { className: 'adjustment-group' });
       if (title) group.append(element('h3', { className: 'inspector-title', textContent: title }));
       for (const key of keys) {
-        const slider = new Slider(adjustmentByKey.get(key), (value) => onChange(key, value));
+        const slider = new Slider(adjustmentByKey.get(key), title, (value) => onChange(key, value));
         group.append(slider.element);
         this.#sliders.set(key, slider);
       }
