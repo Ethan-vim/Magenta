@@ -1,9 +1,14 @@
-// Loads photos onto the GPU and draws them through their Develop settings. The shaders are in develop.wgsl.
+// Loads photos onto the GPU and draws them through their Develop settings. The shaders are in develop.wgsl, and the one
+// that builds float photos in finish.wgsl.
 import { ADJUSTMENTS } from './adjustments.js';
 import { toPhoto, turned } from './crop.js';
+import { decodeSrgb } from './tiff.js';
 import { CURVE_TABLE_SIZE, CURVES, curvesTable, isStraight } from './tone-curve.js';
 
-const PHOTO_FORMAT = 'rgba8unorm-srgb';
+const PHOTO_FORMAT = 'rgba8unorm-srgb'; // of the photos that the browser decodes
+const FLOAT_PHOTO_FORMAT = 'rgba16float'; // of the others, linear
+// The rows of a float photo sent to the GPU at once: 128 MB at the widest, as WebGPU drops a write of over 256 MB.
+const UPLOAD_ROWS = 1024;
 const CANVAS_FORMAT = 'bgra8unorm';
 const CANVAS_VIEW_FORMAT = 'bgra8unorm-srgb'; // makes the hardware encode linear values as sRGB
 const JPEG_QUALITY = 0.92;
@@ -52,16 +57,19 @@ export async function createPipeline() {
   if (!device) return null;
   // shortcut: a lost device (e.g. a GPU driver reset) stops drawing until restart, upgrade if users hit it.
 
-  const code = await (await fetch('develop.wgsl')).text();
-  const module = device.createShaderModule({ code });
-  const renderPipeline = (entryPoint, format, constants) =>
+  const shaders = async (file) => device.createShaderModule({ code: await (await fetch(file)).text() });
+  const [module, finishModule] = await Promise.all(['develop.wgsl', 'finish.wgsl'].map(shaders));
+  const renderPipeline = (entryPoint, format, constants, fragmentModule = module) =>
     device.createRenderPipeline({
       layout: 'auto',
       vertex: { module },
-      fragment: { module, entryPoint, targets: [{ format }], constants },
+      fragment: { module: fragmentModule, entryPoint, targets: [{ format }], constants },
     });
-  const premultiply = renderPipeline('premultiply', PHOTO_FORMAT);
-  const downsample = renderPipeline('downsample', PHOTO_FORMAT);
+  // What makes a photo's pixels, and then each of its mips, by the photo's format.
+  const photoPasses = {
+    [PHOTO_FORMAT]: ['premultiply', 'downsample'].map((entryPoint) => renderPipeline(entryPoint, PHOTO_FORMAT)),
+    [FLOAT_PHOTO_FORMAT]: [renderPipeline('finishPhoto', FLOAT_PHOTO_FORMAT, {}, finishModule), renderPipeline('downsample', FLOAT_PHOTO_FORMAT)],
+  };
   const surroundingsPasses = [
     renderPipeline('surroundingsAcross', SUMS_FORMAT),
     renderPipeline('surroundingsDown', SUMS_FORMAT),
@@ -155,14 +163,16 @@ export async function createPipeline() {
   async function measureHaze(texture) {
     const level = surroundingsLevel(texture.width, texture.height, DEHAZE_SCALE);
     const [width, height] = [Math.max(1, texture.width >> level), Math.max(1, texture.height >> level)];
-    const bytesPerRow = Math.ceil((width * 4) / 256) * 256;
+    const isFloat = texture.format === FLOAT_PHOTO_FORMAT;
+    const bytesPerRow = Math.ceil((width * (isFloat ? 8 : 4)) / 256) * 256;
     const readable = device.createBuffer({ size: bytesPerRow * height, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
     const encoder = device.createCommandEncoder();
     encoder.copyTextureToBuffer({ texture, mipLevel: level }, { buffer: readable, bytesPerRow }, [width, height]);
     device.queue.submit([encoder.finish()]);
     try {
       await readable.mapAsync(GPUMapMode.READ);
-      const colour = hazeColour(new Uint8Array(readable.getMappedRange()), width, height, bytesPerRow);
+      const values = new (isFloat ? Float16Array : Uint8Array)(readable.getMappedRange());
+      const colour = hazeColour(values, width, height, values.length / height);
       const haze = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
       device.queue.writeBuffer(haze, 0, new Float32Array([...colour, 1]));
       return haze;
@@ -311,41 +321,64 @@ export async function createPipeline() {
     /** Prepares `surface` (a <canvas>) for drawing. Returns the context that draw() takes. */
     configure,
 
+    /** The most pixels a photo can have per side. */
+    maxSide: maxTextureDimension2D,
+
     /**
-     * Decodes an image file's `bytes` into a Photo, which the caller must destroy(). Throws if they can't be decoded.
-     * If the GPU can't hold the photo, the error's `cause` is { reason: 'too-large', limit } or
-     * { reason: 'out-of-memory' }.
+     * Makes a Photo, which the caller must destroy(), of what decode() gives. If the GPU can't hold it, the error's `cause`
+     * is { reason: 'too-large', limit } or { reason: 'out-of-memory' }.
      * @returns {Promise<Photo>}
      */
-    async load(bytes) {
-      const bitmap = await createImageBitmap(new Blob([bytes]), { premultiplyAlpha: 'none' });
-      const { width, height } = bitmap;
+    async load(decoded) {
+      const { pixels, matrix, orientation = 1 } = decoded; // a bitmap has none of these, and is upright already
+      const storedSize = [decoded.width, decoded.height];
+      const size = orientation >= 5 ? storedSize.toReversed() : storedSize; // turned a quarter
+      const [width, height] = size;
       // shortcut: no tiling for huge images, upgrade when RAW or panoramas need it.
       if (Math.max(width, height) > maxTextureDimension2D) {
-        bitmap.close();
+        decoded.close?.();
         throw new Error('Photo too large', { cause: { reason: 'too-large', limit: maxTextureDimension2D } });
       }
       // The GPU reports running out of memory through this scope instead of throwing.
       device.pushErrorScope('out-of-memory');
       const usage = GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT;
-      const size = [width, height];
-      const original = device.createTexture({ size, format: PHOTO_FORMAT, usage: usage | GPUTextureUsage.COPY_DST });
-      device.queue.copyExternalImageToTexture({ source: bitmap }, { texture: original }, size);
-      bitmap.close();
+      const format = pixels ? FLOAT_PHOTO_FORMAT : PHOTO_FORMAT;
+      const original = device.createTexture({ size: storedSize, format, usage: usage | GPUTextureUsage.COPY_DST });
+      let finish = null;
+      if (pixels) {
+        const rowLength = decoded.width * 4;
+        for (let y = 0; y < decoded.height; y += UPLOAD_ROWS) {
+          const rows = Math.min(UPLOAD_ROWS, decoded.height - y);
+          const part = pixels.subarray(y * rowLength, (y + rows) * rowLength);
+          device.queue.writeTexture({ texture: original, origin: [0, y] }, part, { bytesPerRow: rowLength * 2 }, [decoded.width, rows]);
+        }
+        // The Finish struct in finish.wgsl. A matrix with nothing negative keeps every colour inside Rec.709, so there the
+        // purest ones, on its edge, can stay as pure as in a PNG.
+        const rows = [0, 3, 6].flatMap((row) => [...matrix.slice(row, row + 3), 0]);
+        const compress = matrix.some((value) => value < 0);
+        finish = device.createBuffer({ size: 64, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+        device.queue.writeBuffer(finish, 0, new Float32Array([...rows, orientation, +compress]));
+      } else {
+        device.queue.copyExternalImageToTexture({ source: decoded }, { texture: original }, storedSize);
+        decoded.close();
+      }
 
       const mipLevelCount = Math.floor(Math.log2(Math.max(width, height))) + 1;
       const texture = device.createTexture({
         size,
-        format: PHOTO_FORMAT,
+        format,
         usage: usage | GPUTextureUsage.COPY_SRC, // for measureHaze()
         mipLevelCount,
       });
       const level = (baseMipLevel) => texture.createView({ baseMipLevel, mipLevelCount: 1 });
       const encoder = device.createCommandEncoder();
-      renderPass(encoder, premultiply, original.createView(), level(0));
+      const [build, downsample] = photoPasses[format];
+      const extraEntries = finish ? [{ binding: 2, resource: { buffer: finish } }] : [];
+      renderPass(encoder, build, original.createView(), level(0), { extraEntries });
       for (let i = 1; i < mipLevelCount; i++) renderPass(encoder, downsample, level(i - 1), level(i));
       device.queue.submit([encoder.finish()]);
       original.destroy();
+      finish?.destroy();
 
       const surroundings = buildSurroundings(texture, HIGHLIGHTS_SHADOWS_SCALE);
       const claritySurroundings = buildSurroundings(texture, CLARITY_SCALE, CLARITY_EDGE_VARIANCE);
@@ -487,20 +520,21 @@ export function surroundingsLevel(width, height, scale) {
 
 /**
  * The haze colour (He, Sun and Tang's atmospheric light), as linear [r, g, b]: the mean of the haziest 0.1% of a
- * reduced mip level's pixels, that is those whose darkest channel is brightest. `bytes` are the level's sRGB-encoded,
- * premultiplied pixels, `width` × `height` in rows of `bytesPerRow`. Transparent pixels don't count; with none opaque
- * it is white.
+ * reduced mip level's pixels, that is those whose darkest channel is brightest. `values` are the level's premultiplied
+ * pixels, `width` × `height` in rows of `rowLength` values: sRGB-encoded bytes, or linear floats. Transparent pixels don't
+ * count; with none opaque it is white.
  */
-export function hazeColour(bytes, width, height, bytesPerRow) {
+export function hazeColour(values, width, height, rowLength) {
+  const isBytes = values instanceof Uint8Array;
   const colours = new Float32Array(width * height * 3);
   const darkest = new Float32Array(width * height);
   let count = 0;
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
-      const i = y * bytesPerRow + x * 4;
-      const alpha = bytes[i + 3] / 255;
+      const i = y * rowLength + x * 4;
+      const alpha = isBytes ? values[i + 3] / 255 : values[i + 3];
       if (alpha === 0) continue;
-      for (let c = 0; c < 3; c++) colours[count * 3 + c] = SRGB_LEVELS[bytes[i + c]] / alpha;
+      for (let c = 0; c < 3; c++) colours[count * 3 + c] = (isBytes ? SRGB_LEVELS[values[i + c]] : values[i + c]) / alpha;
       darkest[count] = Math.min(colours[count * 3], colours[count * 3 + 1], colours[count * 3 + 2]);
       count++;
     }
@@ -521,10 +555,6 @@ export function hazeColour(bytes, width, height, bytesPerRow) {
 // The linear-light [r, g, b] of a #rrggbb colour.
 function linear(hex) {
   return [1, 3, 5].map((i) => decodeSrgb(parseInt(hex.slice(i, i + 2), 16) / 255));
-}
-
-function decodeSrgb(value) {
-  return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
 }
 
 // The linear value of each 8-bit sRGB level.

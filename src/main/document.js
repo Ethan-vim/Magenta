@@ -4,8 +4,8 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { extractExif, readCameraInfo } = require('./exif.js');
 
-// The browser decodes all of these. Upper case too, as some systems' dialogs match extensions by case.
-const PHOTOS = ['jpg', 'jpeg', 'png', 'webp', 'avif', 'jxl'];
+// The renderer decodes all of these (see decode.js). Upper case too, as some systems' dialogs match extensions by case.
+const PHOTOS = ['jpg', 'jpeg', 'png', 'webp', 'avif', 'jxl', 'tif', 'tiff'];
 
 /** Takes the two native dialogs it needs, with the same arguments as Electron's. */
 function createDocumentFile({ showOpenDialog, showErrorBox }) {
@@ -85,6 +85,7 @@ function createDocumentFile({ showOpenDialog, showErrorBox }) {
 // What to tell the user for the cause the renderer gave, or undefined if it's missing or not one we know.
 function openFailedReason(cause) {
   if (cause?.reason === 'out-of-memory') return "there isn't enough graphics memory (VRAM) to show this photo.";
+  if (cause?.reason === 'unsupported-tiff' && typeof cause.kind === 'string') return `this kind of TIFF isn't supported (${cause.kind}).`;
   if (cause?.reason === 'too-large' && Number.isInteger(cause.limit)) {
     return `the photo is larger than this computer's graphics card (GPU) can show. The limit is ${cause.limit} pixels per side.`;
   }

@@ -3,6 +3,7 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const { buildExif, jpegWithExif, pngWithExif } = require('../exif-block.js');
+const { buildTiff, buildIcc, PRIMARIES, SHORT, LONG } = require('../tiff-file.js');
 
 const fixture = (name) => path.join(__dirname, '..', 'fixtures', name);
 
@@ -2307,6 +2308,285 @@ test('an animated WebP opens at its first frame', async () => {
   expectClose(await greyPatch(), grey, 1);
 });
 
+// TIFFs, which the tests write themselves
+
+async function writeTiff(name, options, pixelAt) {
+  await fs.mkdir(test.info().outputDir, { recursive: true });
+  await fs.writeFile(inFolder(name), buildTiff(options, pixelAt));
+  return inFolder(name);
+}
+
+// The page's own decoder and pipeline: the RGBA levels of `file` exported to PNG, 4 per pixel, with `changes` to its defaults.
+const exportedLevels = (file, changes = {}, name = 'photo.tif') => page.evaluate(async ([base64, changes, name]) => {
+  const { decode } = await import('./decode.js');
+  const { createPipeline } = await import('./pipeline.js');
+  const { defaultDevelopSettings } = await import('./adjustments.js');
+  const { wholePhoto } = await import('./crop.js');
+  globalThis.testPipeline ??= await createPipeline();
+  const photo = await testPipeline.load(await decode(Uint8Array.from(atob(base64), (c) => c.charCodeAt(0)), name));
+  const png = await testPipeline.export(photo, wholePhoto(photo), { ...defaultDevelopSettings(photo), ...changes }, 'image/png');
+  photo.destroy();
+  const bitmap = await createImageBitmap(new Blob([png]));
+  const context = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d');
+  context.drawImage(bitmap, 0, 0);
+  return { width: bitmap.width, height: bitmap.height, levels: [...context.getImageData(0, 0, bitmap.width, bitmap.height).data] };
+}, [file.toString('base64'), changes, name]);
+
+// Four patches, from the top left: a grey, white, a pure red and a dull blue.
+const tiffPatches = [[119, 119, 119], [255, 255, 255], [255, 0, 0], [60, 90, 140]];
+const tiffPatchAt = (width, height, bits = 8) => (x, y) =>
+  tiffPatches[(y < height / 2 ? 0 : 2) + (x < width / 2 ? 0 : 1)].map((level) => level * (bits === 16 ? 257 : 1));
+
+for (const compression of ['none', 'lzw', 'deflate', 'packbits']) {
+  test(`8- and 16-bit TIFFs with ${compression} compression show their colours, in every layout and byte order`, async () => {
+    const [width, height] = [50, 40];
+    const expected = Array.from({ length: width * height }, (_, i) => [...tiffPatchAt(width, height)(i % width, Math.floor(i / width)), 255]).flat();
+    for (const bits of [8, 16]) {
+      for (const layout of [{ rowsPerStrip: 16 }, { tile: [16, 32] }]) {
+        for (const planar of [false, true]) {
+          for (const littleEndian of [false, true]) {
+            for (const predictor of ['lzw', 'deflate'].includes(compression) ? [false, true] : [false]) {
+              const options = { width, height, bits, compression, planar, littleEndian, predictor, ...layout };
+              const { levels } = await exportedLevels(buildTiff(options, tiffPatchAt(width, height, bits)));
+              const farthest = levels.reduce((most, level, i) => Math.max(most, Math.abs(level - expected[i])), 0);
+              expect(farthest, JSON.stringify(options)).toBeLessThanOrEqual(1);
+            }
+          }
+        }
+      }
+    }
+  });
+}
+
+test('a TIFF opens like the same PNG, with its Histogram, RGB readout, Clipping, Before, Crop and Export', async () => {
+  await openPatches();
+  const asPng = [await greyPatch(), await whitePatch(), await redPatch(), await bluePatch()];
+  const patches = await readImage(fixture('patches.png'));
+  const colours = [];
+  for (const [x, y] of [[100, 75], [300, 75], [100, 225], [300, 225]]) colours.push((await patches.pixel(x, y)).slice(0, 3));
+  const options = { width: 400, height: 300, bits: 16, compression: 'lzw', predictor: true, rowsPerStrip: 10 };
+  const file = await writeTiff('patches.TIF', options, (x, y) => colours[(y < 150 ? 0 : 2) + (x < 200 ? 0 : 1)].map((level) => level * 257));
+
+  await openFile(file);
+
+  await expect(openingNote()).toBeEmpty();
+  await expect(photoSize()).toHaveText('400\u202f×\u202f300 px');
+  await expect(cameraInfo()).toBeEmpty();
+  for (const [i, read] of [await greyPatch(), await whitePatch(), await redPatch(), await bluePatch()].entries()) expectClose(read, asPng[i], 1);
+  await expect(page.locator('#clipping-highlights')).not.toHaveAccessibleDescription('No clipping'); // the white patch
+
+  await enter('Exposure', '-1');
+  await expect(page.locator('#clipping-highlights')).toHaveAccessibleDescription('No clipping');
+  await beforeButton().click();
+  await expectBefore(true);
+  expectClose(await greyPatch(), asPng[0], 1);
+  await beforeButton().click();
+  await expectBefore(false);
+
+  await page.getByRole('button', { name: 'Crop', exact: true }).click();
+  await page.getByRole('button', { name: 'Rotate right' }).click();
+  await page.getByRole('button', { name: 'Done' }).click();
+  await expect(photoSize()).toHaveText('300\u202f×\u202f400 px');
+  await exportTo(inFolder('exported.png'));
+  const exported = await readImage(inFolder('exported.png'));
+  expect(exported.size).toEqual([300, 400]);
+  for (const [dx, dy] of [[-75, -100], [75, -100], [-75, 100], [75, 100]]) {
+    await hover(dx, dy);
+    await expect.poll(readoutValues, `at ${dx}, ${dy}`).toEqual(percentages(await exported.pixel(150 + dx, 200 + dy)));
+  }
+});
+
+test('with many Adjustments an 8-bit TIFF exports as the same PNG', async () => {
+  const png = await fs.readFile(fixture('patches.png'));
+  const original = await exportedLevels(png, {}, 'photo.png');
+  const pixelAt = (x, y) => original.levels.slice((y * original.width + x) * 4, (y * original.width + x) * 4 + 3);
+  const tiff = buildTiff({ width: original.width, height: original.height, rowsPerStrip: 50 }, pixelAt);
+  const changes = { temp: 20, exposure: 30, highlights: -40, shadows: 50, clarity: 30, dehaze: 50, texture: 20, sharpeningAmount: 60, noiseReductionLuminance: 40, noiseReductionColor: 40 };
+
+  const [fromPng, fromTiff] = [await exportedLevels(png, changes, 'photo.png'), await exportedLevels(tiff, changes)];
+
+  const farthest = fromTiff.levels.reduce((most, level, i) => Math.max(most, Math.abs(level - fromPng.levels[i])), 0);
+  expect(farthest).toBeLessThanOrEqual(1);
+});
+
+test('a TIFF with transparency shows and exports as the same PNG would, and a grey one is grey', async () => {
+  await openFile(fixture('half-transparent.png')); // rgb(204, 102, 51), at 50% alpha on the left half
+  const shown = [await canvasPixel(-100, 0), await canvasPixel(100, 0)];
+  await exportTo(inFolder('from-png.png'));
+  const fromPng = await readImage(inFolder('from-png.png'));
+  const [width, height] = fromPng.size;
+  const alphaAt = (x) => (x < width / 2 ? 128 : 255);
+
+  const straight = await writeTiff('straight.tif', { width, height, extraSamples: [2] }, (x) => [204, 102, 51, alphaAt(x)]);
+  const multiplied = await writeTiff('multiplied.tif', { width, height, bits: 16, extraSamples: [1] }, (x) => (
+    [...[204, 102, 51].map((level) => Math.round((level * alphaAt(x) * 257) / 255)), alphaAt(x) * 257]));
+  for (const file of [straight, multiplied]) {
+    await openFile(file);
+    expectClose(await canvasPixel(-100, 0), shown[0], 1);
+    expectClose(await canvasPixel(100, 0), shown[1], 1);
+    await exportTo(inFolder('from-tiff.png'));
+    const fromTiff = await readImage(inFolder('from-tiff.png'));
+    expectClose(await fromTiff.pixel(50, 50), [204, 102, 51, 128], 1);
+    expect(await fromTiff.pixel(300, 50)).toEqual([204, 102, 51, 255]);
+    // A PNG's photo is 8-bit and multiplied by its alpha, so at 50% it can be a level off what the TIFF shows, the other way.
+    expect(await fromTiff.differenceFrom(fromPng)).toBeLessThanOrEqual(2);
+    await fs.rm(inFolder('from-tiff.png'));
+  }
+
+  const { levels } = await exportedLevels(buildTiff({ width: 2, height: 1, extraSamples: [2] }, (x) => [90, x ? 255 : 0]));
+  expect(levels).toEqual([0, 0, 0, 0, 90, 90, 90, 255]);
+});
+
+test('a TIFF of every orientation opens the same way up as a PNG with that orientation', async () => {
+  const [width, height] = [6, 4];
+  const pixelAt = (x, y) => [x * 40, y * 60, 128];
+  const base64 = await page.evaluate(async (pixels) => {
+    const context = new OffscreenCanvas(6, 4).getContext('2d');
+    context.putImageData(new ImageData(Uint8ClampedArray.from(pixels), 6, 4), 0, 0);
+    return btoa(String.fromCharCode(...new Uint8Array(await (await context.canvas.convertToBlob()).arrayBuffer())));
+  }, Array.from({ length: width * height }, (_, i) => [...pixelAt(i % width, Math.floor(i / width)), 255]).flat());
+  for (let orientation = 1; orientation <= 8; orientation++) {
+    const png = pngWithExif(Buffer.from(base64, 'base64'), buildExif({ orientation, width, height }));
+    const expected = await exportedLevels(png, {}, 'photo.png');
+    const read = await exportedLevels(buildTiff({ width, height, orientation }, pixelAt));
+    expect(read, `orientation ${orientation}`).toEqual(expected);
+  }
+});
+
+// sRGB colours, and what ImageMagick 7 and Apple's profiles make of them in Adobe RGB and ProPhoto RGB, at 16 bits.
+const srgbColours = [[180, 120, 90], [90, 130, 180], [60, 100, 70], [128, 128, 128]];
+const wideColours = {
+  adobeRgb: [[42205, 30635, 23598], [26517, 33137, 45440], [19383, 25682, 18776], [32639, 32635, 32641]],
+  proPhotoRgb: [[34676, 27669, 20017], [26199, 28106, 40631], [15497, 19942, 14810], [27963, 27960, 27960]],
+};
+const wideCurves = { adobeRgb: { gamma: 563 / 256 }, proPhotoRgb: { type: 3, values: [1.8, 1, 0, 1 / 16, 1 / 32] } };
+
+test('Adobe RGB and ProPhoto RGB TIFFs show their colours as the right sRGB levels', async () => {
+  const expected = srgbColours.flatMap((colour) => [...colour, 255]);
+  for (const [name, colours] of Object.entries(wideColours)) {
+    const icc = buildIcc({ primaries: PRIMARIES[name], curve: wideCurves[name] });
+    const { levels } = await exportedLevels(buildTiff({ width: 4, height: 1, bits: 16, icc }, (x) => colours[x]));
+    expectClose(levels, expected, 1);
+  }
+});
+
+test('a TIFF tagged sRGB matches the same TIFF without a profile, its purest colours too', async () => {
+  const pixelAt = (x, y) => [x * 17, y * 17, 255 - x * 17];
+  const table = Array.from({ length: 1024 }, (_, i) => {
+    const level = i / 1023;
+    return Math.round((level <= 0.04045 ? level / 12.92 : ((level + 0.055) / 1.055) ** 2.4) * 65535);
+  });
+  const icc = buildIcc({ primaries: PRIMARIES.sRgb, curve: { table } });
+  const plain = await exportedLevels(buildTiff({ width: 16, height: 16 }, pixelAt));
+  const tagged = await exportedLevels(buildTiff({ width: 16, height: 16, icc }, pixelAt));
+  expectClose(tagged.levels, plain.levels, 1);
+  expectClose(plain.levels, Array.from({ length: 256 }, (_, i) => [...pixelAt(i % 16, Math.floor(i / 16)), 255]).flat(), 1);
+});
+
+test('more and more saturated ProPhoto RGB greens stay in order, each different from the next', async () => {
+  const icc = buildIcc({ primaries: PRIMARIES.proPhotoRgb, curve: wideCurves.proPhotoRgb });
+  const width = 33; // from a grey to ProPhoto's own green, which is far outside Rec.709
+  const greens = (x) => [1 - x / 32, 1, 1 - x / 32].map((light) => Math.round((light * 0.6) ** (1 / 1.8) * 65535));
+  const { levels } = await exportedLevels(buildTiff({ width, height: 1, bits: 16, icc }, greens));
+  const reds = Array.from({ length: width }, (_, x) => levels[x * 4]);
+  for (let x = 1; x < width; x++) expect(reds[x], `${reds}`).toBeLessThan(reds[x - 1]);
+  expect(reds.at(-1)).toBeGreaterThan(0); // inside Rec.709, not cut off at its edge
+});
+
+test('a gentle 16-bit ramp pushed up 4 stops keeps more levels than the same ramp at 8 bits', async () => {
+  const width = 1024;
+  const levelsAt = async (bits) => {
+    const white = 2 ** bits - 1;
+    const ramp = (x) => new Array(3).fill(Math.round((0.1 + (0.1 * x) / width) * white));
+    const { levels } = await exportedLevels(buildTiff({ width, height: 1, bits }, ramp), { exposure: 400 });
+    return new Set(levels.filter((_, i) => i % 4 === 0)).size;
+  };
+  const [at8, at16] = [await levelsAt(8), await levelsAt(16)];
+  expect(at8).toBeLessThan(30);
+  expect(at16).toBeGreaterThan(80);
+});
+
+test('a float photo too big for one write to the GPU shows whole', async () => {
+  const levels = await withPipeline(async ({ pipeline, defaults, wholePhoto }) => {
+    const [width, height] = [7000, 5000]; // 280 MB
+    const photo = await pipeline.load({ width, height, pixels: new Float16Array(width * height * 4).fill(1), matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1], orientation: 1 });
+    const rows = [0, 1023, 1024, 4999];
+    const read = await Promise.all(rows.map((y) => pipeline.pixel(photo, wholePhoto(photo), defaults, 6999, y)));
+    photo.destroy();
+    return read;
+  });
+  expect(levels).toEqual(new Array(4).fill([255, 255, 255, 255]));
+});
+
+test('a TIFF that cannot be read says which kind it is and keeps the current Document', async () => {
+  await recordErrorBoxes();
+  await openFile(fixture('opaque.jpg'));
+  await enter('Exposure', '1');
+  const limit = await page.evaluate(async () => (await navigator.gpu.requestAdapter()).limits.maxTextureDimension2D);
+  const kind = (name) => `this kind of TIFF isn't supported (${name}).`;
+  const refused = [
+    [{ tags: { 262: [SHORT, [5]] } }, [0, 0, 0, 0], kind('CMYK')],
+    [{ tags: { 259: [SHORT, [7]] } }, [0, 0, 0], kind('JPEG-compressed')],
+    [{ bits: 16, tags: { 339: [SHORT, [3, 3, 3]] } }, [0, 0, 0], kind('floating point')],
+    [{ tags: { 262: [SHORT, [3]] } }, [0], kind('palette')],
+    [{ tags: { 258: [SHORT, [1]] } }, [0], kind('1-bit')],
+    [{ tags: { 259: [SHORT, [50000]] } }, [0, 0, 0], undefined], // a compression this doesn't know
+    [{ tags: { 256: [LONG, [40000]] } }, [0, 0, 0], `the photo is larger than this computer's graphics card (GPU) can show. The limit is ${limit} pixels per side.`],
+  ];
+  for (const [i, [options, pixel]] of refused.entries()) {
+    await stubOpenDialog(await writeTiff(`${i}.tif`, { width: 8, height: 8, ...options }, () => pixel));
+    await clickFileOpen();
+    await expect.poll(async () => (await errorBoxes()).length).toBe(i + 1);
+  }
+
+  expect(await errorBoxes()).toEqual(refused.map(([, , reason], i) => openFailedError(`${i}.tif`, reason)));
+  await expect(openingNote()).toBeEmpty();
+  await expect(page).toHaveTitle('opaque.jpg — Magenta');
+  await expect(exposureBox()).toHaveValue('+1.00');
+  const [r, , b] = await canvasPixel(-100, 0); // still opaque.jpg's orange half
+  expect(r).toBeGreaterThan(200);
+  expect(b).toBeLessThan(100);
+});
+
+test('opening another photo ends a TIFF that is still opening, which never shows and reports nothing', async () => {
+  await recordErrorBoxes();
+  // Holds a TIFF's decoding until finishLoading(), and counts the Workers that were ended.
+  await page.evaluate(() => {
+    globalThis.ended = 0;
+    globalThis.Worker = class extends Worker {
+      postMessage(...args) {
+        globalThis.finishDecoding = () => super.postMessage(...args);
+      }
+      terminate() {
+        ended++;
+        super.terminate();
+      }
+    };
+  });
+  const whole = await writeTiff('whole.tif', { width: 8, height: 8 }, () => [255, 255, 255]);
+  const damaged = await writeTiff('damaged.tif', { width: 8, height: 8, tags: { 279: [LONG, [5]] } }, () => [0, 0, 0]);
+  for (const [i, file] of [whole, damaged].entries()) {
+    await stubOpenDialog(file);
+    await clickFileOpen();
+    await expect(openingNote()).toHaveText(`Opening ${path.basename(file)}…`);
+    await page.waitForFunction(() => globalThis.finishDecoding);
+    await openFile(fixture('opaque.jpg'));
+    expect(await page.evaluate(() => ended)).toBe(i + 1);
+
+    await finishLoading();
+
+    await expect(page).toHaveTitle('opaque.jpg — Magenta');
+    await expect(openingNote()).toBeEmpty();
+    expect(await errorBoxes()).toEqual([]);
+    await page.evaluate(() => (globalThis.finishDecoding = null));
+  }
+  await stubOpenDialog(whole); // and the next one opens
+  await clickFileOpen();
+  await page.waitForFunction(() => globalThis.finishDecoding);
+  await finishLoading();
+  await expect(page).toHaveTitle('whole.tif — Magenta');
+});
+
 // Copies a fixture into this test's folder, for tests that could damage it or look for files next to it.
 async function copyFixture(name, newName = name) {
   await fs.mkdir(test.info().outputDir, { recursive: true });
@@ -2890,9 +3170,10 @@ test('the Histogram counts every pixel at the level an exported PNG has it', asy
   const photo = (await fs.readFile(fixture('large.jpg'))).toString('base64');
   const [counted, exported] = await page.evaluate(async (base64) => {
     const { createPipeline } = await import('./pipeline.js');
+    const { decode } = await import('./decode.js');
     const { defaultDevelopSettings } = await import('./adjustments.js');
     const pipeline = await createPipeline();
-    const photo = await pipeline.load(Uint8Array.from(atob(base64), (c) => c.charCodeAt(0)));
+    const photo = await pipeline.load(await decode(Uint8Array.from(atob(base64), (c) => c.charCodeAt(0)), 'photo.jpg'));
     const whole = { x: 0, y: 0, width: photo.width, height: photo.height };
     const developSettings = { ...defaultDevelopSettings(), vignetteAmount: -60, grainAmount: 30 };
     const { red, green, blue } = await pipeline.histogram(photo, whole, developSettings);
@@ -2910,10 +3191,12 @@ test('the Histogram counts every pixel at the level an exported PNG has it', asy
 // The page's own pipeline with every Adjustment changed, on a noisy photo with see-through pixels, for `inPage` to use.
 const withPipeline = (inPage) => page.evaluate(`(async () => {
   const { createPipeline } = await import('./pipeline.js');
+  const { decode } = await import('./decode.js');
   const { ADJUSTMENTS, defaultDevelopSettings } = await import('./adjustments.js');
   const { flip, straighten, turn, wholePhoto } = await import('./crop.js');
   const pipeline = await createPipeline();
-  const load = async (width, height) => {
+  // As a PNG, or as the float pixels of a ProPhoto RGB TIFF.
+  const load = async (width, height, isFloat = false) => {
     const context = new OffscreenCanvas(width, height).getContext('2d');
     const image = context.createImageData(width, height);
     let seed = 1;
@@ -2921,8 +3204,12 @@ const withPipeline = (inPage) => page.evaluate(`(async () => {
       seed = (seed * 48271) % 2147483647;
       image.data[i] = i % 4 < 3 || seed % 3 === 0 ? seed >> 8 : 255; // a third of the pixels are see-through
     }
+    if (isFloat) {
+      const matrix = [2.0341, -0.7273, -0.3066, -0.2288, 1.2317, -0.0029, -0.0086, -0.1533, 1.1614];
+      return pipeline.load({ width, height, pixels: Float16Array.from(image.data, (level) => level / 255), matrix, orientation: 1 });
+    }
     context.putImageData(image, 0, 0);
-    return pipeline.load(await (await context.canvas.convertToBlob()).arrayBuffer());
+    return pipeline.load(await decode(await context.canvas.convertToBlob(), 'photo.png'));
   };
   const changed = Object.fromEntries(ADJUSTMENTS.map(({ key, min, max }) => [key, Math.round((min + 2 * max) / 3)]));
   const everything = { ...defaultDevelopSettings(), ...changed, redCurve: [[0, 10], [128, 178], [250, 255]] };
@@ -2938,8 +3225,8 @@ const withPipeline = (inPage) => page.evaluate(`(async () => {
 test('a straightened, turned and flipped photo has the same pixels in an exported PNG, the Histogram and the RGB readout', async () => {
   const differences = await withPipeline(async ({ pipeline, load, everything, defaults, exported, flip, straighten, turn, wholePhoto }) => {
     const found = [];
-    for (const [width, height, readEach] of [[33, 24, true], [900, 601, false]]) {
-      const photo = await load(width, height);
+    for (const [width, height, readEach, isFloat] of [[33, 24, true], [900, 601, false], [33, 24, true, true], [900, 601, false, true]]) {
+      const photo = await load(width, height, isFloat);
       for (const angle of [-450, 7, 123]) {
         for (const settings of [defaults, everything]) {
           const crop = straighten(flip(turn(wholePhoto(photo), photo), photo), angle, null, photo);
@@ -2952,7 +3239,7 @@ test('a straightened, turned and flipped photo has the same pixels in an exporte
             alpha += data[i + 3];
             if (data[i + 3] === 255) for (let c = 0; c < 3; c++) opaque[c][data[i + c]]++;
           }
-          const what = `${width} × ${height} at ${angle}, ${settings === defaults ? 'defaults' : 'everything'}`;
+          const what = `${isFloat ? 'float ' : ''}${width} × ${height} at ${angle}, ${settings === defaults ? 'defaults' : 'everything'}`;
           const total = Math.round(counted.red.reduce((sum, count) => sum + count, 0) * 255);
           if (total !== alpha) found.push(`${what}: ${total} counted, ${alpha} exported`);
           [counted.red, counted.green, counted.blue].forEach((counts, c) => counts.forEach((count, level) => {
@@ -4031,9 +4318,10 @@ test('zoomed in, every pixel looks as it does in an Export, with the Adjustments
   const photo = (await fs.readFile(fixture('large.jpg'))).toString('base64');
   const differences = await page.evaluate(async (base64) => {
     const { createPipeline } = await import('./pipeline.js');
+    const { decode } = await import('./decode.js');
     const { defaultDevelopSettings } = await import('./adjustments.js');
     const pipeline = await createPipeline();
-    const photo = await pipeline.load(Uint8Array.from(atob(base64), (c) => c.charCodeAt(0)));
+    const photo = await pipeline.load(await decode(Uint8Array.from(atob(base64), (c) => c.charCodeAt(0)), 'photo.jpg'));
     const whole = { x: 0, y: 0, width: photo.width, height: photo.height };
     const developSettings = { ...defaultDevelopSettings(), shadows: 40, texture: 60, clarity: 40, dehaze: 30, vignetteAmount: -60, grainAmount: 30, noiseReductionLuminance: 60, sharpeningAmount: 80 };
     const read = (image) => {
@@ -4560,9 +4848,10 @@ test('a cropped Export has the pixels the Histogram counts, and only the Vignett
   const base64 = (await fs.readFile(fixture('large.jpg'))).toString('base64');
   const result = await page.evaluate(async (base64) => {
     const { createPipeline } = await import('./pipeline.js');
+    const { decode } = await import('./decode.js');
     const { defaultDevelopSettings } = await import('./adjustments.js');
     const pipeline = await createPipeline();
-    const photo = await pipeline.load(Uint8Array.from(atob(base64), (c) => c.charCodeAt(0)));
+    const photo = await pipeline.load(await decode(Uint8Array.from(atob(base64), (c) => c.charCodeAt(0)), 'photo.jpg'));
     const whole = { x: 0, y: 0, width: photo.width, height: photo.height };
     const crop = { x: 333, y: 217, width: 701, height: 453 };
     const exported = async (crop, changes) => {
@@ -4597,7 +4886,7 @@ test('a cropped Export has the pixels the Histogram counts, and only the Vignett
     const white = new OffscreenCanvas(300, 200);
     white.getContext('2d').fillStyle = '#fff';
     white.getContext('2d').fillRect(0, 0, 300, 200);
-    const whitePhoto = await pipeline.load(new Uint8Array(await (await white.convertToBlob()).arrayBuffer()));
+    const whitePhoto = await pipeline.load(await decode(await white.convertToBlob(), 'photo.png'));
     const png = await pipeline.export(whitePhoto, { x: 0, y: 0, width: 101, height: 81 }, { ...defaultDevelopSettings(), vignetteAmount: -100 }, 'image/png');
     const context = new OffscreenCanvas(101, 81).getContext('2d');
     context.drawImage(await createImageBitmap(new Blob([png])), 0, 0);

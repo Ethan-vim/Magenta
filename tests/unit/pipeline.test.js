@@ -52,6 +52,13 @@ test('the haze colour skips transparent pixels and row padding, and undoes premu
   assertColour(hazeColour(bytes, 2, 2, 256), [0.506, 0.506, 0.506], 0.01);
 });
 
+test('the haze colour of a float photo is measured on its linear values', () => {
+  const dark = [0, 0, 0, 1];
+  const pixels = [[0.9, 0.9, 0, 1], [0.25, 0.3, 0.2, 0.5], dark, dark]; // the second is brighter, at half alpha
+  const values = Float32Array.from([...pixels[0], ...pixels[1], 9, 9, ...pixels[2], ...pixels[3], 9, 9]); // padded rows
+  assertColour(hazeColour(values, 2, 2, 10), [0.5, 0.6, 0.4]);
+});
+
 test('a photo with nothing opaque has white haze', () => {
   assert.deepEqual(hazeColour(mipBytes([[0, 0, 0, 0]], 1, 256), 1, 1, 256), [1, 1, 1]);
 });

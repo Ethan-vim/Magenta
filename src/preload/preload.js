@@ -12,7 +12,8 @@ contextBridge.exposeInMainWorld('magenta', {
   // Reports that the file with this `id` is now the open Document.
   reportDocumentOpened: (id) => ipcRenderer.send('document:opened', id),
   // Reports that the file with this `id` couldn't be shown; the main process tells the user.
-  // `cause` is { reason: 'too-large', limit } or { reason: 'out-of-memory' }, or undefined if it couldn't be decoded.
+  // `cause` is { reason: 'too-large', limit }, { reason: 'out-of-memory' } or { reason: 'unsupported-tiff', kind }, or
+  // undefined if it couldn't be decoded.
   reportDocumentOpenFailed: (id, cause) => ipcRenderer.send('document:open-failed', id, cause),
   // Reports that the open Document's Sidecar couldn't be used, as it's 'damaged' or from a 'newer' version; the main
   // process renames it and tells the user.
