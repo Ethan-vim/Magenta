@@ -1,7 +1,7 @@
 // The Inspector's building blocks: a Slider per Adjustment, and a Module per entry of MODULES. Both kinds of Module,
 // SliderModule and ToneCurveModule, have show(settings), defaults(), isDefault(settings), matches(query), expanded, body,
 // removeButton and element.
-import { ADJUSTMENTS, MODULES, clamp, defaultDevelopSettings, format, parse } from './adjustments.js';
+import { ADJUSTMENTS, MODULES, adjustmentsFor, clamp, defaultDevelopSettings, format, fromSlider, parse, toSlider } from './adjustments.js';
 import { CURVES, createToneCurve } from './tone-curve.js';
 
 const adjustmentByKey = new Map(ADJUSTMENTS.map((adjustment) => [adjustment.key, adjustment]));
@@ -67,13 +67,12 @@ export class Slider {
   #value;
 
   constructor(adjustment, heading, onChange, defaultValue = () => adjustment.default) {
-    const { key, label, min, max, step } = adjustment;
+    const { key, label } = adjustment;
     const id = `adjustment-${key}`;
-    const range = (this.#range = element('input', { type: 'range', id, min, max, step, ariaLabel: label }));
+    const range = (this.#range = element('input', { type: 'range', id, ariaLabel: label }));
     const box = (this.#box = element('input', { type: 'text', inputMode: 'decimal', ariaLabel: `${label} value` }));
     // Without the heading's words, which are just above it: "Amount" under Vignette.
     const name = element('label', { htmlFor: id, textContent: label.replace(`${heading} `, '') });
-    this.#adjustment = adjustment;
     this.element = element('div', { className: 'adjustment' });
     this.element.append(name, range, box);
 
@@ -81,19 +80,23 @@ export class Slider {
       this.show(value);
       onChange(value);
     };
-    range.addEventListener('input', () => change(range.valueAsNumber));
+    const step = (event, direction, from) => {
+      if (!direction) return;
+      event.preventDefault(); // or the cursor jumps to the start or end of the text, or the slider moves by itself
+      change(clamp(this.#adjustment, from + direction * this.#adjustment.step * (event.shiftKey ? 10 : 1)));
+    };
+    range.addEventListener('input', () => change(fromSlider(this.#adjustment, range.valueAsNumber)));
+    range.addEventListener('keydown', (event) => {
+      step(event, { ArrowUp: 1, ArrowRight: 1, ArrowDown: -1, ArrowLeft: -1 }[event.key], this.#value);
+    });
     // Fires on Enter, and on leaving the box if its text was edited.
     box.addEventListener('change', () => {
-      const value = parse(adjustment, box.value);
+      const value = parse(this.#adjustment, box.value);
       if (value === null) this.show(this.#value);
-      else change(clamp(adjustment, value));
+      else change(clamp(this.#adjustment, value));
     });
     box.addEventListener('keydown', (event) => {
-      const direction = { ArrowUp: 1, ArrowDown: -1 }[event.key];
-      if (!direction) return;
-      event.preventDefault(); // or the cursor jumps to the start or end of the text
-      const value = parse(adjustment, box.value) ?? this.#value;
-      change(clamp(adjustment, value + direction * step * (event.shiftKey ? 10 : 1)));
+      step(event, { ArrowUp: 1, ArrowDown: -1 }[event.key], parse(this.#adjustment, box.value) ?? this.#value);
     });
     for (const target of [name, range]) {
       target.addEventListener('dblclick', () => {
@@ -101,12 +104,16 @@ export class Slider {
         if (!range.matches(':disabled')) change(defaultValue());
       });
     }
-    this.show(adjustment.default);
+    this.show(adjustment.default, adjustment);
   }
 
-  show(value) {
+  /** Shows `value`, as `adjustment` has it if the photo now needs another range or spacing. */
+  show(value, adjustment = this.#adjustment) {
+    this.#adjustment = adjustment;
     this.#value = value;
-    this.#range.value = value;
+    const [min, max, place] = [adjustment.min, adjustment.max, value].map((each) => toSlider(adjustment, each));
+    // `any`, as whole Kelvin aren't evenly spaced. The value comes last, as the others limit it.
+    Object.assign(this.#range, { min, max, step: adjustment.mireds ? 'any' : adjustment.step, value: place });
     this.#box.value = this.#range.ariaValueText = format(this.#adjustment, value);
   }
 }
@@ -120,11 +127,10 @@ export class Slider {
 class Module {
   #module;
   #header;
-  #photo;
 
   constructor(module, photo) {
     this.#module = module;
-    this.#photo = photo;
+    this.photo = photo;
     this.#header = element('button', { type: 'button', ariaExpanded: 'true' });
     this.#header.append(element('span', { className: 'module-chevron', ariaHidden: 'true' }), module.title);
     this.#header.addEventListener('click', () => (this.expanded = !this.expanded));
@@ -150,11 +156,11 @@ class Module {
   }
 
   defaults() {
-    return moduleDefaults(this.#module, this.#photo());
+    return moduleDefaults(this.#module, this.photo());
   }
 
   isDefault(settings) {
-    return isModuleDefault(this.#module, settings, this.#photo());
+    return isModuleDefault(this.#module, settings, this.photo());
   }
 
   matches(query) {
@@ -181,7 +187,7 @@ export class SliderModule extends Module {
   }
 
   show(settings) {
-    for (const [key, slider] of this.#sliders) slider.show(settings[key]);
+    for (const adjustment of adjustmentsFor(this.photo())) this.#sliders.get(adjustment.key)?.show(settings[adjustment.key], adjustment);
   }
 }
 

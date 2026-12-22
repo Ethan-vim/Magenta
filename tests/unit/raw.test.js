@@ -4,7 +4,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const zlib = require('node:zlib');
 const { readRaw } = require('../../src/renderer/raw.js');
-const { buildDng, CAMERA, DETAILS_TAGS, BYTE, ASCII, SHORT, LONG, UNDEFINED } = require('../tiff-file.js');
+const { buildDng, CAMERA, neutralIn, RATIONAL, SRATIONAL, DETAILS_TAGS, BYTE, ASCII, SHORT, LONG, UNDEFINED } = require('../tiff-file.js');
 
 const size = { width: 64, height: 66 };
 const linearAt = (x, y) => [1000 + x, 2000 + y, 3000 + x + y];
@@ -104,6 +104,14 @@ test('takes the D65 matrix of a DNG with two', async () => {
   assertClose((await readRaw(buildDng({ ...size, tags }, linearAt))).xyzToCamera, CAMERA.matrix, 0.0005);
 });
 
+test('starts at the Temp and Tint of its AsShotNeutral, and a monochrome raw has neither', async () => {
+  const tags = { 50728: [RATIONAL, neutralIn([0.3324, 0.3474])] }; // in D55 light
+  const { camera, defaults } = await readRaw(buildDng({ ...size, tags }, linearAt));
+  assertClose([defaults.temp, defaults.tint], [5503, 10], 10);
+  assert.ok(camera);
+  assert.equal((await readRaw(buildDng(size, greyAt))).camera, undefined);
+});
+
 test('gives the orientation as in EXIF', async () => {
   for (let orientation = 1; orientation <= 8; orientation++) {
     assert.equal((await readRaw(buildDng({ ...size, orientation }, greyAt))).orientation, orientation);
@@ -151,6 +159,8 @@ test('refuses what the app cannot develop with its reason, and anything else wit
   for (const cfa of [undefined, RGGB]) {
     assert.deepEqual(await causeOf(buildDng({ ...size, cfa, tags: { 50721: null } }, cfa ? greyAt : linearAt)), { reason: 'raw-colours' });
   }
+  const flat = [1, 0, 0, 0, 1, 0, 1, 1, 0]; // a matrix that can't be undone
+  assert.deepEqual(await causeOf(buildDng({ ...size, tags: { 50721: [SRATIONAL, flat] } }, linearAt)), { reason: 'raw-colours' });
   const noRange = buildDng({ ...size, black: [4000], white: 4000 }, greyAt);
   for (const file of [Buffer.alloc(0), Buffer.from('not a raw at all'), buildDng(size, greyAt).subarray(0, 3000), noRange]) {
     assert.equal(await causeOf(file), undefined);

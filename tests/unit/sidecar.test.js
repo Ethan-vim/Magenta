@@ -146,3 +146,29 @@ test("a Document is kept without a Sidecar only while everything is at its photo
   const cropped = { ...whole, width: 399 };
   assert.equal(sidecarToKeep(defaults, cropped, photo), sidecarText(defaults, cropped, photo));
 });
+
+// A Raw photo with colours, whose Temp and Tint are in Kelvin.
+const kelvin = { ...raw, camera: {}, defaults: { ...raw.defaults, temp: 5230, tint: 8 } };
+const wholeKelvin = wholePhoto(kelvin);
+const kelvinDefaults = defaultDevelopSettings(kelvin);
+const readKelvin = (developSettings) => readSidecar(JSON.stringify({ version: 1, developSettings }), kelvin).developSettings;
+
+test("a raw's Sidecar keeps Temp and Tint in Kelvin, and leaves out each that is at As Shot, which it then follows", () => {
+  const savedWith = (changes) => JSON.parse(sidecarText({ ...kelvinDefaults, exposure: 50, ...changes }, wholeKelvin, kelvin)).developSettings;
+  for (const [changes, saved] of [[{}, []], [{ temp: 7000 }, [7000]], [{ tint: -20 }, [undefined, -20]], [{ temp: 7000, tint: -20 }, [7000, -20]]]) {
+    const { temp, tint } = savedWith(changes);
+    assert.deepEqual([temp, tint], [saved[0], saved[1]]);
+    assert.deepEqual(readKelvin(savedWith(changes)), { ...kelvinDefaults, exposure: 50, ...changes });
+  }
+  const betterRead = { ...kelvin, defaults: { ...kelvin.defaults, temp: 5400 } };
+  assert.equal(readSidecar(sidecarText({ ...kelvinDefaults, exposure: 50 }, wholeKelvin, kelvin), betterRead).developSettings.temp, 5400);
+  assert.equal(sidecarToKeep(kelvinDefaults, wholeKelvin, kelvin), null);
+  assert.equal(JSON.parse(sidecarText({ ...defaults, exposure: 50 }, whole, photo)).developSettings.temp, 0); // a Rendered photo's stays
+});
+
+test("a raw's Temp and Tint are clamped to its own ranges, and to -100 to 100 on a photo without a camera", () => {
+  assert.deepEqual([readKelvin({ temp: 0 }).temp, readKelvin({ temp: 60000 }).temp], [2000, 50000]);
+  assert.deepEqual([readKelvin({ tint: -999 }).tint, readKelvin({ tint: 120 }).tint], [-150, 120]);
+  assert.equal(readKelvin({ temp: '6000' }).temp, 5230);
+  assert.deepEqual([readRaw({ temp: 5200 }).temp, readRaw({ tint: -120 }).tint], [100, -100]);
+});
