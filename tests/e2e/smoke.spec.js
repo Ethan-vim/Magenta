@@ -395,8 +395,8 @@ test('a file that cannot be read shows the same error and the app keeps working'
   await expect(page).toHaveTitle('opaque.jpg — Magenta');
 });
 
-// Opens `name` but holds its decoding until finishLoading(), so another photo can be opened meanwhile.
-async function openSlowly(name) {
+// Opens the photo at `filePath` but holds its decoding until finishLoading(), so another photo can be opened meanwhile.
+async function openSlowly(filePath) {
   await page.evaluate(() => {
     const decode = globalThis.createImageBitmap;
     globalThis.createImageBitmap = async (...args) => {
@@ -405,7 +405,7 @@ async function openSlowly(name) {
       return decode(...args);
     };
   });
-  await stubOpenDialog(fixture(name));
+  await stubOpenDialog(filePath);
   await clickFileOpen();
   await page.waitForFunction(() => globalThis.finishDecoding);
 }
@@ -418,7 +418,7 @@ async function finishLoading() {
 for (const first of ['large.jpg', 'corrupt.png']) {
   test(`opening a second photo while ${first} is still loading keeps the second`, async () => {
     await recordErrorBoxes();
-    await openSlowly(first);
+    await openSlowly(fixture(first));
     await stubOpenDialog(fixture('opaque.jpg'));
     await clickFileOpen();
     await expect(page).toHaveTitle('opaque.jpg — Magenta');
@@ -438,7 +438,7 @@ test('a damaged second photo does not bring back the first, which was still load
   await stubOpenDialog(fixture('opaque.jpg'));
   await clickFileOpen();
   await expect(page).toHaveTitle('opaque.jpg — Magenta');
-  await openSlowly('large.jpg');
+  await openSlowly(fixture('large.jpg'));
   await stubOpenDialog(fixture('corrupt.png'));
   await clickFileOpen();
   await expect.poll(errorBoxes).toEqual([openFailedError('corrupt.png')]);
@@ -451,14 +451,16 @@ test('a damaged second photo does not bring back the first, which was still load
 
 test('a second photo that cannot be read lets the first finish loading', async () => {
   await recordErrorBoxes();
-  await openSlowly('opaque.jpg');
+  await openSlowly(fixture('opaque.jpg'));
   await stubOpenDialog(fixture('missing.png'));
   await clickFileOpen();
   await expect.poll(errorBoxes).toEqual([openFailedError('missing.png')]);
+  await expect(openingNote()).toHaveText('Opening opaque.jpg…');
 
   await finishLoading();
 
   await expect(page).toHaveTitle('opaque.jpg — Magenta');
+  await expect(openingNote()).toBeEmpty();
 });
 
 test('a photo larger than the GPU allows shows the size limit and keeps the current Document', async () => {
@@ -2262,6 +2264,49 @@ test('semi-transparent colours stay correct in a PNG', async () => {
   expectClose(await exported.pixel(300, 50), [204, 102, 51, 255], 1);
 });
 
+// The WebP, AVIF and JPEG XL fixtures are lossless copies of the PNG of the same name, made with
+// `cwebp -lossless -exact patches.png -o patches.webp` (libwebp 1.6.0), `heif-enc -L -A patches.png -o patches.avif`
+// (libheif 1.21.2) and `cjxl -d 0 patches.png patches.jxl` (libjxl 0.13.0); half-transparent.webp the same way as patches.webp.
+// animated.webp has two frames, patches.png and then opaque.jpg: `img2webp -loop 0 -lossless -d 500 patches.png opaque.jpg`.
+for (const format of ['webp', 'avif', 'jxl']) {
+  test(`patches.${format} opens like patches.png, with no camera details, and exports`, async () => {
+    await openPatches();
+    const asPng = [await greyPatch(), await whitePatch(), await redPatch(), await bluePatch()];
+
+    await openFile(fixture(`patches.${format}`));
+
+    for (const [i, read] of [await greyPatch(), await whitePatch(), await redPatch(), await bluePatch()].entries()) {
+      expectClose(read, asPng[i], 1);
+    }
+    await expect(cameraInfo()).toBeEmpty();
+    await exportTo(inFolder('exported.jpg'));
+    expect((await readImage(inFolder('exported.jpg'))).format).toBe('JPEG');
+  });
+}
+
+test('a WebP with transparency shows and exports as the same PNG would', async () => {
+  await openFile(fixture('half-transparent.png')); // rgb(204, 102, 51), at 50% alpha on the left half
+  const shown = [await canvasPixel(-100, 0), await canvasPixel(100, 0)];
+  await exportTo(inFolder('from-png.png'));
+
+  await openFile(fixture('half-transparent.webp'));
+  expectClose(await canvasPixel(-100, 0), shown[0], 1);
+  expectClose(await canvasPixel(100, 0), shown[1], 1);
+  await exportTo(inFolder('from-webp.png'));
+
+  const fromPng = await readImage(inFolder('from-png.png'));
+  expect(await (await readImage(inFolder('from-webp.png'))).differenceFrom(fromPng)).toBeLessThanOrEqual(1);
+});
+
+test('an animated WebP opens at its first frame', async () => {
+  await openPatches();
+  const grey = await greyPatch();
+
+  await openFile(fixture('animated.webp'));
+
+  expectClose(await greyPatch(), grey, 1);
+});
+
 // Copies a fixture into this test's folder, for tests that could damage it or look for files next to it.
 async function copyFixture(name, newName = name) {
   await fs.mkdir(test.info().outputDir, { recursive: true });
@@ -2482,7 +2527,7 @@ async function finishExport() {
 }
 
 const exportButton = () => page.getByRole('button', { name: /^Export(ing…)?$/ });
-const exportStatus = () => page.getByRole('status');
+const exportStatus = () => page.locator('#export-status'); // the Toolbar note is a status too
 const revealButton = () => page.getByRole('button', { name: /^Show in/ });
 
 for (const stage of ['the save dialog is open', 'it is being encoded']) {
@@ -3346,6 +3391,7 @@ test('the Histogram, the RGB values and the Clipping overlay follow the Red Curv
 const toolbar = () => page.getByRole('region', { name: 'Toolbar' });
 const undoButton = () => toolbar().getByRole('button', { name: 'Undo' });
 const redoButton = () => toolbar().getByRole('button', { name: 'Redo' });
+const openingNote = () => toolbar().getByRole('status');
 
 // Native menus can't be clicked by Playwright, so click Edit → Undo or Redo from the main process.
 async function clickEdit(id) {
@@ -3372,6 +3418,74 @@ test('the Toolbar is a thin row under the Canvas only, and fits it at 400px wide
   await expect(cropButton()).toHaveAttribute('title', 'Crop (R)');
   const [crop, before] = [await cropButton().boundingBox(), await beforeButton().boundingBox()];
   expect((crop.x + before.x + before.width) / 2).toBe(200); // together in the middle
+});
+
+test('the Toolbar says which photo is opening until it shows or fails, and opening another replaces it', async () => {
+  await recordErrorBoxes();
+  await expect(openingNote()).toBeEmpty();
+
+  await openSlowly(fixture('large.jpg'));
+  await expect(openingNote()).toHaveText('Opening large.jpg…');
+  await finishLoading();
+  await expect(page).toHaveTitle('large.jpg — Magenta');
+  await expect(openingNote()).toBeEmpty();
+
+  await openSlowly(fixture('corrupt.png'));
+  await expect(openingNote()).toHaveText('Opening corrupt.png…');
+  await finishLoading();
+  await expect.poll(errorBoxes).toEqual([openFailedError('corrupt.png')]);
+  await expect(openingNote()).toBeEmpty();
+  await expect(page).toHaveTitle('large.jpg — Magenta');
+
+  await openSlowly(fixture('patches.png'));
+  await expect(openingNote()).toHaveText('Opening patches.png…');
+  await stubOpenDialog(fixture('opaque.jpg'));
+  await clickFileOpen();
+  await expect(page).toHaveTitle('opaque.jpg — Magenta');
+  await expect(openingNote()).toBeEmpty();
+  await finishLoading(); // patches.png's result is dropped
+  await expect(page).toHaveTitle('opaque.jpg — Magenta');
+  await expect(openingNote()).toBeEmpty();
+});
+
+test('a long opening name ends in an ellipsis, and the Toolbar still fits, also in Crop mode and at 400px', async () => {
+  await openPatches();
+  const name = `${'a long photo name '.repeat(5)}.webp`;
+  const longPhoto = await copyFixture('patches.webp', name);
+  const fits = () => toolbar().evaluate((element) => element.scrollWidth <= element.clientWidth);
+  const cut = () => openingNote().evaluate((element) => element.scrollWidth > element.clientWidth);
+  async function expectBesideUndoAndRedo() {
+    const [note, redo, crop] = [await openingNote().boundingBox(), await redoButton().boundingBox(), await cropButton().boundingBox()];
+    expect(note.x).toBeGreaterThanOrEqual(redo.x + redo.width);
+    expect(note.x + note.width).toBeLessThanOrEqual(crop.x);
+    expect(await fits()).toBe(true);
+    expect(await cut()).toBe(true);
+  }
+
+  // In Crop mode on a wide Canvas, Straighten has the room beside Undo and Redo, so the Crop box goes above meanwhile.
+  await page.keyboard.press('r');
+  await openSlowly(longPhoto);
+  await expect(openingNote()).toHaveText(`Opening ${name}…`);
+  await expectBesideUndoAndRedo();
+  const above = await cropBox().boundingBox();
+  expect(above.y + above.height).toBeLessThanOrEqual((await openingNote().boundingBox()).y);
+  await finishLoading();
+  await expect(page).toHaveTitle(`${name} — Magenta`);
+
+  await changeWindow({ size: [800, 500] });
+  await dragInspectorEdge(-1000);
+  for (const cropMode of [false, true]) {
+    if (cropMode) await page.keyboard.press('r');
+    await expectCropMode(cropMode);
+    await openSlowly(longPhoto);
+    await expect(openingNote()).toHaveText(`Opening ${name}…`);
+    await expectBesideUndoAndRedo();
+    const [crop, before] = [await cropButton().boundingBox(), await beforeButton().boundingBox()];
+    expect((crop.x + before.x + before.width) / 2).toBe(200); // still together in the middle
+    if (!cropMode) expect((await toolbar().boundingBox()).height).toBe(28);
+    await finishLoading();
+    await expect(openingNote()).toBeEmpty();
+  }
 });
 
 test('Undo takes back a whole slider drag, on the Canvas and in the Histogram too, and Redo brings it back', async () => {
