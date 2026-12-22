@@ -45,14 +45,15 @@ export function adjustmentsFor(photo) {
 
 /**
  * The Modules, in the order they are shown: each one's id, title, and either its headings with the keys of the Adjustments
- * under each, in order (a heading with no title shows none), or `toneCurve` for the Tone Curve's curves (see tone-curve.js).
+ * under each, in order (a heading with no title shows none; `lightSources` puts their menu under it), or `toneCurve` for the
+ * Tone Curve's curves (see tone-curve.js).
  */
 export const MODULES = [
   {
     id: 'basic',
     title: 'Basic',
     headings: [
-      { title: 'White balance', keys: ['temp', 'tint'] },
+      { title: 'White balance', lightSources: true, keys: ['temp', 'tint'] },
       { title: 'Tone', keys: ['exposure', 'contrast', 'highlights', 'shadows', 'whites', 'blacks'] },
       { title: 'Presence', keys: ['vibrance', 'saturation'] },
     ],
