@@ -193,6 +193,27 @@ function buildDng(options, pixelAt) {
   return buildTiff({ ...size, bits: 16, ...rest, tags: dngTags }, valueAt);
 }
 
+/**
+ * An opcode list, as the values of a DNG's OpcodeList2 or OpcodeList3 tag. Each of `opcodes` is a GainMap's settings, or
+ * { id, bytes } for another opcode. A GainMap has the `gains` of its `points` ([rows, columns]), of its `mapPlanes` for each
+ * in turn. `spacing` and `origin` are fractions of the photo's [height, width]. It covers `area` ([top, left, bottom, right]).
+ */
+function buildOpcodes(opcodes) {
+  const uint32s = (values) => Buffer.concat(values.map(uint32));
+  const gainMap = ({ area, plane = 0, planes = 1, pitch = [1, 1], points, spacing = [1, 1], origin = [0, 0], mapPlanes = 1, gains }) => {
+    const doubles = Buffer.alloc(32);
+    [...spacing, ...origin].forEach((value, i) => doubles.writeDoubleBE(value, i * 8));
+    const floats = Buffer.alloc(gains.length * 4);
+    gains.forEach((gain, i) => floats.writeFloatBE(gain, i * 4));
+    return Buffer.concat([uint32s([...area, plane, planes, ...pitch, ...points]), doubles, uint32(mapPlanes), floats]);
+  };
+  const stored = opcodes.map(({ id = 9, bytes, ...settings }) => {
+    bytes ??= gainMap(settings);
+    return Buffer.concat([uint32s([id, 0x01030000, 0, bytes.length]), bytes]); // its version, 1.3, and no flags: not optional
+  });
+  return [...Buffer.concat([uint32(opcodes.length), ...stored])];
+}
+
 // The strings seen so far, by the code of all but their last byte and that byte.
 function packLzw(bytes) {
   const [CLEAR, END] = [256, 257];
@@ -292,4 +313,4 @@ function profile(colours, space, tags) {
   return file;
 }
 
-module.exports = { buildTiff, buildDng, CAMERA, neutralIn, SRATIONAL, DETAILS, DETAILS_TAGS, recorded, buildIcc, buildLookupIcc, PRIMARIES, BYTE, ASCII, SHORT, LONG, RATIONAL, UNDEFINED };
+module.exports = { buildTiff, buildDng, buildOpcodes, CAMERA, neutralIn, SRATIONAL, DETAILS, DETAILS_TAGS, recorded, buildIcc, buildLookupIcc, PRIMARIES, BYTE, ASCII, SHORT, LONG, RATIONAL, UNDEFINED };

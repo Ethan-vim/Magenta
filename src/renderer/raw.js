@@ -1,5 +1,6 @@
 // Reads raws through LibRaw, compiled to WebAssembly (see scripts/libraw/). It runs in decode-worker.js, and in Node for its
 // unit tests.
+import { readGainMaps } from './gain-maps.js';
 import createLibRaw from './vendor/libraw.js';
 import { asShot } from './white-balance.js';
 
@@ -40,8 +41,8 @@ export async function unpackRaw(bytes) {
  * Reads the raw in a file's `bytes`. Throws if it can't, or if it isn't one that pipeline.js can develop. The error's
  * `cause` is { reason: 'jpeg-xl-raw', isApple }, { reason: 'raw-layout' } or { reason: 'raw-colours' }, or undefined.
  * Resolves to what unpackRaw() gives, with the smallest of `multipliers` as 1, and with `matrix` and `orientation` as in
- * readTiff(), the photo's `defaults`, and its `cameraDetails` for the main process. Unless it's monochrome, the defaults
- * have the As Shot Temp and Tint, and `camera` has the matrices that whiteBalance() needs.
+ * readTiff(), its `gainMaps`, the photo's `defaults`, and its `cameraDetails` for the main process. Unless it's monochrome,
+ * the defaults have the As Shot Temp and Tint, and `camera` has the matrices that whiteBalance() needs.
  */
 export async function readRaw(bytes) {
   const raw = await unpackRaw(bytes);
@@ -62,6 +63,7 @@ export async function readRaw(bytes) {
     multipliers: raw.multipliers.map((multiplier) => multiplier / smallest),
     matrix: isMonochrome ? IDENTITY : cameraToSrgb,
     orientation: ORIENTATIONS[raw.flip],
+    gainMaps: readGainMaps(raw),
     cameraDetails: { make, model, lens, iso, exposureTime, aperture, focalLength, dateTaken, latitude, longitude, altitude },
     defaults: isMonochrome ? DEFAULTS : { ...DEFAULTS, ...asShot(raw.multipliers, xyzToCamera) },
     camera: isMonochrome ? undefined : { xyzToCamera, cameraToSrgb },
