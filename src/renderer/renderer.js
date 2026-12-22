@@ -1,6 +1,7 @@
 import { defaultDevelopSettings } from './adjustments.js';
 import { createCanvas } from './canvas.js';
 import { createCropBox } from './crop-box.js';
+import { decode } from './decode.js';
 import { createHistogram } from './histogram.js';
 import { createInspector } from './inspector.js';
 import { createPipeline } from './pipeline.js';
@@ -251,7 +252,7 @@ async function showFile(file) {
   // Load the photo before touching the current Document, so a failed open leaves it as it was.
   let photo;
   try {
-    photo = await pipeline.load(file.bytes);
+    photo = await pipeline.load(await decode(file.bytes, file.name, pipeline.maxSide));
   } catch (error) {
     if (file.id === newestId) window.magenta.reportDocumentOpenFailed(file.id, error.cause);
     return;

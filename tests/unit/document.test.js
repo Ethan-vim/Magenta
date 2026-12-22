@@ -60,7 +60,7 @@ test('a file that cannot be read shows an error and gives nothing', async (t) =>
 });
 
 test('the dialog offers photos, in lower and upper case, and is attached to the given window', async () => {
-  const photos = ['jpg', 'jpeg', 'png', 'webp', 'avif', 'jxl'];
+  const photos = ['jpg', 'jpeg', 'png', 'webp', 'avif', 'jxl', 'tif', 'tiff'];
   const calls = [];
   const documentFile = createDocumentFile({
     showOpenDialog: async (...args) => {
@@ -120,6 +120,8 @@ test('the error says why, unless the cause is not one we know', async (t) => {
   const causes = [
     [{ reason: 'too-large', limit: 16384 }, tooLarge],
     [{ reason: 'out-of-memory' }, outOfMemory],
+    [{ reason: 'unsupported-tiff', kind: 'CMYK' }, "this kind of TIFF isn't supported (CMYK)."],
+    [{ reason: 'unsupported-tiff', kind: 5 }, undefined],
     [{ reason: 'too-large', limit: 'lots' }, undefined],
     [{ reason: 'made up by the page' }, undefined],
     [null, undefined],
