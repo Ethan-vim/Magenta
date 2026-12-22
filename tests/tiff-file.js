@@ -124,6 +124,43 @@ function recorded(colour) {
   return response(colour).map((value, c) => (value / white[c]) * neutral[c]);
 }
 
+/** What the camera recorded, as src/main/exif.js reads it. */
+const DETAILS = {
+  make: 'Magenta Cameras',
+  model: 'M1',
+  lens: 'Nifty Thirty-Five',
+  iso: 400,
+  exposureTime: 1 / 250,
+  aperture: 2.8,
+  focalLength: 35,
+  dateTaken: '2026:03:29 02:30:00',
+  latitude: -(33 + 51 / 60 + 30 / 3600),
+  longitude: 151 + 12 / 60 + 36 / 3600,
+  altitude: -12.5,
+};
+/** The same, as the tags of a TIFF or DNG, with a maker note that names the camera's serial number. */
+const DETAILS_TAGS = {
+  271: [ASCII, 'Magenta Cameras'], // Make
+  272: [ASCII, 'M1'], // Model
+  34665: [LONG, { // the EXIF directory
+    33434: [RATIONAL, [1 / 250]], // ExposureTime
+    33437: [RATIONAL, [2.8]], // FNumber
+    34855: [SHORT, [400]], // ISO
+    36867: [ASCII, '2026:03:29 02:30:00'], // DateTimeOriginal
+    37386: [RATIONAL, [35]], // FocalLength
+    37500: [UNDEFINED, [...Buffer.from('serial number 1234567')]], // MakerNote
+    42036: [ASCII, 'Nifty Thirty-Five'], // LensModel
+  }],
+  34853: [LONG, { // the GPS directory: latitude, longitude, altitude below sea level
+    1: [ASCII, 'S'],
+    2: [RATIONAL, [33, 51, 30]],
+    3: [ASCII, 'E'],
+    4: [RATIONAL, [151, 12, 36]],
+    5: [BYTE, [1]],
+    6: [RATIONAL, [12.5]],
+  }],
+};
+
 /**
  * A DNG raw of 16 bits whose visible area is `width` × `height`, with the sensor value or values `pixelAt(x, y)` there: 3
  * for a linear raw, 1 for a monochrome one, or for a Bayer one if there is a `cfa`, its CFAPattern. `margins` ([top, left,
@@ -138,26 +175,9 @@ function buildDng(options, pixelAt) {
   const size = { width: left + width + right, height: top + height + bottom };
   const dngTags = {
     262: [SHORT, [cfa ? 32803 : 34892]], // PhotometricInterpretation: CFA or LinearRaw
-    271: [ASCII, 'Magenta Cameras'], // Make
-    272: [ASCII, 'M1'], // Model
+    ...DETAILS_TAGS,
     33421: cfa && [SHORT, [2, 2]], // CFARepeatPatternDim
     33422: cfa && [BYTE, cfa], // CFAPattern
-    34665: [LONG, { // the EXIF directory
-      33434: [RATIONAL, [1 / 250]], // ExposureTime
-      33437: [RATIONAL, [2.8]], // FNumber
-      34855: [SHORT, [400]], // ISO
-      36867: [ASCII, '2026:03:29 02:30:00'], // DateTimeOriginal
-      37386: [RATIONAL, [35]], // FocalLength
-      42036: [ASCII, 'Nifty Thirty-Five'], // LensModel
-    }],
-    34853: [LONG, { // the GPS directory: latitude, longitude, altitude below sea level
-      1: [ASCII, 'S'],
-      2: [RATIONAL, [33, 51, 30]],
-      3: [ASCII, 'E'],
-      4: [RATIONAL, [151, 12, 36]],
-      5: [BYTE, [1]],
-      6: [RATIONAL, [12.5]],
-    }],
     50706: [BYTE, [1, 4, 0, 0]], // DNGVersion
     50708: [ASCII, 'Magenta M1'], // UniqueCameraModel
     50713: blackRepeat && [SHORT, blackRepeat], // BlackLevelRepeatDim
@@ -272,4 +292,4 @@ function profile(colours, space, tags) {
   return file;
 }
 
-module.exports = { buildTiff, buildDng, CAMERA, neutralIn, recorded, buildIcc, buildLookupIcc, PRIMARIES, ASCII, SHORT, LONG, RATIONAL, SRATIONAL, UNDEFINED };
+module.exports = { buildTiff, buildDng, CAMERA, neutralIn, SRATIONAL, DETAILS, DETAILS_TAGS, recorded, buildIcc, buildLookupIcc, PRIMARIES, BYTE, ASCII, SHORT, LONG, RATIONAL, UNDEFINED };

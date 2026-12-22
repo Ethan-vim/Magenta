@@ -40,8 +40,8 @@ export async function unpackRaw(bytes) {
  * Reads the raw in a file's `bytes`. Throws if it can't, or if it isn't one that pipeline.js can develop. The error's
  * `cause` is { reason: 'jpeg-xl-raw', isApple }, { reason: 'raw-layout' } or { reason: 'raw-colours' }, or undefined.
  * Resolves to what unpackRaw() gives, with the smallest of `multipliers` as 1, and with `matrix` and `orientation` as in
- * readTiff(), and the photo's `defaults`. Unless it's monochrome, those have the As Shot Temp and Tint, and `camera` has the
- * matrices that whiteBalance() needs.
+ * readTiff(), the photo's `defaults`, and its `cameraDetails` for the main process. Unless it's monochrome, the defaults
+ * have the As Shot Temp and Tint, and `camera` has the matrices that whiteBalance() needs.
  */
 export async function readRaw(bytes) {
   const raw = await unpackRaw(bytes);
@@ -49,17 +49,20 @@ export async function readRaw(bytes) {
   // Damaged too if there is nothing between black and white, or everything would come out infinite.
   if (raw.refused === 'unreadable' || raw.black?.some((level) => level >= raw.white)) throw new Error('Not a raw that LibRaw reads');
   const isMonochrome = raw.layout === 'monochrome';
-  if (raw.refused || (!isMonochrome && raw.layout !== 'linear')) throw new Error('Sensor layout', { cause: { reason: 'raw-layout' } });
+  if (raw.refused || raw.layout === 'x-trans') throw new Error('Sensor layout', { cause: { reason: 'raw-layout' } });
   if (!isMonochrome && !raw.xyzToCamera) throw new Error('Unknown camera', { cause: { reason: 'raw-colours' } });
   const { xyzToCamera, cameraToSrgb } = raw;
   // shortcut: Nikon's small raws come with the camera's white balance applied, so their As Shot Temp and Tint are wrong, though
   // their colours aren't; have wrapper.cpp give the camera's own multipliers too if someone opens one.
   const smallest = Math.min(...raw.multipliers);
+  const { make, model, lens, iso, exposureTime, aperture, focalLength, dateTaken, latitude, longitude } = raw;
+  const altitude = raw.altitude || undefined; // LibRaw says 0 if the camera recorded a place without one
   return {
     ...raw,
     multipliers: raw.multipliers.map((multiplier) => multiplier / smallest),
     matrix: isMonochrome ? IDENTITY : cameraToSrgb,
     orientation: ORIENTATIONS[raw.flip],
+    cameraDetails: { make, model, lens, iso, exposureTime, aperture, focalLength, dateTaken, latitude, longitude, altitude },
     defaults: isMonochrome ? DEFAULTS : { ...DEFAULTS, ...asShot(raw.multipliers, xyzToCamera) },
     camera: isMonochrome ? undefined : { xyzToCamera, cameraToSrgb },
   };

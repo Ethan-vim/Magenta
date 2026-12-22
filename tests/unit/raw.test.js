@@ -4,12 +4,13 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const zlib = require('node:zlib');
 const { readRaw } = require('../../src/renderer/raw.js');
-const { buildDng, neutralIn, CAMERA, ASCII, SHORT, LONG, RATIONAL, SRATIONAL, UNDEFINED } = require('../tiff-file.js');
+const { buildDng, CAMERA, neutralIn, RATIONAL, SRATIONAL, DETAILS_TAGS, BYTE, ASCII, SHORT, LONG, UNDEFINED } = require('../tiff-file.js');
 
 const size = { width: 64, height: 66 };
 const linearAt = (x, y) => [1000 + x, 2000 + y, 3000 + x + y];
 const greyAt = (x, y) => [1000 + x + y * 64];
 const RGGB = [0, 1, 1, 2];
+const X_TRANS = [...'110112112110201021112110110112021201'].map(Number); // 6 × 6
 
 const multiply = (a, b) => a.map((_, i) => [0, 1, 2].reduce((sum, k) => sum + a[Math.floor(i / 3) * 3 + k] * b[k * 3 + (i % 3)], 0));
 const SRGB_TO_XYZ = [0.4124564, 0.3575761, 0.1804375, 0.2126729, 0.7151522, 0.072175, 0.0193339, 0.119192, 0.9503041];
@@ -125,10 +126,15 @@ test("gives the camera details, with the date as on the camera's clock, and star
   assert.equal(raw.dateTaken, '2026:03:29 02:30:00'); // an hour that Europe's clocks skipped
   assertClose([raw.iso, raw.exposureTime, raw.aperture, raw.focalLength], [400, 1 / 250, 2.8, 35], 1e-6);
   assertClose([raw.latitude, raw.longitude, raw.altitude], [-33.85833, 151.21, -12.5], 1e-4);
+  const { make, model, lens, iso, exposureTime, aperture, focalLength, dateTaken, latitude, longitude, altitude } = raw;
+  assert.deepEqual(raw.cameraDetails, { make, model, lens, iso, exposureTime, aperture, focalLength, dateTaken, latitude, longitude, altitude });
   assert.deepEqual(raw.defaults, { sharpeningAmount: 40, noiseReductionColor: 25 });
 
   const bare = await readRaw(buildDng({ ...size, tags: { 34665: null, 34853: null } }, greyAt));
   assert.deepEqual([bare.latitude, bare.dateTaken, bare.lens], [undefined, undefined, '']);
+  const [, gps] = DETAILS_TAGS[34853];
+  const flat = await readRaw(buildDng({ ...size, tags: { 34853: [LONG, { ...gps, 5: null, 6: null }] } }, greyAt));
+  assert.equal(flat.cameraDetails.altitude, undefined);
 });
 
 test('gives the bytes of OpcodeList2 and OpcodeList3', async () => {
@@ -145,12 +151,14 @@ test('refuses what the app cannot develop with its reason, and anything else wit
   assert.deepEqual(await causeOf(buildDng({ ...size, tags: jpegXl }, linearAt)), { reason: 'jpeg-xl-raw', isApple: false });
   assert.deepEqual(await causeOf(buildDng({ ...size, tags: { ...jpegXl, 271: [ASCII, 'Apple'] } }, linearAt)), { reason: 'jpeg-xl-raw', isApple: true });
   const layouts = {
-    Bayer: buildDng({ ...size, cfa: RGGB }, greyAt),
+    'X-Trans': buildDng({ ...size, cfa: RGGB, tags: { 33421: [SHORT, [6, 6]], 33422: [BYTE, X_TRANS] } }, greyAt),
     'four colours': buildDng({ ...size, tags: { 50721: null, 50728: null } }, (x, y) => [x, y, 0, 0]),
     'Sigma Foveon': Buffer.concat([Buffer.from('FOVb'), Buffer.alloc(1000)]),
   };
   for (const [what, file] of Object.entries(layouts)) assert.deepEqual(await causeOf(file), { reason: 'raw-layout' }, what);
-  assert.deepEqual(await causeOf(buildDng({ ...size, tags: { 50721: null } }, linearAt)), { reason: 'raw-colours' });
+  for (const cfa of [undefined, RGGB]) {
+    assert.deepEqual(await causeOf(buildDng({ ...size, cfa, tags: { 50721: null } }, cfa ? greyAt : linearAt)), { reason: 'raw-colours' });
+  }
   const flat = [1, 0, 0, 0, 1, 0, 1, 1, 0]; // a matrix that can't be undone
   assert.deepEqual(await causeOf(buildDng({ ...size, tags: { 50721: [SRATIONAL, flat] } }, linearAt)), { reason: 'raw-colours' });
   const noRange = buildDng({ ...size, black: [4000], white: 4000 }, greyAt);
@@ -159,16 +167,13 @@ test('refuses what the app cannot develop with its reason, and anything else wit
   }
 });
 
-test('gives the pattern and the black levels of a Bayer sensor from the visible area, for its developing', async () => {
-  // Straight from the wrapper, as readRaw() refuses these until they can be developed.
-  const { unpackRaw } = require('../../src/renderer/raw.js');
-  const cases = [[[0, 0, 0, 0], RGGB, [11, 22, 33, 44]], [[2, 4, 0, 0], RGGB, [11, 22, 33, 44]]];
-  for (const [margins, colours, black] of cases) {
-    const raw = await unpackRaw(buildDng({ ...size, margins, cfa: RGGB, black: [11, 22, 33, 44], blackRepeat: [2, 2] }, greyAt));
+test('reads a Bayer raw, with the pattern and the black levels from the visible area', async () => {
+  for (const margins of [[0, 0, 0, 0], [2, 4, 0, 0]]) {
+    const raw = await readRaw(buildDng({ ...size, margins, cfa: RGGB, black: [11, 22, 33, 44], blackRepeat: [2, 2] }, greyAt));
     assert.equal(raw.layout, 'bayer');
     assert.equal(raw.patternSize, 2);
-    assert.deepEqual(raw.pattern.map((colour) => (colour === 3 ? 1 : colour)), colours);
-    assert.deepEqual([raw.blackSize, raw.black], [[2, 2], black]);
+    assert.deepEqual(raw.pattern.map((colour) => (colour === 3 ? 1 : colour)), RGGB);
+    assert.deepEqual([raw.blackSize, raw.black], [[2, 2], [11, 22, 33, 44]]);
     assert.deepEqual([...raw.values.subarray(0, 3)], [1000, 1001, 1002]);
   }
 });

@@ -1,6 +1,7 @@
 const { app, BrowserWindow, Menu, dialog, ipcMain, shell } = require('electron');
 const path = require('node:path');
 const { createDocumentFile } = require('./document.js');
+const { readCameraInfo, writeExif } = require('./exif.js');
 const { createExporter } = require('./export.js');
 const { createSidecar } = require('./sidecar.js');
 
@@ -184,11 +185,12 @@ function buildMenu() {
 }
 
 ipcMain.handle('document:open', (event) => documentFile.choose(BrowserWindow.fromWebContents(event.sender)));
-ipcMain.handle('document:prepare', async (event, id) => {
+ipcMain.handle('document:prepare', async (event, id, cameraDetails) => {
   const file = documentFile.waiting(id);
   if (!file || !(await sidecar.leave(BrowserWindow.fromWebContents(event.sender)))) return null;
+  if (cameraDetails) file.exif = writeExif(cameraDetails);
   file.edits = await sidecar.read(file);
-  return { edits: file.edits };
+  return { edits: file.edits, cameraInfo: readCameraInfo(file.exif) };
 });
 ipcMain.on('document:opened', (_event, id) => {
   const file = documentFile.waiting(id);

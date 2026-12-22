@@ -983,12 +983,13 @@ kbd {
 
 .histogram-info {
   /* Two lines tall even with one or none, so the Inspector doesn't move between photos. An empty camera info line
-     keeps its place, so the size line doesn't move when the RGB readout takes it. */
+     keeps its place, so the size is always on the second. */
   display: flex;
   flex-direction: column;
   justify-content: center;
+  gap: 2px; /* or the RGB readout's frame touches the tails of the line above */
   height: calc(2lh + 8px);
-  padding: 4px 8px;
+  padding: 3px 8px;
   font-size: 11px;
   color: var(--text-muted);
 }
@@ -1005,18 +1006,24 @@ kbd {
   visibility: hidden;
 }
 
-/* In the camera info's place while the cursor is over the photo: a box whose frame and padding overlap the space
+.histogram-size {
+  display: flex;
+  gap: 4px;
+}
+
+/* At the right end of the size's line while the cursor is over the photo: a box whose frame and padding overlap the space
    around the line instead of moving it. The frame is a shadow, as a border would take up space. Its text never changes
-   width (see rgbText()). */
+   width (see rgbText()), and a size too long for the room left is cut instead. */
 .rgb-readout {
-  align-self: flex-start;
-  margin: 0 -4px; /* minus the padding, so the text lines up with the size line */
+  flex: none;
+  margin: 0 -4px 0 auto; /* minus the padding, so the text ends where the lines do */
   padding: 0 4px;
   box-shadow: 0 0 0 1px var(--border);
   border-radius: var(--radius);
   background: var(--well-bg);
   color: var(--text);
   font-variant-numeric: tabular-nums;
+  word-spacing: -1px; /* so that a photo's size fits beside it in the narrowest Inspector */
 }
 
 /* Export */

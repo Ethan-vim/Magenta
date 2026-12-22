@@ -3,7 +3,8 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const { buildExif, jpegWithExif, pngWithExif } = require('../exif-block.js');
-const { buildTiff, buildDng, neutralIn, recorded, buildIcc, PRIMARIES, ASCII, SHORT, LONG, RATIONAL } = require('../tiff-file.js');
+const { buildTiff, buildDng, DETAILS, DETAILS_TAGS, recorded, neutralIn, RATIONAL, buildIcc, PRIMARIES, ASCII, SHORT, LONG } = require('../tiff-file.js');
+const { extractExif, readCameraDetails } = require('../../src/main/exif.js');
 
 const fixture = (name) => path.join(__dirname, '..', 'fixtures', name);
 
@@ -2583,8 +2584,8 @@ test('opening another photo ends a TIFF or a raw that is still opening, which ne
   const whole = await writeTiff('whole.tif', { width: 8, height: 8 }, () => [255, 255, 255]);
   const damaged = await writeTiff('damaged.tif', { width: 8, height: 8, tags: { 279: [LONG, [5]] } }, () => [0, 0, 0]);
   const raw = await writeDng('raw.dng', { width: 64, height: 64 }, () => [500]);
-  const bayer = await writeDng('bayer.dng', { width: 64, height: 64, cfa: [0, 1, 1, 2] }, () => [500]);
-  for (const [i, file] of [whole, damaged, raw, bayer].entries()) {
+  const refused = await writeDng('refused.dng', { width: 64, height: 64, tags: { 50721: null } }, () => [500, 500, 500]);
+  for (const [i, file] of [whole, damaged, raw, refused].entries()) {
     await stubOpenDialog(file);
     await clickFileOpen();
     await expect(openingNote()).toHaveText(`Opening ${path.basename(file)}…`);
@@ -2679,6 +2680,44 @@ test('an area where the sensor was full comes back white, not pink', async () =>
   expect(new Set(levels)).toEqual(new Set([255]));
 });
 
+// Exports the open Document as a JPEG and as a PNG, and gives the EXIF block of each.
+async function exportedExif() {
+  const blocks = [];
+  for (const name of ['exported.jpg', 'exported.png']) {
+    await exportTo(inFolder(name));
+    blocks.push(extractExif(await fs.readFile(inFolder(name))));
+  }
+  return blocks;
+}
+
+for (const kind of ['raw', 'TIFF']) {
+  test(`a ${kind} shows its camera info, and its Exports carry its camera details without the maker note`, async () => {
+    const size = { width: 80, height: 60 };
+    const file = kind === 'raw' ? await writeDng('photo.dng', size, () => [9000]) : await writeTiff('photo.tif', { ...size, tags: DETAILS_TAGS }, () => [90]);
+    expect((await fs.readFile(file)).includes('serial number')).toBe(true);
+    await openFile(file);
+    await expect(cameraInfo()).toHaveText('ISO 400   35 mm   ƒ/2.8   1/250 sec');
+
+    for (const exif of await exportedExif()) {
+      expect(readCameraDetails(exif)).toEqual(DETAILS);
+      expect(exif.includes(Buffer.from([0x7c, 0x92]))).toBe(false); // MakerNote's tag
+      expect(exif.includes('serial number')).toBe(false);
+    }
+  });
+}
+
+test('a raw without GPS exports without a GPS block, and one without any details shows none', async () => {
+  const { latitude, longitude, altitude, ...rest } = DETAILS;
+  await openFile(await writeDng('no-gps.dng', { width: 80, height: 60, tags: { 34853: null } }, () => [9000]));
+  for (const exif of await exportedExif()) {
+    expect(readCameraDetails(exif)).toEqual(rest);
+    expect(exif.includes(Buffer.from([0x25, 0x88]))).toBe(false); // the GPS directory's tag
+  }
+
+  await openFile(await writeDng('bare.dng', { width: 80, height: 60, tags: { 34665: null, 34853: null } }, () => [9000]));
+  await expect(cameraInfo()).toBeEmpty();
+});
+
 test('a raw of every orientation opens the same way up as a PNG with that orientation', async () => {
   const [width, height] = [48, 32];
   const greyAt = (x, y) => new Array(3).fill(40 + x * 2 + y * 3);
@@ -2748,6 +2787,107 @@ test('a raw is sharpened without Detail in Main too, and Before shows it so', as
   expect(await (await readImage(inFolder('soft.png'))).differenceFrom(withDetail)).toBeGreaterThan(3);
   await beforeButton().click();
   await expect.poll(() => rowRuns(-50, 50)).toEqual(sharpened);
+});
+
+// Bayer sensors, whose pixels each recorded one colour of a 2 × 2 pattern: 0 red, 1 green, 2 blue
+const bayerPatterns = { RGGB: [0, 1, 1, 2], BGGR: [2, 1, 1, 0], GRBG: [1, 0, 2, 1], GBRG: [1, 2, 0, 1] };
+// `sensorAt(x, y)` through a filter of `cfa`: only that pixel's own colour. `black` is each place's, instead of each colour's.
+const throughCfa = (cfa, sensorAt) => (x, y) => [sensorAt(x, y)[cfa[(y % 2) * 2 + (x % 2)]]];
+const bayerBlack = (cfa) => ({ black: cfa.map((colour) => rawLevels.black[colour]), blackRepeat: [2, 2], white: rawLevels.white });
+const bayerLevels = (cfa, size, sensorAt, options) =>
+  exportedLevels(buildDng({ ...size, cfa, ...bayerBlack(cfa), ...options }, throughCfa(cfa, sensorAt)), undetailed, 'photo.dng');
+// How far apart the red, green and blue levels of the most coloured pixel are.
+const mostColoured = (levels) => {
+  let most = 0;
+  for (let i = 0; i < levels.length; i += 4) {
+    const colour = levels.slice(i, i + 3);
+    most = Math.max(most, Math.max(...colour) - Math.min(...colour));
+  }
+  return most;
+};
+
+for (const [name, cfa] of Object.entries(bayerPatterns)) {
+  test(`flat patches of a ${name} raw come back as those of a linear one, up to the photo's edges`, async () => {
+    const size = { width: 80, height: 64 };
+    const patch = (x, y) => (y < 32 ? 0 : 2) + (x < 40 ? 0 : 1);
+    const sensorAt = (x, y) => sensorValues(rawPatches[patch(x, y)]);
+    const linear = await exportedLevels(buildDng({ ...size, ...rawLevels }, sensorAt), undetailed, 'photo.dng');
+    const bayer = await bayerLevels(cfa, size, sensorAt);
+    expect([bayer.width, bayer.height]).toEqual([80, 64]);
+    // Within 6 pixels of another patch, the colours in between are guesses.
+    const isFlat = (x, y) => Math.abs(x - 39.5) > 6 && Math.abs(y - 31.5) > 6;
+    let farthest = 0;
+    bayer.levels.forEach((level, i) => {
+      if (isFlat(Math.floor(i / 4) % 80, Math.floor(i / 320))) farthest = Math.max(farthest, Math.abs(level - linear.levels[i]));
+    });
+    expect(farthest).toBeLessThanOrEqual(1);
+  });
+
+  test(`a sharp grey edge in a ${name} raw stays grey, and as sharp as it was`, async () => {
+    const size = { width: 64, height: 64 };
+    const greys = [40, 200].map((level) => sensorValues([level, level, level]));
+    for (const [edge, isDark] of Object.entries({ upright: (x) => x < 31, level: (x, y) => y < 32 })) {
+      const { levels } = await bayerLevels(cfa, size, (x, y) => greys[isDark(x, y) ? 0 : 1]);
+      const farthest = levels.reduce((most, level, i) => {
+        const expected = isDark(Math.floor(i / 4) % 64, Math.floor(i / 256)) ? 40 : 200;
+        return i % 4 === 3 ? most : Math.max(most, Math.abs(level - expected));
+      }, 0);
+      expect(farthest, edge).toBeLessThanOrEqual(1);
+    }
+    // Slanted and 1.5 pixels wide, as a lens makes them. Beside the photo's border, which mirrors it, the edge bends.
+    const isInside = (_, i) => [Math.floor(i / 4) % 64, Math.floor(i / 256)].every((at) => at >= 4 && at < 60);
+    for (const [edge, [across, down, at]] of Object.entries({ steep: [1, 1 / 3, 40], diagonal: [1, -1, 0.5], shallow: [1 / 8, 1, 36] })) {
+      const { levels } = await bayerLevels(cfa, size, (x, y) => {
+        const distance = (across * x + down * y - at) / Math.hypot(across, down);
+        const light = Math.min(Math.max(distance / 1.5 + 0.5, 0), 1);
+        return greys[0].map((dark, c) => Math.round(dark + light * (greys[1][c] - dark)));
+      });
+      expect(mostColoured(levels.filter(isInside)), edge).toBeLessThanOrEqual(20);
+    }
+  });
+}
+
+test('black levels that differ at each place of the pattern leave no checkerboard on a flat patch', async () => {
+  const [cfa, black] = [bayerPatterns.RGGB, [400, 700, 900, 550]];
+  const grey = recorded([0.05, 0.05, 0.05]);
+  const greyAt = (x, y) => {
+    const place = (y % 2) * 2 + (x % 2);
+    return [Math.round(black[place] + grey[cfa[place]] * (16000 - black[place]))];
+  };
+  const { levels } = await exportedLevels(buildDng({ width: 64, height: 64, cfa, black, blackRepeat: [2, 2], white: 16000 }, greyAt), undetailed, 'photo.dng');
+  const colours = levels.filter((_, i) => i % 4 < 3);
+  expect(Math.max(...colours) - Math.min(...colours)).toBeLessThanOrEqual(1);
+});
+
+test('a clipped patch of a Bayer raw is white up to its edges, not pink', async () => {
+  const size = { width: 64, height: 64 };
+  const [left, top, right, bottom] = [17, 20, 43, 46];
+  const grey = sensorValues([119, 119, 119]);
+  for (const [name, cfa] of Object.entries(bayerPatterns)) {
+    const isClipped = (x, y) => x >= left && x <= right && y >= top && y <= bottom;
+    const { levels } = await bayerLevels(cfa, size, (x, y) => (isClipped(x, y) ? [16000, 16000, 16000] : grey));
+    let [darkest, darkestCorner] = [255, 255];
+    levels.forEach((level, i) => {
+      const [x, y] = [Math.floor(i / 4) % 64, Math.floor(i / 256)];
+      if (!isClipped(x, y)) return;
+      // The edge turns within 5 pixels of a corner, so there neither direction runs along it.
+      if (Math.min(x - left, right - x) < 5 && Math.min(y - top, bottom - y) < 5) darkestCorner = Math.min(darkestCorner, level);
+      else darkest = Math.min(darkest, level);
+    });
+    expect(darkest, name).toBeGreaterThanOrEqual(254);
+    expect(darkestCorner, name).toBeGreaterThanOrEqual(230);
+  }
+});
+
+test('a Bayer raw opens, turned upright', async () => {
+  const cfa = bayerPatterns.GRBG;
+  const options = { width: 400, height: 300, cfa, ...bayerBlack(cfa), orientation: 6, margins: [2, 4, 0, 0] };
+  await openFile(await writeDng('patches.dng', options, throughCfa(cfa, rawPatchAt)));
+  await expectSize(300, 400);
+  await exportTo(inFolder('exported.png'));
+  const exported = await readImage(inFolder('exported.png'));
+  expectClose(await exported.pixel(75, 100), [...rawPatches[2], 255], 1); // the bottom left is now at the top left
+  expectClose(await exported.pixel(225, 300), [...rawPatches[1], 255], 1);
 });
 
 // A flat grey in D55 light, 5,500 K, which the camera's As Shot is right for.
@@ -2924,7 +3064,7 @@ test('a raw that cannot be read says why and keeps the current Document', async 
   const refused = [
     [{ tags: { 259: [SHORT, [52546]] } }, [0, 0, 0], jpegXl],
     [{ tags: { 259: [SHORT, [52546]], 271: [ASCII, 'Apple'] } }, [0, 0, 0], `${jpegXl} On iPhone, set Settings → Camera → Formats → Pro Default to JPEG Lossless.`],
-    [{ cfa: [0, 1, 1, 2] }, [0], layout],
+    [{ tags: { 50721: null, 50728: null } }, [0, 0, 0, 0], layout], // four colours
     [{ tags: { 50721: null } }, [0, 0, 0], "Magenta doesn't know this camera's colours yet. Converting it to DNG with Adobe DNG Converter may help."],
     [{ tags: { 273: [LONG, [1e6]] } }, [0, 0, 0], undefined], // its strip is past the end of the file
   ];
@@ -3454,33 +3594,51 @@ async function readoutValues() {
 // The percentages an exported file's RGBA `pixel` gives, as the readout writes them.
 const percentages = (pixel) => pixel.slice(0, 3).map((level) => ((level / 255) * 100).toFixed(1));
 
-test('hovering a patch of known colour shows its RGB percentages in place of the camera info, and the size stays', async () => {
+test('hovering a patch of known colour shows its RGB percentages beside the size, and the camera info stays', async () => {
   await openFile(await writeRotated('portrait.jpg'));
   await expect(rgbReadout()).toBeHidden();
-  await openDrawn('known.png', [[0, 0, 400, 300, '#73665f']]); // 115, 102, 95
+  await hover(0, 0);
+  await expect(rgbReadout()).toBeVisible();
+  await expect(cameraInfo()).toHaveText('ISO 100   35 mm   ƒ/2.8   1/250 sec');
+  await expect(cameraInfo()).toBeVisible();
 
+  await openDrawn('known.png', [[0, 0, 400, 300, '#73665f']]); // 115, 102, 95
   await hover(0, 0);
   await expect(rgbReadout()).toHaveText('R \u200745.1 %  G \u200740.0 %  B \u200737.3 %');
   await expect(photoSize()).toHaveText('400\u202f×\u202f300 px');
 });
 
-test('leaving the photo, or hovering a fully transparent pixel, brings back the camera info', async () => {
+test('a long size and the RGB values fit side by side in the narrowest Inspector, and a longer size is cut before them', async () => {
+  await dragInspectorEdge(2000);
+  expect(await inspectorWidth()).toBe(280);
+  await openDrawn('wide.png', [[0, 0, 11656, 1000, '#ffffff']], [11656, 1000]);
+  await hover(0, 0);
+  await expect(rgbReadout()).toHaveText('R 100.0 %  G 100.0 %  B 100.0 %');
+  const isCut = (line) => line.evaluate((element) => element.scrollWidth > element.clientWidth);
+  expect([await isCut(photoSize()), await isCut(rgbReadout())]).toEqual([false, false]);
+  const [size, readout, info] = [await photoSize().boundingBox(), await rgbReadout().boundingBox(), await page.locator('.histogram-info').boundingBox()];
+  expect(readout.x).toBeGreaterThan(size.x + size.width);
+  expect(readout.x + readout.width).toBeLessThanOrEqual(info.x + info.width);
+
+  await photoSize().evaluate((line) => (line.textContent = '123456\u202f×\u202f123456 px')); // longer than any photo that opens
+  expect([await isCut(photoSize()), await isCut(rgbReadout())]).toEqual([true, false]);
+  expect(await rgbReadout().boundingBox()).toEqual(readout);
+});
+
+test('leaving the photo, or hovering a fully transparent pixel, hides the RGB values', async () => {
   // portrait.jpg is 300×400 upright, so it shows at 100% with its centre over the Canvas's centre.
   await openFile(await writeRotated('portrait.jpg'));
   await hover(0, 0);
   await expect(rgbReadout()).toBeVisible();
-  await expect(cameraInfo()).toBeHidden();
 
   await hover(-250, 0); // the empty Canvas beside the photo
   await expect(rgbReadout()).toBeHidden();
-  await expect(cameraInfo()).toHaveText('ISO 100   35 mm   ƒ/2.8   1/250 sec');
   await expect(photoSize()).toBeVisible();
 
   await hover(0, 0);
   await expect(rgbReadout()).toBeVisible();
   await page.mouse.move(5, 5); // off the Canvas
   await expect(rgbReadout()).toBeHidden();
-  await expect(cameraInfo()).toBeVisible();
 
   await openDrawn('half.png', [[200, 0, 200, 300, '#3050a0']]); // the left half fully transparent
   await hover(100, 0);
@@ -3765,7 +3923,7 @@ for (const scale of process.platform === 'darwin' ? [2] : [2, 1.5]) {
   });
 }
 
-test('opening another photo while the cursor rests on the Canvas brings back the camera info', async () => {
+test('opening another photo while the cursor rests on the Canvas hides the RGB values', async () => {
   await openPatches();
   await hover(150, 100); // photo pixel (350, 250), outside the next photo
   await expect(rgbReadout()).toBeVisible();

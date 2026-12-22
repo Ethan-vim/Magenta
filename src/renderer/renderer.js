@@ -250,9 +250,11 @@ function showNote(text) {
 /** Loads the photo of `file` and shows it as the Document, unless a newer file arrives meanwhile. */
 async function showFile(file) {
   // Load the photo before touching the current Document, so a failed open leaves it as it was.
-  let photo;
+  let photo, cameraDetails;
   try {
-    photo = await pipeline.load(await decode(file.bytes, file.name, pipeline.maxSide));
+    const decoded = await decode(file.bytes, file.name, pipeline.maxSide);
+    cameraDetails = decoded.cameraDetails;
+    photo = await pipeline.load(decoded);
   } catch (error) {
     if (file.id === newestId) window.magenta.reportDocumentOpenFailed(file.id, error.cause);
     return;
@@ -261,7 +263,7 @@ async function showFile(file) {
     photo.destroy();
     return;
   }
-  const prepared = await window.magenta.prepareDocument(file.id);
+  const prepared = await window.magenta.prepareDocument(file.id, cameraDetails);
   if (!prepared || file.id !== newestId) {
     photo.destroy();
     return;
@@ -270,7 +272,7 @@ async function showFile(file) {
   const { developSettings, crop, problem } = readSidecar(prepared.edits, photo);
   if (problem) window.magenta.reportEditsUnreadable(problem);
   const replaced = currentDocument;
-  currentDocument = { name: file.name, photo, crop, developSettings, cameraInfo: file.cameraInfo };
+  currentDocument = { name: file.name, photo, crop, developSettings, cameraInfo: prepared.cameraInfo };
   cropBefore = null;
   showDocument();
   // Only now that the Canvas can't draw it any more. exportDocument() frees the one it's exporting.
