@@ -50,7 +50,7 @@ export async function readRaw(bytes) {
   // Damaged too if there is nothing between black and white, or everything would come out infinite.
   if (raw.refused === 'unreadable' || raw.black?.some((level) => level >= raw.white)) throw new Error('Not a raw that LibRaw reads');
   const isMonochrome = raw.layout === 'monochrome';
-  if (raw.refused || raw.layout === 'x-trans') throw new Error('Sensor layout', { cause: { reason: 'raw-layout' } });
+  if (raw.refused) throw new Error('Sensor layout', { cause: { reason: 'raw-layout' } });
   if (!isMonochrome && !raw.xyzToCamera) throw new Error('Unknown camera', { cause: { reason: 'raw-colours' } });
   const { xyzToCamera, cameraToSrgb } = raw;
   // shortcut: Nikon's small raws come with the camera's white balance applied, so their As Shot Temp and Tint are wrong, though

@@ -1,12 +1,12 @@
 // Develops a Raw photo's sensor values, which pipeline.js runs once, as the photo opens, before finish.wgsl: black and white
 // levels, a DNG's lens-shading maps, the As Shot white balance, clipped areas made white, and the two colours that each
-// pixel of a Bayer sensor didn't record. There's an entry point for each layout in raw.js, and three for Bayer, which run in
-// turn.
+// pixel of a Bayer or X-Trans sensor didn't record. There's an entry point for each layout in raw.js, but three for Bayer and
+// two for X-Trans, which run in turn.
 // The vertex shader is develop.wgsl's.
 
 struct Raw {
   multipliers: vec4f, // As Shot's for red, green, blue and a Bayer sensor's second green, the smallest 1
-  pattern: vec4f, // which of those each place of a Bayer sensor's 2 × 2 pattern is, row by row
+  pattern: array<vec4f, 9>, // which of those each place of a sensor's pattern is, row by row: 2 × 2 for Bayer, 6 × 6 for X-Trans
   white: f32, // the sensor value of a full pixel
 }
 
@@ -109,7 +109,7 @@ fn mirrored(at: vec2i, size: vec2u) -> vec2i {
 }
 
 fn bayerPlace(at: vec2i) -> u32 {
-  return u32(raw.pattern[(at.y & 1) * 2 + (at.x & 1)]);
+  return u32(raw.pattern[0][(at.y & 1) * 2 + (at.x & 1)]);
 }
 
 // 0 red, 1 green, 2 blue.
@@ -199,6 +199,117 @@ fn developBayer(@builtin(position) position: vec4f) -> @location(0) vec4f {
     let sameColour = 2 * ownDifference + difference(at - 2 * step) + difference(at + 2 * step);
     colour[2 - own] += (others - sameColour) / 4;
   }
+  // An estimate can pass a full pixel, beside a clipped area.
+  return withGains(vec4f(min(colour, vec3f(1)), 1), vec2u(at), COLOUR_LIST);
+}
+
+// Fujifilm X-Trans sensors, whose colours repeat every 6 × 6 pixels. More than half are green, and every red or blue pixel
+// has a green within 2 pixels on each side:
+// 1. estimateXTransGreens estimates green at the red and blue pixels, from the greens across and those down.
+// 2. developXTrans fills in red and blue from the differences to green of those around.
+// shortcut: softer than Fujifilm's or Lightroom's, and slanted edges fringe more than Bayer's, upgrade to a pass after
+// Markesteijn, which also follows the diagonals, if users see it.
+
+@group(0) @binding(4) var greens: texture_2d<f32>; // estimateXTransGreens' output
+
+// 0 red, 1 green, 2 blue. Only for pixels of the photo, as mirroring doesn't keep this pattern going.
+fn xTransColour(at: vec2i) -> u32 {
+  let place = at.y % 6 * 6 + at.x % 6;
+  return u32(raw.pattern[place / 4][place % 4]);
+}
+
+// The pixel's own value, clipped after its multiplier, as in developLinear().
+fn xTransValue(at: vec2i) -> f32 {
+  return min(sensorValues(vec2u(at)).r * raw.multipliers[xTransColour(at)], 1);
+}
+
+// The closest green from a red or blue pixel towards `step`, and its weight: 1 over how far it is. That's 1 or 2 pixels, or
+// 3 where the photo's edge mirrors the pixel itself.
+fn closestGreen(at: vec2i, step: vec2i) -> vec2f {
+  let size = textureDimensions(sensor);
+  var distance = 1;
+  while (distance < 3 && xTransColour(mirrored(at + distance * step, size)) != 1) { distance++; }
+  return vec2f(xTransValue(mirrored(at + distance * step, size)), 1 / f32(distance));
+}
+
+// How much the greens change per pixel along `step`, over 7 pixels of the line through `at` and of the two beside it.
+fn greenChange(at: vec2i, step: vec2i) -> f32 {
+  var change = 0.0;
+  var pixels = 0.0;
+  for (var side = -1; side <= 1; side++) {
+    var last = 0.0;
+    var lastAlong = -4; // before any green
+    for (var along = -3; along <= 3; along++) {
+      let beside = mirrored(at + along * step + side * step.yx, textureDimensions(sensor));
+      if (xTransColour(beside) != 1) { continue; }
+      let value = xTransValue(beside);
+      if (lastAlong > -4) {
+        change += abs(value - last);
+        pixels += f32(along - lastAlong);
+      }
+      last = value;
+      lastAlong = along;
+    }
+  }
+  return change / pixels;
+}
+
+// The green of a red or blue pixel from the closest ones on either side, sharpened by some of its `detail`, and its weight,
+// more where greens change less that way. Kept between the same values as in greenAlong(), for the same reason.
+fn xTransGreenAlong(step: vec2i, at: vec2i, value: f32, detail: f32) -> vec2f {
+  let before = closestGreen(at, -step);
+  let after = closestGreen(at, step);
+  let mean = (before.x * before.y + after.x * after.y) / (before.y + after.y);
+  let green = clamp(mean + 0.4 * detail, min(value, min(before.x, after.x)), max(value, max(before.x, after.x)));
+  // Less than 0.4 fringes slanted edges more, and more is worse on real photos. The 0.004 keeps noise from choosing in flat areas.
+  return vec2f(green, 1 / pow(0.004 + greenChange(at, step), 2));
+}
+
+// A pixel's green, and its own value minus that, which is 0 for a green one.
+@fragment
+fn estimateXTransGreens(@builtin(position) position: vec4f) -> @location(0) vec4f {
+  let at = vec2i(position.xy);
+  let own = xTransColour(at);
+  let value = xTransValue(at);
+  if (own == 1) { return vec4f(value, 0, 0, 0); }
+
+  var sameColour = 0.0;
+  var count = 0.0;
+  for (var y = -2; y <= 2; y++) {
+    for (var x = -2; x <= 2; x++) {
+      let beside = mirrored(at + vec2i(x, y), textureDimensions(sensor));
+      if (all(beside == at) || xTransColour(beside) != own) { continue; }
+      sameColour += xTransValue(beside);
+      count += 1;
+    }
+  }
+  let detail = value - sameColour / count; // how it stands out from the pixels of its colour around it
+
+  let across = xTransGreenAlong(ACROSS, at, value, detail);
+  let down = xTransGreenAlong(DOWN, at, value, detail);
+  let green = (across.x * across.y + down.x * down.y) / (across.y + down.y);
+  return vec4f(green, value - green, 0, 0);
+}
+
+@fragment
+fn developXTrans(@builtin(position) position: vec4f) -> @location(0) vec4f {
+  let at = vec2i(position.xy);
+  let green = textureLoad(greens, at, 0).r;
+  // The mean difference of the reds and of the blues in the 5 × 5 around it, more of those closer and as green as it is.
+  var sums = vec3f(0);
+  var weights = vec3f(0);
+  for (var y = -2; y <= 2; y++) {
+    for (var x = -2; x <= 2; x++) {
+      let beside = mirrored(at + vec2i(x, y), textureDimensions(greens));
+      let estimate = textureLoad(greens, beside, 0);
+      let weight = (1 - length(vec2f(f32(x), f32(y))) / 3) / (0.01 + abs(estimate.r - green));
+      sums[xTransColour(beside)] += weight * estimate.g;
+      weights[xTransColour(beside)] += weight;
+    }
+  }
+  var colour = green + sums / weights;
+  colour[1] = green;
+  colour[xTransColour(at)] = xTransValue(at);
   // An estimate can pass a full pixel, beside a clipped area.
   return withGains(vec4f(min(colour, vec3f(1)), 1), vec2u(at), COLOUR_LIST);
 }

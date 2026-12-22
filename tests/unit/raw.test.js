@@ -4,13 +4,12 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const zlib = require('node:zlib');
 const { readRaw } = require('../../src/renderer/raw.js');
-const { buildDng, CAMERA, neutralIn, RATIONAL, SRATIONAL, DETAILS_TAGS, BYTE, ASCII, SHORT, LONG, UNDEFINED } = require('../tiff-file.js');
+const { buildDng, CAMERA, X_TRANS, neutralIn, RATIONAL, SRATIONAL, DETAILS_TAGS, BYTE, ASCII, SHORT, LONG, UNDEFINED } = require('../tiff-file.js');
 
 const size = { width: 64, height: 66 };
 const linearAt = (x, y) => [1000 + x, 2000 + y, 3000 + x + y];
 const greyAt = (x, y) => [1000 + x + y * 64];
 const RGGB = [0, 1, 1, 2];
-const X_TRANS = [...'110112112110201021112110110112021201'].map(Number); // 6 × 6
 
 const multiply = (a, b) => a.map((_, i) => [0, 1, 2].reduce((sum, k) => sum + a[Math.floor(i / 3) * 3 + k] * b[k * 3 + (i % 3)], 0));
 const SRGB_TO_XYZ = [0.4124564, 0.3575761, 0.1804375, 0.2126729, 0.7151522, 0.072175, 0.0193339, 0.119192, 0.9503041];
@@ -151,7 +150,6 @@ test('refuses what the app cannot develop with its reason, and anything else wit
   assert.deepEqual(await causeOf(buildDng({ ...size, tags: jpegXl }, linearAt)), { reason: 'jpeg-xl-raw', isApple: false });
   assert.deepEqual(await causeOf(buildDng({ ...size, tags: { ...jpegXl, 271: [ASCII, 'Apple'] } }, linearAt)), { reason: 'jpeg-xl-raw', isApple: true });
   const layouts = {
-    'X-Trans': buildDng({ ...size, cfa: RGGB, tags: { 33421: [SHORT, [6, 6]], 33422: [BYTE, X_TRANS] } }, greyAt),
     'four colours': buildDng({ ...size, tags: { 50721: null, 50728: null } }, (x, y) => [x, y, 0, 0]),
     'Sigma Foveon': Buffer.concat([Buffer.from('FOVb'), Buffer.alloc(1000)]),
   };
@@ -174,6 +172,15 @@ test('reads a Bayer raw, with the pattern and the black levels from the visible 
     assert.equal(raw.patternSize, 2);
     assert.deepEqual(raw.pattern.map((colour) => (colour === 3 ? 1 : colour)), RGGB);
     assert.deepEqual([raw.blackSize, raw.black], [[2, 2], [11, 22, 33, 44]]);
+    assert.deepEqual([...raw.values.subarray(0, 3)], [1000, 1001, 1002]);
+  }
+});
+
+test('reads an X-Trans raw, with its 6 × 6 pattern and the black levels from the visible area', async () => {
+  for (const margins of [[0, 0, 0, 0], [1, 2, 0, 0]]) {
+    const raw = await readRaw(buildDng({ ...size, margins, cfa: X_TRANS, black: X_TRANS.map((_, i) => i), blackRepeat: [6, 6] }, greyAt));
+    assert.deepEqual([raw.layout, raw.patternSize, raw.pattern], ['x-trans', 6, X_TRANS]);
+    assert.deepEqual([raw.blackSize, raw.black], [[6, 6], X_TRANS.map((_, i) => i)]);
     assert.deepEqual([...raw.values.subarray(0, 3)], [1000, 1001, 1002]);
   }
 });
