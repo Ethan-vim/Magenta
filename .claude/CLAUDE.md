@@ -8,7 +8,7 @@ The stack will be using:
 -html
 -css
 for a desktop app.  
-Image processing runs on the GPU: WebGPU with WGSL shaders in the renderer, in 16-bit float linear light. Camera RAW decoding is planned as LibRaw compiled to WebAssembly. See `docs/adr/0001-gpu-pipeline-in-electron.md`.
+Image processing runs on the GPU: WebGPU with WGSL shaders in the renderer, in 16-bit float linear light. Raw photos are unpacked by LibRaw compiled to WebAssembly (`scripts/libraw/`) and developed on the GPU. See `docs/adr/0001-gpu-pipeline-in-electron.md` and `docs/adr/0003-libraw-unpacks-gpu-develops.md`.
 
 ## Agent skills
 

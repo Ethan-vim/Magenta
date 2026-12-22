@@ -1,5 +1,5 @@
-// Loads photos onto the GPU and draws them through their Develop settings. The shaders are in develop.wgsl, and the one
-// that builds float photos in finish.wgsl.
+// Loads photos onto the GPU and draws them through their Develop settings. The shaders are in develop.wgsl, and those that
+// build float photos in demosaic.wgsl, for raws, and finish.wgsl.
 import { ADJUSTMENTS } from './adjustments.js';
 import { toPhoto, turned } from './crop.js';
 import { decodeSrgb } from './tiff.js';
@@ -7,7 +7,7 @@ import { CURVE_TABLE_SIZE, CURVES, curvesTable, isStraight } from './tone-curve.
 
 const PHOTO_FORMAT = 'rgba8unorm-srgb'; // of the photos that the browser decodes
 const FLOAT_PHOTO_FORMAT = 'rgba16float'; // of the others, linear
-// The rows of a float photo sent to the GPU at once: 128 MB at the widest, as WebGPU drops a write of over 256 MB.
+// The rows of pixels sent to the GPU at once: 128 MB at the widest, as WebGPU drops a write of over 256 MB.
 const UPLOAD_ROWS = 1024;
 const CANVAS_FORMAT = 'bgra8unorm';
 const CANVAS_VIEW_FORMAT = 'bgra8unorm-srgb'; // makes the hardware encode linear values as sRGB
@@ -44,6 +44,7 @@ const HISTOGRAM_TILE = 64; // the side of the square each workgroup counts
  * @property {GPUTexture} fineSurroundings what Texture compares each pixel with
  * @property {GPUTexture} darkChannel how hazy Dehaze finds each area (see develop.wgsl)
  * @property {GPUBuffer} haze Dehaze's haze colour, as a uniform
+ * @property {object} [defaults] the Develop settings that a Raw photo starts at instead of the usual ones
  * @property {object} detail the kept copies of the detail pre-pass, `full` size and as `shown` (see detailed())
  * @property {() => void} destroy frees them all
  */
@@ -58,7 +59,7 @@ export async function createPipeline() {
   // shortcut: a lost device (e.g. a GPU driver reset) stops drawing until restart, upgrade if users hit it.
 
   const shaders = async (file) => device.createShaderModule({ code: await (await fetch(file)).text() });
-  const [module, finishModule] = await Promise.all(['develop.wgsl', 'finish.wgsl'].map(shaders));
+  const [module, demosaicModule, finishModule] = await Promise.all(['develop.wgsl', 'demosaic.wgsl', 'finish.wgsl'].map(shaders));
   const renderPipeline = (entryPoint, format, constants, fragmentModule = module) =>
     device.createRenderPipeline({
       layout: 'auto',
@@ -69,6 +70,10 @@ export async function createPipeline() {
   const photoPasses = {
     [PHOTO_FORMAT]: ['premultiply', 'downsample'].map((entryPoint) => renderPipeline(entryPoint, PHOTO_FORMAT)),
     [FLOAT_PHOTO_FORMAT]: [renderPipeline('finishPhoto', FLOAT_PHOTO_FORMAT, {}, finishModule), renderPipeline('downsample', FLOAT_PHOTO_FORMAT)],
+  };
+  const developRaw = {
+    linear: renderPipeline('developLinear', FLOAT_PHOTO_FORMAT, {}, demosaicModule),
+    monochrome: renderPipeline('developMonochrome', FLOAT_PHOTO_FORMAT, {}, demosaicModule),
   };
   const surroundingsPasses = [
     renderPipeline('surroundingsAcross', SUMS_FORMAT),
@@ -129,6 +134,40 @@ export async function createPipeline() {
     if (viewport) pass.setViewport(...viewport, 0, 1);
     pass.draw(3);
     pass.end();
+  }
+
+  // Fills `texture` with `values`, `samples` per pixel.
+  function upload(texture, values, samples) {
+    const { width, height } = texture;
+    const rowLength = width * samples;
+    for (let y = 0; y < height; y += UPLOAD_ROWS) {
+      const rows = Math.min(UPLOAD_ROWS, height - y);
+      const part = values.subarray(y * rowLength, (y + rows) * rowLength);
+      device.queue.writeTexture({ texture, origin: [0, y] }, part, { bytesPerRow: rowLength * values.BYTES_PER_ELEMENT }, [width, rows]);
+    }
+  }
+
+  // Develops a raw, as readRaw() in raw.js gives it, into `target`, a float texture as big as its visible area.
+  function buildRaw({ layout, values, blackSize, black, white, multipliers }, target) {
+    const usage = GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST;
+    const samples = values.length / (target.width * target.height);
+    const size = [target.width, target.height];
+    // Nothing draws into it, but without RENDER_ATTACHMENT the first write clears it through one buffer as big as the whole
+    // texture, which fails over 256 MB (a 48 MP ProRAW is 390 MB).
+    const sensorUsage = usage | GPUTextureUsage.RENDER_ATTACHMENT;
+    const sensor = device.createTexture({ size, format: samples === 4 ? 'rgba16uint' : 'r16uint', usage: sensorUsage });
+    upload(sensor, values, samples);
+    const blackLevels = device.createTexture({ size: blackSize, format: samples === 4 ? 'rgba32float' : 'r32float', usage });
+    upload(blackLevels, new Float32Array(black), samples);
+    const levels = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    device.queue.writeBuffer(levels, 0, new Float32Array([...multipliers.slice(0, 3), white]));
+    const encoder = device.createCommandEncoder();
+    const extraEntries = [{ binding: 2, resource: { buffer: levels } }, { binding: 3, resource: blackLevels.createView() }];
+    renderPass(encoder, developRaw[layout], sensor.createView(), target.createView(), { extraEntries });
+    device.queue.submit([encoder.finish()]);
+    sensor.destroy();
+    blackLevels.destroy();
+    levels.destroy();
   }
 
   // Makes the surroundings (see develop.wgsl) of a photo's `texture`, blurred over `scale` of its short side, keeping
@@ -330,7 +369,7 @@ export async function createPipeline() {
      * @returns {Promise<Photo>}
      */
     async load(decoded) {
-      const { pixels, matrix, orientation = 1 } = decoded; // a bitmap has none of these, and is upright already
+      const { pixels, layout, matrix, orientation = 1, defaults } = decoded; // a bitmap has none of these, and is upright already
       const storedSize = [decoded.width, decoded.height];
       const size = orientation >= 5 ? storedSize.toReversed() : storedSize; // turned a quarter
       const [width, height] = size;
@@ -342,16 +381,12 @@ export async function createPipeline() {
       // The GPU reports running out of memory through this scope instead of throwing.
       device.pushErrorScope('out-of-memory');
       const usage = GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT;
-      const format = pixels ? FLOAT_PHOTO_FORMAT : PHOTO_FORMAT;
+      const format = matrix ? FLOAT_PHOTO_FORMAT : PHOTO_FORMAT;
       const original = device.createTexture({ size: storedSize, format, usage: usage | GPUTextureUsage.COPY_DST });
       let finish = null;
-      if (pixels) {
-        const rowLength = decoded.width * 4;
-        for (let y = 0; y < decoded.height; y += UPLOAD_ROWS) {
-          const rows = Math.min(UPLOAD_ROWS, decoded.height - y);
-          const part = pixels.subarray(y * rowLength, (y + rows) * rowLength);
-          device.queue.writeTexture({ texture: original, origin: [0, y] }, part, { bytesPerRow: rowLength * 2 }, [decoded.width, rows]);
-        }
+      if (matrix) {
+        if (layout) buildRaw(decoded, original);
+        else upload(original, pixels, 4);
         // The Finish struct in finish.wgsl. A matrix with nothing negative keeps every colour inside Rec.709, so there the
         // purest ones, on its edge, can stay as pure as in a PNG.
         const rows = [0, 3, 6].flatMap((row) => [...matrix.slice(row, row + 3), 0]);
@@ -401,6 +436,7 @@ export async function createPipeline() {
         fineSurroundings,
         darkChannel,
         haze,
+        defaults,
         detail: {},
         destroy() {
           freeDetail(photo);

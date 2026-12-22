@@ -4,8 +4,12 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { extractExif, readCameraInfo } = require('./exif.js');
 
+const RAWS = [
+  ...['3fr', 'arw', 'cr2', 'cr3', 'crw', 'dcr', 'dng', 'erf', 'fff', 'iiq', 'kdc', 'mef', 'mos', 'mrw', 'nef', 'nrw', 'orf', 'pef'],
+  ...['raf', 'raw', 'rw2', 'rwl', 'sr2', 'srf', 'srw', 'x3f'],
+];
 // The renderer decodes all of these (see decode.js). Upper case too, as some systems' dialogs match extensions by case.
-const PHOTOS = ['jpg', 'jpeg', 'png', 'webp', 'avif', 'jxl', 'tif', 'tiff'];
+const PHOTOS = ['jpg', 'jpeg', 'png', 'webp', 'avif', 'jxl', 'tif', 'tiff', ...RAWS];
 
 /** Takes the two native dialogs it needs, with the same arguments as Electron's. */
 function createDocumentFile({ showOpenDialog, showErrorBox }) {
@@ -86,6 +90,14 @@ function createDocumentFile({ showOpenDialog, showErrorBox }) {
 function openFailedReason(cause) {
   if (cause?.reason === 'out-of-memory') return "there isn't enough graphics memory (VRAM) to show this photo.";
   if (cause?.reason === 'unsupported-tiff' && typeof cause.kind === 'string') return `this kind of TIFF isn't supported (${cause.kind}).`;
+  if (cause?.reason === 'jpeg-xl-raw') {
+    const onIphone = ' On iPhone, set Settings → Camera → Formats → Pro Default to JPEG Lossless.';
+    return `it's a DNG compressed with JPEG XL, which Magenta can't read yet.${cause.isApple === true ? onIphone : ''}`;
+  }
+  if (cause?.reason === 'raw-layout') return "its camera's sensor layout isn't supported.";
+  if (cause?.reason === 'raw-colours') {
+    return "Magenta doesn't know this camera's colours yet. Converting it to DNG with Adobe DNG Converter may help.";
+  }
   if (cause?.reason === 'too-large' && Number.isInteger(cause.limit)) {
     return `the photo is larger than this computer's graphics card (GPU) can show. The limit is ${cause.limit} pixels per side.`;
   }

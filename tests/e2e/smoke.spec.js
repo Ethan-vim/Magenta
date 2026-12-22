@@ -3,7 +3,7 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const { buildExif, jpegWithExif, pngWithExif } = require('../exif-block.js');
-const { buildTiff, buildIcc, PRIMARIES, SHORT, LONG } = require('../tiff-file.js');
+const { buildTiff, buildDng, recorded, buildIcc, PRIMARIES, ASCII, SHORT, LONG } = require('../tiff-file.js');
 
 const fixture = (name) => path.join(__dirname, '..', 'fixtures', name);
 
@@ -2518,6 +2518,20 @@ test('a float photo too big for one write to the GPU shows whole', async () => {
   expect(levels).toEqual(new Array(4).fill([255, 255, 255, 255]));
 });
 
+test('a raw too big for one write to the GPU shows whole', async () => {
+  const levels = await withPipeline(async ({ pipeline, defaults, wholePhoto }) => {
+    const [width, height] = [8064, 6048]; // a 48 MP ProRAW, 390 MB
+    const values = new Uint16Array(width * height * 4).fill(1000);
+    const raw = { layout: 'linear', values, blackSize: [1, 1], black: [0, 0, 0, 0], white: 1000, multipliers: [1, 1, 1, 1] };
+    const photo = await pipeline.load({ width, height, ...raw, matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1] });
+    const rows = [0, 1023, 1024, 6047];
+    const read = await Promise.all(rows.map((y) => pipeline.pixel(photo, wholePhoto(photo), defaults, 8063, y)));
+    photo.destroy();
+    return read;
+  });
+  expect(levels).toEqual(new Array(4).fill([255, 255, 255, 255]));
+});
+
 test('a TIFF that cannot be read says which kind it is and keeps the current Document', async () => {
   await recordErrorBoxes();
   await openFile(fixture('opaque.jpg'));
@@ -2548,7 +2562,7 @@ test('a TIFF that cannot be read says which kind it is and keeps the current Doc
   expect(b).toBeLessThan(100);
 });
 
-test('opening another photo ends a TIFF that is still opening, which never shows and reports nothing', async () => {
+test('opening another photo ends a TIFF or a raw that is still opening, which never shows and reports nothing', async () => {
   await recordErrorBoxes();
   // Holds a TIFF's decoding until finishLoading(), and counts the Workers that were ended.
   await page.evaluate(() => {
@@ -2565,7 +2579,9 @@ test('opening another photo ends a TIFF that is still opening, which never shows
   });
   const whole = await writeTiff('whole.tif', { width: 8, height: 8 }, () => [255, 255, 255]);
   const damaged = await writeTiff('damaged.tif', { width: 8, height: 8, tags: { 279: [LONG, [5]] } }, () => [0, 0, 0]);
-  for (const [i, file] of [whole, damaged].entries()) {
+  const raw = await writeDng('raw.dng', { width: 64, height: 64 }, () => [500]);
+  const bayer = await writeDng('bayer.dng', { width: 64, height: 64, cfa: [0, 1, 1, 2] }, () => [500]);
+  for (const [i, file] of [whole, damaged, raw, bayer].entries()) {
     await stubOpenDialog(file);
     await clickFileOpen();
     await expect(openingNote()).toHaveText(`Opening ${path.basename(file)}…`);
@@ -2585,6 +2601,178 @@ test('opening another photo ends a TIFF that is still opening, which never shows
   await page.waitForFunction(() => globalThis.finishDecoding);
   await finishLoading();
   await expect(page).toHaveTitle('whole.tif — Magenta');
+});
+
+// Raws, which the tests write themselves as DNGs
+
+async function writeDng(name, options, pixelAt) {
+  await fs.mkdir(test.info().outputDir, { recursive: true });
+  await fs.writeFile(inFolder(name), buildDng(options, pixelAt));
+  return inFolder(name);
+}
+
+// What the camera of tiff-file.js records of an sRGB colour, between these black and white levels.
+const rawLevels = { black: [500, 520, 480], white: 16000 };
+const toLinear = (level) => (level <= 10.31475 ? level / 255 / 12.92 : ((level / 255 + 0.055) / 1.055) ** 2.4);
+const sensorValues = (colour) =>
+  recorded(colour.map(toLinear)).map((value, c) => Math.round(rawLevels.black[c] + value * (rawLevels.white - rawLevels.black[c])));
+
+// Where patches.png's are, none so pure that it leaves sRGB on its way through the camera: a grey, white, a red and a blue.
+const rawPatches = [[119, 119, 119], [255, 255, 255], [150, 90, 80], [60, 90, 140]];
+const rawPatchPoints = [[-100, -75], [100, -75], [-100, 75], [100, 75]];
+const rawPatchAt = (x, y) => sensorValues(rawPatches[(y < 150 ? 0 : 2) + (x < 200 ? 0 : 1)]);
+const writeRawPatches = (name = 'patches.dng') => writeDng(name, { width: 400, height: 300, ...rawLevels }, rawPatchAt);
+const undetailed = { sharpeningAmount: 0, noiseReductionColor: 0 };
+
+test('a raw opens with its colours, and its Histogram, RGB readout, Clipping, Before, Crop, Undo and Export work', async () => {
+  await openFile(await writeRawPatches('patches.DNG'));
+
+  await expect(openingNote()).toBeEmpty();
+  await expectSize(400, 300);
+  await countedColumns();
+  await exportTo(inFolder('unedited.png'));
+  const unedited = await readImage(inFolder('unedited.png'));
+  for (const [i, [dx, dy]] of rawPatchPoints.entries()) {
+    expectClose(await unedited.pixel(200 + dx, 150 + dy), [...rawPatches[i], 255], 1);
+    await hover(dx, dy);
+    await expect.poll(readoutValues, `at ${dx}, ${dy}`).toEqual(percentages(await unedited.pixel(200 + dx, 150 + dy)));
+  }
+  await expect(triangle('Highlight')).not.toHaveAccessibleDescription('No clipping'); // the white patch
+
+  const grey = await greyPatch();
+  await enter('Exposure', '-1');
+  await expect(triangle('Highlight')).toHaveAccessibleDescription('No clipping');
+  const darker = await greyPatch();
+  expect(darker[0]).toBeLessThan(grey[0] - 20);
+  await beforeButton().click();
+  await expectBefore(true);
+  await expect.poll(greyPatch).toEqual(grey);
+  await beforeButton().click();
+  await expect.poll(greyPatch).toEqual(darker);
+  await undoButton().click();
+  await expect.poll(greyPatch).toEqual(grey);
+
+  await cropButton().click();
+  await page.getByRole('button', { name: 'Rotate right' }).click();
+  await page.getByRole('button', { name: 'Done' }).click();
+  await expectSize(300, 400);
+  await exportTo(inFolder('turned.jpg'));
+  const turned = await readImage(inFolder('turned.jpg'));
+  expect(turned.size).toEqual([300, 400]);
+  expectClose(await turned.pixel(75, 100), [...rawPatches[2], 255], 4); // the bottom left is now at the top left
+});
+
+test('a monochrome raw opens grey, at the levels its sensor recorded', async () => {
+  const levelAt = (x) => 5 + x * 3;
+  const file = buildDng({ width: 80, height: 40, black: [500], white: 16000 }, (x) => [Math.round(500 + toLinear(levelAt(x)) * 15500)]);
+  const { width, levels } = await exportedLevels(file, undetailed, 'photo.dng');
+  expectClose(levels.slice(0, width * 4), Array.from({ length: width }, (_, x) => [levelAt(x), levelAt(x), levelAt(x), 255]).flat(), 1);
+  expect(levels.every((level, i) => i % 4 === 3 || level === levels[i - (i % 4)])).toBe(true);
+});
+
+test('an area where the sensor was full comes back white, not pink', async () => {
+  const file = buildDng({ width: 64, height: 64, ...rawLevels }, (x) => (x < 32 ? [16000, 16000, 16000] : [12000, 16000, 14000]));
+  const { levels } = await exportedLevels(file, undetailed, 'photo.dng');
+  expect(new Set(levels)).toEqual(new Set([255]));
+});
+
+test('a raw of every orientation opens the same way up as a PNG with that orientation', async () => {
+  const [width, height] = [48, 32];
+  const greyAt = (x, y) => new Array(3).fill(40 + x * 2 + y * 3);
+  const base64 = await page.evaluate(async ([pixels, width, height]) => {
+    const context = new OffscreenCanvas(width, height).getContext('2d');
+    context.putImageData(new ImageData(Uint8ClampedArray.from(pixels), width, height), 0, 0);
+    return btoa(String.fromCharCode(...new Uint8Array(await (await context.canvas.convertToBlob()).arrayBuffer())));
+  }, [Array.from({ length: width * height }, (_, i) => [...greyAt(i % width, Math.floor(i / width)), 255]).flat(), width, height]);
+  for (let orientation = 1; orientation <= 8; orientation++) {
+    const png = pngWithExif(Buffer.from(base64, 'base64'), buildExif({ orientation, width, height }));
+    const expected = await exportedLevels(png, {}, 'photo.png');
+    const dng = buildDng({ width, height, ...rawLevels, orientation }, (x, y) => sensorValues(greyAt(x, y)));
+    const read = await exportedLevels(dng, undetailed, 'photo.dng');
+    expect([read.width, read.height], `orientation ${orientation}`).toEqual([expected.width, expected.height]);
+    const farthest = read.levels.reduce((most, level, i) => Math.max(most, Math.abs(level - expected.levels[i])), 0);
+    expect(farthest, `orientation ${orientation}`).toBeLessThanOrEqual(1);
+  }
+});
+
+test('a raw starts with some Sharpening and colour noise reduction, which every way back returns to', async () => {
+  await openFile(await writeRawPatches());
+  const expectDetail = async (sharpening, noiseReduction) => {
+    await expect(box('Sharpening Amount')).toHaveValue(sharpening);
+    await expect(box('Noise Reduction Color')).toHaveValue(noiseReduction);
+  };
+  await expectDetail('40', '25');
+  await expect(undoButton()).toBeDisabled();
+
+  // An edit and back: its Sidecar goes again.
+  await enter('Sharpening Amount', '90');
+  await expect.poll(async () => (await sidecarOf('patches.dng').catch(() => null))?.developSettings.sharpeningAmount).toBe(90);
+  await slider('Sharpening Amount').dblclick({ position: { x: 20, y: 8 } });
+  await expectDetail('40', '25');
+  await expect.poll(filesInFolder).toEqual(['patches.dng']);
+
+  await enter('Sharpening Amount', '0');
+  await enter('Noise Reduction Color', '0');
+  await removeButton('Detail').click(); // which resets it
+  await expandModuleOf('Sharpening Amount');
+  await expectDetail('40', '25');
+
+  // 0 is an edit, which is still there after another photo, which starts at 0.
+  await enter('Sharpening Amount', '0');
+  await expect.poll(async () => (await sidecarOf('patches.dng').catch(() => null))?.developSettings.sharpeningAmount).toBe(0);
+  await openFile(fixture('opaque.jpg'));
+  await expectDetail('0', '0');
+  await openFile(inFolder('patches.dng'));
+  await expectDetail('0', '25');
+});
+
+test('a raw is sharpened without Detail in Main too, and Before shows it so', async () => {
+  // Fine stripes, whose contrast Sharpening raises.
+  const file = await writeDng('stripes.dng', { width: 400, height: 300, ...rawLevels }, (x) => sensorValues(x % 8 < 4 ? [100, 100, 100] : [140, 140, 140]));
+  await openFile(file);
+  await exportTo(inFolder('with.png'));
+  const withDetail = await readImage(inFolder('with.png'));
+
+  await removeButton('Detail').click();
+  await exportTo(inFolder('without.png'));
+  expect(await (await readImage(inFolder('without.png'))).differenceFrom(withDetail)).toBe(0);
+
+  await expandModuleOf('Sharpening Amount');
+  const sharpened = await rowRuns(-50, 50);
+  await enter('Sharpening Amount', '0');
+  await expect.poll(() => rowRuns(-50, 50)).not.toEqual(sharpened);
+  await exportTo(inFolder('soft.png'));
+  expect(await (await readImage(inFolder('soft.png'))).differenceFrom(withDetail)).toBeGreaterThan(3);
+  await beforeButton().click();
+  await expect.poll(() => rowRuns(-50, 50)).toEqual(sharpened);
+});
+
+test('a raw that cannot be read says why and keeps the current Document', async () => {
+  await recordErrorBoxes();
+  await openFile(fixture('opaque.jpg'));
+  await enter('Exposure', '1');
+  const jpegXl = "it's a DNG compressed with JPEG XL, which Magenta can't read yet.";
+  const layout = "its camera's sensor layout isn't supported.";
+  const refused = [
+    [{ tags: { 259: [SHORT, [52546]] } }, [0, 0, 0], jpegXl],
+    [{ tags: { 259: [SHORT, [52546]], 271: [ASCII, 'Apple'] } }, [0, 0, 0], `${jpegXl} On iPhone, set Settings → Camera → Formats → Pro Default to JPEG Lossless.`],
+    [{ cfa: [0, 1, 1, 2] }, [0], layout],
+    [{ tags: { 50721: null } }, [0, 0, 0], "Magenta doesn't know this camera's colours yet. Converting it to DNG with Adobe DNG Converter may help."],
+    [{ tags: { 273: [LONG, [1e6]] } }, [0, 0, 0], undefined], // its strip is past the end of the file
+  ];
+  for (const [i, [options, pixel]] of refused.entries()) {
+    await stubOpenDialog(await writeDng(`${i}.dng`, { width: 64, height: 64, ...options }, () => pixel));
+    await clickFileOpen();
+    await expect.poll(async () => (await errorBoxes()).length).toBe(i + 1);
+  }
+
+  expect(await errorBoxes()).toEqual(refused.map(([, , reason], i) => openFailedError(`${i}.dng`, reason)));
+  await expect(openingNote()).toBeEmpty();
+  await expect(page).toHaveTitle('opaque.jpg — Magenta');
+  await expect(exposureBox()).toHaveValue('+1.00');
+  const [r, , b] = await canvasPixel(-100, 0); // still opaque.jpg's orange half
+  expect(r).toBeGreaterThan(200);
+  expect(b).toBeLessThan(100);
 });
 
 // Copies a fixture into this test's folder, for tests that could damage it or look for files next to it.

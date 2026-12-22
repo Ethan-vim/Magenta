@@ -17,5 +17,14 @@ A free opensource ez to use photo editor.
    ```bash
    npm start
    ```
+## Raw photos
+Magenta reads raw photos with [LibRaw](https://www.libraw.org), used under the GNU LGPL 2.1. Its licence, and those of the zlib and Independent JPEG Group code inside it, are in [LICENSES.txt](/src/renderer/vendor/LICENSES.txt).
+
+LibRaw comes already built, in `src/renderer/vendor/`. Rebuild it only to move to a newer LibRaw or to change `scripts/libraw/wrapper.cpp`, on a Mac or Linux with Git and Python 3. The script downloads its tools (1.7 GB) into the folder you give it, which you can delete afterwards:
+```bash
+scripts/libraw/build.sh ~/libraw-build
+```
+To move to a newer LibRaw, first change `LIBRAW_COMMIT` in that script. Then run `npm test` and commit the rebuilt files.
+
 ## Contributions
 See [CONTRIBUTING.md](/CONTRIBUTING.md) for details

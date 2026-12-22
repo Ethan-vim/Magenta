@@ -1,9 +1,10 @@
-// Writes TIFF files and ICC profiles for the tests. Written from the TIFF 6.0 and ICC specs, apart from
+// Writes TIFF files, ICC profiles and DNG raws for the tests. Written from the TIFF 6.0, ICC and DNG specs, apart from
 // src/renderer/tiff.js, so the two can check each other.
 const zlib = require('node:zlib');
 
-const SHORT = 3, LONG = 4, UNDEFINED = 7;
-const SIZES = { [SHORT]: 2, [LONG]: 4, [UNDEFINED]: 1 };
+const BYTE = 1, ASCII = 2, SHORT = 3, LONG = 4, RATIONAL = 5, UNDEFINED = 7, SRATIONAL = 10;
+const SIZES = { [BYTE]: 1, [ASCII]: 1, [SHORT]: 2, [LONG]: 4, [RATIONAL]: 4, [UNDEFINED]: 1, [SRATIONAL]: 4 };
+const DENOMINATOR = 10000; // of every fraction
 const COMPRESSIONS = {
   none: { tag: 1, pack: (bytes) => bytes },
   lzw: { tag: 5, pack: packLzw },
@@ -15,11 +16,12 @@ const COMPRESSIONS = {
  * A `width` × `height` TIFF whose pixel at (x, y) is `pixelAt(x, y)`, an array of its samples as whole numbers of `bits`.
  * It's in tiles of `tile` ([w, h]), or else in strips of `rowsPerStrip`. `extraSamples` says what each sample after the
  * colours is: 1 for alpha that the colours are already multiplied by, 2 for alpha they aren't. `tags` adds tags, or
- * replaces what this writes, as { [tag]: [type, values] }, or null to leave one out.
+ * replaces what this writes, as { [tag]: [type, values] }, or null to leave one out. ASCII's values are a string, and
+ * LONG's can be the tags of another directory, which the tag then points to. `packed` is stored as the only strip as it is.
  */
 function buildTiff(options, pixelAt) {
   const { width, height, bits = 8, compression = 'none', predictor = false, tile, rowsPerStrip = height } = options;
-  const { planar = false, littleEndian = true, orientation, extraSamples = [], icc, tags = {} } = options;
+  const { planar = false, littleEndian = true, orientation, extraSamples = [], icc, tags = {}, packed } = options;
   const samples = pixelAt(0, 0).length;
   const [blockWidth, blockHeight] = tile ?? [width, rowsPerStrip];
 
@@ -45,8 +47,8 @@ function buildTiff(options, pixelAt) {
     return bytes;
   }
 
-  const blocks = [];
-  for (const plane of planar ? pixelAt(0, 0).keys() : [null]) {
+  const blocks = packed ? [packed] : [];
+  for (const plane of packed ? [] : planar ? pixelAt(0, 0).keys() : [null]) {
     for (let top = 0; top < height; top += blockHeight) {
       for (let left = 0; left < width; left += blockWidth) blocks.push(block(left, top, plane));
     }
@@ -79,14 +81,89 @@ function buildTiff(options, pixelAt) {
     ...(icc && { 34675: [UNDEFINED, [...icc]] }),
     ...tags,
   };
-  // An object's whole-number keys come in ascending order, as a directory's tags have to.
-  const directory = Object.entries(entries).filter(([, entry]) => entry).map(([tag, [type, values]]) => {
-    const value = numbers(values, SIZES[type]);
-    const inEntry = value.length <= 4 ? Buffer.concat([value, Buffer.alloc(4 - value.length)]) : numbers([store(value)], 4);
-    return Buffer.concat([numbers([Number(tag), type], 2), numbers([values.length], 4), inEntry]);
-  });
-  const header = Buffer.concat([Buffer.from(littleEndian ? 'II' : 'MM'), numbers([42], 2), numbers([end], 4)]);
-  return Buffer.concat([header, ...parts, numbers([directory.length], 2), ...directory, Buffer.alloc(4)]);
+  const storeDirectory = (entries) => {
+    // An object's whole-number keys come in ascending order, as a directory's tags have to.
+    const directory = Object.entries(entries).filter(([, entry]) => entry).map(([tag, [type, values]]) => {
+      if (type === ASCII) values = [...Buffer.from(`${values}\0`, 'latin1')];
+      else if (!Array.isArray(values)) values = [storeDirectory(values)];
+      const isFraction = type === RATIONAL || type === SRATIONAL;
+      const stored = isFraction ? values.flatMap((value) => [Math.round(value * DENOMINATOR) >>> 0, DENOMINATOR]) : values;
+      const value = numbers(stored, SIZES[type]);
+      const inEntry = value.length <= 4 ? Buffer.concat([value, Buffer.alloc(4 - value.length)]) : numbers([store(value)], 4);
+      return Buffer.concat([numbers([Number(tag), type], 2), numbers([values.length], 4), inEntry]);
+    });
+    return store(Buffer.concat([numbers([directory.length], 2), ...directory, Buffer.alloc(4)]));
+  };
+  const start = storeDirectory(entries);
+  const header = Buffer.concat([Buffer.from(littleEndian ? 'II' : 'MM'), numbers([42], 2), numbers([start], 4)]);
+  return Buffer.concat([header, ...parts]);
+}
+
+/**
+ * The colours of the camera that buildDng() writes raws of: `matrix` is its ColorMatrix1, from XYZ to what its sensor
+ * records, for D65 light, and `neutral` its AsShotNeutral, what the sensor recorded of a grey as a fraction of white.
+ */
+const CAMERA = { matrix: [0.7, -0.2, -0.05, -0.45, 1.25, 0.22, -0.08, 0.2, 0.6], neutral: [0.5, 1, 0.625] };
+
+/** What the sensor of CAMERA records of a linear sRGB `colour`, from 0 to 1, in the light that its As Shot is right for. */
+function recorded(colour) {
+  const { matrix, neutral } = CAMERA;
+  const srgbToXyz = [0.4124564, 0.3575761, 0.1804375, 0.2126729, 0.7151522, 0.072175, 0.0193339, 0.119192, 0.9503041];
+  const response = ([r, g, b]) => {
+    const xyz = [0, 3, 6].map((row) => srgbToXyz[row] * r + srgbToXyz[row + 1] * g + srgbToXyz[row + 2] * b);
+    return [0, 3, 6].map((row) => matrix[row] * xyz[0] + matrix[row + 1] * xyz[1] + matrix[row + 2] * xyz[2]);
+  };
+  const white = response([1, 1, 1]);
+  return response(colour).map((value, c) => (value / white[c]) * neutral[c]);
+}
+
+/**
+ * A DNG raw of 16 bits whose visible area is `width` × `height`, with the sensor value or values `pixelAt(x, y)` there: 3
+ * for a linear raw, 1 for a monochrome one, or for a Bayer one if there is a `cfa`, its CFAPattern. `margins` ([top, left,
+ * bottom, right]) are around it. `black` has the levels of a `blackRepeat` ([rows, columns]) pattern. `tags` is buildTiff()'s.
+ */
+function buildDng(options, pixelAt) {
+  const { width, height, margins = [0, 0, 0, 0], black = [0], blackRepeat, white = 65535, cfa, tags = {}, ...rest } = options;
+  const [top, left, bottom, right] = margins;
+  const isVisible = (x, y) => x >= 0 && y >= 0 && x < width && y < height;
+  const masked = pixelAt(0, 0).map(() => 54321);
+  const isColour = cfa || masked.length === 3;
+  const size = { width: left + width + right, height: top + height + bottom };
+  const dngTags = {
+    262: [SHORT, [cfa ? 32803 : 34892]], // PhotometricInterpretation: CFA or LinearRaw
+    271: [ASCII, 'Magenta Cameras'], // Make
+    272: [ASCII, 'M1'], // Model
+    33421: cfa && [SHORT, [2, 2]], // CFARepeatPatternDim
+    33422: cfa && [BYTE, cfa], // CFAPattern
+    34665: [LONG, { // the EXIF directory
+      33434: [RATIONAL, [1 / 250]], // ExposureTime
+      33437: [RATIONAL, [2.8]], // FNumber
+      34855: [SHORT, [400]], // ISO
+      36867: [ASCII, '2026:03:29 02:30:00'], // DateTimeOriginal
+      37386: [RATIONAL, [35]], // FocalLength
+      42036: [ASCII, 'Nifty Thirty-Five'], // LensModel
+    }],
+    34853: [LONG, { // the GPS directory: latitude, longitude, altitude below sea level
+      1: [ASCII, 'S'],
+      2: [RATIONAL, [33, 51, 30]],
+      3: [ASCII, 'E'],
+      4: [RATIONAL, [151, 12, 36]],
+      5: [BYTE, [1]],
+      6: [RATIONAL, [12.5]],
+    }],
+    50706: [BYTE, [1, 4, 0, 0]], // DNGVersion
+    50708: [ASCII, 'Magenta M1'], // UniqueCameraModel
+    50713: blackRepeat && [SHORT, blackRepeat], // BlackLevelRepeatDim
+    50714: [LONG, black], // BlackLevel
+    50717: [LONG, new Array(masked.length).fill(white)], // WhiteLevel
+    50721: isColour && [SRATIONAL, CAMERA.matrix], // ColorMatrix1
+    50728: isColour && [RATIONAL, CAMERA.neutral], // AsShotNeutral
+    50778: isColour && [SHORT, [21]], // CalibrationIlluminant1: D65
+    50829: [LONG, [top, left, top + height, left + width]], // ActiveArea
+    ...tags,
+  };
+  const valueAt = (x, y) => (isVisible(x - left, y - top) ? pixelAt(x - left, y - top) : masked);
+  return buildTiff({ ...size, bits: 16, ...rest, tags: dngTags }, valueAt);
 }
 
 // The strings seen so far, by the code of all but their last byte and that byte.
@@ -188,4 +265,4 @@ function profile(colours, space, tags) {
   return file;
 }
 
-module.exports = { buildTiff, buildIcc, buildLookupIcc, PRIMARIES, SHORT, LONG };
+module.exports = { buildTiff, buildDng, CAMERA, recorded, buildIcc, buildLookupIcc, PRIMARIES, ASCII, SHORT, LONG, UNDEFINED };

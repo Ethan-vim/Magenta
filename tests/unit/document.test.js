@@ -60,7 +60,8 @@ test('a file that cannot be read shows an error and gives nothing', async (t) =>
 });
 
 test('the dialog offers photos, in lower and upper case, and is attached to the given window', async () => {
-  const photos = ['jpg', 'jpeg', 'png', 'webp', 'avif', 'jxl', 'tif', 'tiff'];
+  const raws = '3fr arw cr2 cr3 crw dcr dng erf fff iiq kdc mef mos mrw nef nrw orf pef raf raw rw2 rwl sr2 srf srw x3f'.split(' ');
+  const photos = ['jpg', 'jpeg', 'png', 'webp', 'avif', 'jxl', 'tif', 'tiff', ...raws];
   const calls = [];
   const documentFile = createDocumentFile({
     showOpenDialog: async (...args) => {
@@ -117,7 +118,14 @@ test('the error says why, unless the cause is not one we know', async (t) => {
   const { documentFile, choose, errors } = await setUp(t);
   const tooLarge = "the photo is larger than this computer's graphics card (GPU) can show. The limit is 16384 pixels per side.";
   const outOfMemory = "there isn't enough graphics memory (VRAM) to show this photo.";
+  const jpegXl = "it's a DNG compressed with JPEG XL, which Magenta can't read yet.";
+  const onIphone = ' On iPhone, set Settings → Camera → Formats → Pro Default to JPEG Lossless.';
+  const unknownColours = "Magenta doesn't know this camera's colours yet. Converting it to DNG with Adobe DNG Converter may help.";
   const causes = [
+    [{ reason: 'jpeg-xl-raw', isApple: false }, jpegXl],
+    [{ reason: 'jpeg-xl-raw', isApple: true }, jpegXl + onIphone],
+    [{ reason: 'raw-layout' }, "its camera's sensor layout isn't supported."],
+    [{ reason: 'raw-colours' }, unknownColours],
     [{ reason: 'too-large', limit: 16384 }, tooLarge],
     [{ reason: 'out-of-memory' }, outOfMemory],
     [{ reason: 'unsupported-tiff', kind: 'CMYK' }, "this kind of TIFF isn't supported (CMYK)."],
