@@ -1,10 +1,7 @@
 # Builds the Mac and Windows installers. Started by hand (Actions → Release → Run workflow); from main it also puts them in a
 # draft release for package.json's version, which nobody sees until someone publishes it.
 name: Release
-on:
-  workflow_dispatch:
-  push: # temporary, to try the builds before the button exists
-    branches: [feat/installers]
+on: workflow_dispatch
 
 permissions:
   contents: read
@@ -42,21 +39,6 @@ jobs:
       - if: runner.os == 'Windows'
         shell: pwsh
         run: iscc "/DVersion=$(node -p 'require("./package.json").version')" installer\windows.iss
-      - if: runner.os == 'Windows' # temporary: installs, starts and uninstalls it
-        shell: pwsh
-        run: |
-          $setup = Get-Item out/*-Setup.exe
-          $dir = "$env:RUNNER_TEMP\Magenta test"
-          $p = Start-Process $setup "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=`"$dir`" /LOG=install.log" -Wait -PassThru
-          "install exit $($p.ExitCode)"; Select-String -Path install.log -Pattern 'User privileges|Administrative install|64-bit install' | ForEach-Object Line
-          (Get-Item "$dir\Magenta.exe").VersionInfo | Format-List ProductName, ProductVersion, FileDescription, CompanyName
-          Get-ChildItem "$env:APPDATA\Microsoft\Windows\Start Menu\Programs" -Filter Magenta* | ForEach-Object FullName
-          Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' | Where-Object DisplayName -like 'Magenta*' | Format-List DisplayName, DisplayVersion, Publisher, InstallLocation
-          $app = Start-Process "$dir\Magenta.exe" -PassThru; Start-Sleep 12
-          "running: $(-not $app.HasExited), window: $((Get-Process -Id $app.Id).MainWindowTitle)"
-          Stop-Process -Name Magenta -Force; Start-Sleep 2
-          $u = Start-Process "$dir\unins000.exe" '/VERYSILENT /SUPPRESSMSGBOXES' -Wait -PassThru; Start-Sleep 3
-          "uninstall exit $($u.ExitCode), folder left: $(Test-Path $dir)"
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ runner.os }}
