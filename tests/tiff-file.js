@@ -105,6 +105,13 @@ function buildTiff(options, pixelAt) {
  */
 const CAMERA = { matrix: [0.7, -0.2, -0.05, -0.45, 1.25, 0.22, -0.08, 0.2, 0.6], neutral: [0.5, 1, 0.625] };
 
+/** What the sensor of CAMERA records of a grey in light whose white point is `white` ([x, y]), as an AsShotNeutral. */
+function neutralIn([x, y]) {
+  const xyz = [x / y, 1, (1 - x - y) / y];
+  const response = [0, 3, 6].map((row) => xyz.reduce((sum, value, c) => sum + CAMERA.matrix[row + c] * value, 0));
+  return response.map((value) => value / Math.max(...response));
+}
+
 /** What the sensor of CAMERA records of a linear sRGB `colour`, from 0 to 1, in the light that its As Shot is right for. */
 function recorded(colour) {
   const { matrix, neutral } = CAMERA;
@@ -265,4 +272,4 @@ function profile(colours, space, tags) {
   return file;
 }
 
-module.exports = { buildTiff, buildDng, CAMERA, recorded, buildIcc, buildLookupIcc, PRIMARIES, ASCII, SHORT, LONG, UNDEFINED };
+module.exports = { buildTiff, buildDng, CAMERA, neutralIn, recorded, buildIcc, buildLookupIcc, PRIMARIES, ASCII, SHORT, LONG, RATIONAL, SRATIONAL, UNDEFINED };

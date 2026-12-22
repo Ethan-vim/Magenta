@@ -11,7 +11,7 @@
   --text-muted: #b0b0b0;
   --checker-light: var(--border);
   --checker-dark: var(--inspector-bg);
-  --track-temp: linear-gradient(to right, #4a6a94, #a08c48);
+  --track-temp: linear-gradient(to right, #4a6a94, #a87c3c);
   --track-tint: linear-gradient(to right, #4f8554, #8f5590);
   --track-saturation: linear-gradient(to right, #5a5a5a, #a85a50);
   /* Added together where they overlap, so all three make a grey. */
@@ -731,7 +731,7 @@ kbd {
 
 .adjustment {
   display: grid;
-  grid-template-columns: 64px 1fr 32px;
+  grid-template-columns: 64px 1fr 44px;
   align-items: center;
   gap: 8px;
   font-size: 11px;

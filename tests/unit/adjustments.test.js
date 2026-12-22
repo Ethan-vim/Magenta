@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { ADJUSTMENTS, defaultDevelopSettings, clamp, format, parse } = require('../../src/renderer/adjustments.js');
+const { ADJUSTMENTS, adjustmentsFor, defaultDevelopSettings, clamp, format, fromSlider, parse, toSlider } = require('../../src/renderer/adjustments.js');
 
 const adjustment = (key) => ADJUSTMENTS.find((candidate) => candidate.key === key);
 const exposure = adjustment('exposure');
@@ -99,4 +99,29 @@ test('clamp keeps Exposure within five stops either way', () => {
   assert.equal(clamp(exposure, 99900), 500);
   assert.equal(clamp(exposure, -501), -500);
   assert.equal(clamp(exposure, 125), 125);
+});
+
+test("a raw's Temp is unsigned whole Kelvin and its Tint reaches 150 either way, and other photos keep today's", () => {
+  const [temp, tint, ...rest] = adjustmentsFor({ camera: {} });
+  assert.equal(format(temp, 5200), '5200\u202fK');
+  for (const text of ['5200', '5200\u202fK', ' 5200 K ', '5200k']) assert.equal(parse(temp, text), 5200, text);
+  for (const text of ['K', '5200 K K', '5200 C']) assert.equal(parse(temp, text), null, text);
+  assert.equal(parse(tint, '12 K'), null);
+  assert.equal(clamp(temp, 60000), 50000);
+  assert.equal(clamp(temp, 0), 2000);
+  assert.equal(format(tint, 12), '+12');
+  assert.equal(clamp(tint, 999), 150);
+  assert.equal(clamp(tint, -999), -150);
+  assert.deepEqual(rest, ADJUSTMENTS.slice(2));
+  for (const photo of [undefined, null, { width: 400, height: 300 }]) assert.deepEqual(adjustmentsFor(photo), ADJUSTMENTS);
+});
+
+test("a raw's Temp slider is spaced in mireds, and every other one evenly", () => {
+  const [temp] = adjustmentsFor({ camera: {} });
+  const [start, end] = [toSlider(temp, 2000), toSlider(temp, 50000)];
+  const along = (value) => (toSlider(temp, value) - start) / (end - start);
+  assert.deepEqual([along(2000), along(50000)], [0, 1]);
+  assert.ok(Math.abs(along(10000) - 0.833) < 0.001);
+  for (const value of [2000, 2001, 5200, 9999, 49999, 50000]) assert.equal(fromSlider(temp, toSlider(temp, value)), value);
+  assert.deepEqual([toSlider(exposure, -125), fromSlider(exposure, -125)], [-125, -125]);
 });

@@ -1,5 +1,5 @@
 // What a Sidecar holds: JSON with a format version, the Develop settings and the Crop. src/main/sidecar.js keeps the file.
-import { ADJUSTMENTS, clamp, defaultDevelopSettings } from './adjustments.js';
+import { adjustmentsFor, clamp, defaultDevelopSettings } from './adjustments.js';
 import { STRAIGHTEN, fitted, isWhole, surrounding, wholePhoto } from './crop.js';
 import { CURVES } from './tone-curve.js';
 
@@ -9,9 +9,14 @@ const VERSION = 2;
 /**
  * The text of a Sidecar with these Develop settings, and this Crop of `photo`. Without a Crop it's version 1, which a
  * Magenta from before the Crop can still read. With one it's version 2, or that Magenta would open the photo uncropped
- * and drop the Crop at its next save.
+ * and drop the Crop at its next save. A raw's Temp or Tint at As Shot is left out, so that it follows an As Shot that a later
+ * Magenta reads better.
  */
 export function sidecarText(developSettings, crop, photo) {
+  if (photo.camera) {
+    developSettings = { ...developSettings };
+    for (const key of ['temp', 'tint']) if (developSettings[key] === photo.defaults[key]) delete developSettings[key];
+  }
   const edits = isWhole(crop, photo) ? { version: 1, developSettings } : { version: VERSION, developSettings, crop };
   return JSON.stringify(edits, null, 2);
 }
@@ -42,7 +47,7 @@ export function readSidecar(text, photo) {
   if (![1, VERSION].includes(saved?.version) || typeof values !== 'object' || values === null || Array.isArray(values)) {
     return { developSettings, crop, problem: 'damaged' };
   }
-  for (const adjustment of ADJUSTMENTS) {
+  for (const adjustment of adjustmentsFor(photo)) {
     const value = values[adjustment.key];
     if (typeof value === 'number') developSettings[adjustment.key] = Math.round(clamp(adjustment, value));
   }

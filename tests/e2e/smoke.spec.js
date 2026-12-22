@@ -3,7 +3,7 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const { buildExif, jpegWithExif, pngWithExif } = require('../exif-block.js');
-const { buildTiff, buildDng, recorded, buildIcc, PRIMARIES, ASCII, SHORT, LONG } = require('../tiff-file.js');
+const { buildTiff, buildDng, neutralIn, recorded, buildIcc, PRIMARIES, ASCII, SHORT, LONG, RATIONAL } = require('../tiff-file.js');
 
 const fixture = (name) => path.join(__dirname, '..', 'fixtures', name);
 
@@ -2317,20 +2317,23 @@ async function writeTiff(name, options, pixelAt) {
 }
 
 // The page's own decoder and pipeline: the RGBA levels of `file` exported to PNG, 4 per pixel, with `changes` to its defaults.
-const exportedLevels = (file, changes = {}, name = 'photo.tif') => page.evaluate(async ([base64, changes, name]) => {
+// Without `camera`, a raw's Temp and Tint work as a Rendered photo's.
+const exportedLevels = (file, changes = {}, name = 'photo.tif', camera = true) => page.evaluate(async ([base64, changes, name, camera]) => {
   const { decode } = await import('./decode.js');
   const { createPipeline } = await import('./pipeline.js');
   const { defaultDevelopSettings } = await import('./adjustments.js');
   const { wholePhoto } = await import('./crop.js');
   globalThis.testPipeline ??= await createPipeline();
-  const photo = await testPipeline.load(await decode(Uint8Array.from(atob(base64), (c) => c.charCodeAt(0)), name));
+  const decoded = await decode(Uint8Array.from(atob(base64), (c) => c.charCodeAt(0)), name);
+  if (!camera) delete decoded.camera;
+  const photo = await testPipeline.load(decoded);
   const png = await testPipeline.export(photo, wholePhoto(photo), { ...defaultDevelopSettings(photo), ...changes }, 'image/png');
   photo.destroy();
   const bitmap = await createImageBitmap(new Blob([png]));
   const context = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d');
   context.drawImage(bitmap, 0, 0);
   return { width: bitmap.width, height: bitmap.height, levels: [...context.getImageData(0, 0, bitmap.width, bitmap.height).data] };
-}, [file.toString('base64'), changes, name]);
+}, [file.toString('base64'), changes, name, camera]);
 
 // Four patches, from the top left: a grey, white, a pure red and a dull blue.
 const tiffPatches = [[119, 119, 119], [255, 255, 255], [255, 0, 0], [60, 90, 140]];
@@ -2745,6 +2748,171 @@ test('a raw is sharpened without Detail in Main too, and Before shows it so', as
   expect(await (await readImage(inFolder('soft.png'))).differenceFrom(withDetail)).toBeGreaterThan(3);
   await beforeButton().click();
   await expect.poll(() => rowRuns(-50, 50)).toEqual(sharpened);
+});
+
+// A flat grey in D55 light, 5,500 K, which the camera's As Shot is right for.
+const D55_NEUTRAL = neutralIn([0.3324, 0.3474]);
+const d55Dng = [
+  { width: 400, height: 300, white: 60000, tags: { 50728: [RATIONAL, D55_NEUTRAL] } },
+  () => D55_NEUTRAL.map((value) => Math.round(value * toLinear(119) * 60000)),
+];
+const kelvin = (temp) => `${temp}\u202fK`;
+const expectWhiteBalance = async (temp, tint) => {
+  await expect(box('Temp')).toHaveValue(temp);
+  await expect(box('Tint')).toHaveValue(tint);
+};
+// Where along its track Temp's thumb is, from 0 to 1.
+const tempPlace = () => slider('Temp').evaluate(({ min, max, valueAsNumber }) => (valueAsNumber - min) / (max - min));
+
+test('a raw starts at its As Shot Temp and Tint, which turn it blue or amber, and green or magenta', async () => {
+  await openFile(await writeDng('d55.dng', ...d55Dng));
+  await expectWhiteBalance(kelvin(5502), '+10');
+  const asShot = await greyPatch();
+  expectClose(asShot, [119, 119, 119, 255], 1);
+
+  await enter('Temp', '4000');
+  const [coolR, , coolB] = await greyPatch();
+  expect(coolB).toBeGreaterThan(coolR + 15);
+  await enter('Temp', '9000');
+  const [warmR, , warmB] = await greyPatch();
+  expect(warmR).toBeGreaterThan(warmB + 15);
+  await enter('Temp', '5502');
+  expect(await greyPatch()).toEqual(asShot);
+  await enter('Tint', '+60');
+  const [magentaR, magentaG, magentaB] = await greyPatch();
+  expect(magentaG).toBeLessThan(Math.min(magentaR, magentaB) - 10);
+  await enter('Tint', '-60');
+  const [greenR, greenG, greenB] = await greyPatch();
+  expect(greenG).toBeGreaterThan(Math.max(greenR, greenB) + 10);
+
+  // Every way back: a double-click, Before, and the Module's removal.
+  await slider('Tint').dblclick({ position: { x: 20, y: 8 } });
+  await enter('Temp', '3000');
+  await slider('Temp').dblclick({ position: { x: 20, y: 8 } });
+  await expectWhiteBalance(kelvin(5502), '+10');
+  expect(await greyPatch()).toEqual(asShot);
+  await enter('Temp', '3000');
+  await expect.poll(greyPatch).not.toEqual(asShot);
+  await beforeButton().click();
+  await expect.poll(greyPatch).toEqual(asShot);
+  await removeButton('Basic').click();
+  await expandModuleOf('Temp');
+  await expectWhiteBalance(kelvin(5502), '+10');
+  await expect.poll(greyPatch).toEqual(asShot);
+});
+
+test("a raw's Temp takes typed Kelvin, steps by 50 or 500, is spaced in mireds, and a drag is one Step", async () => {
+  await openFile(await writeDng('d55.dng', ...d55Dng));
+  for (const [text, shown, place] of [['5200', '5200', 0.641], ['60000', '50000', 1], ['0', '2000', 0], ['10000', '10000', 0.833]]) {
+    await enter('Temp', text);
+    await expect(box('Temp')).toHaveValue(kelvin(shown));
+    expect(await tempPlace()).toBeCloseTo(place, 2);
+  }
+  await enter('Tint', '999');
+  await expect(box('Tint')).toHaveValue('+150');
+  await enter('Tint', '20');
+  await enter('Temp', '5200');
+  for (const target of [box, slider]) {
+    for (const [label, key, shown] of [
+      ['Temp', 'ArrowUp', kelvin(5250)], ['Temp', 'Shift+ArrowUp', kelvin(5750)], ['Temp', 'Shift+ArrowDown', kelvin(5250)], ['Temp', 'ArrowDown', kelvin(5200)],
+      ['Tint', 'ArrowUp', '+21'], ['Tint', 'Shift+ArrowUp', '+31'], ['Tint', 'Shift+ArrowDown', '+21'], ['Tint', 'ArrowDown', '+20'],
+    ]) {
+      await target(label).press(key);
+      await expect(box(label)).toHaveValue(shown);
+    }
+  }
+  await slider('Temp').press('ArrowRight');
+  await slider('Temp').press('Shift+ArrowLeft');
+  await expect(box('Temp')).toHaveValue(kelvin(4750));
+  await expect(slider('Temp')).toHaveAttribute('aria-valuetext', kelvin(4750));
+
+  const { x, y, width, height } = await slider('Temp').boundingBox();
+  await page.mouse.move(x + width * 0.5, y + height / 2);
+  await page.mouse.down();
+  await page.mouse.move(x + width * 0.7, y + height / 2, { steps: 3 });
+  await page.mouse.move(x + width * 0.9, y + height / 2, { steps: 3 });
+  await page.mouse.up();
+  const dragged = await box('Temp').inputValue();
+  expect(dragged).toMatch(/^1\d{4}\u202fK$/);
+  await undoButton().click();
+  await expect(box('Temp')).toHaveValue(kelvin(4750));
+  await redoButton().click();
+  await expect(box('Temp')).toHaveValue(dragged);
+
+  await undoButton().click();
+  await slider('Temp').focus();
+  for (let i = 0; i < 4; i++) await page.keyboard.down('ArrowUp'); // held: all but the first are repeats
+  await page.keyboard.up('ArrowUp');
+  await expect(box('Temp')).toHaveValue(kelvin(4950));
+  await undoButton().click();
+  await expect(box('Temp')).toHaveValue(kelvin(4750));
+});
+
+test('Temp and Tint change their ranges and spacing as a raw, a monochrome raw and a Rendered photo replace each other', async () => {
+  await openFile(await writeDng('d55.dng', ...d55Dng));
+  const grey = await writeDng('grey.dng', { width: 400, height: 300 }, () => [20000]);
+  for (const other of [fixture('opaque.jpg'), grey]) {
+    await openFile(other);
+    await expectWhiteBalance('0', '0');
+    expect(await tempPlace()).toBe(0.5);
+    for (const label of ['Temp', 'Tint']) {
+      for (const [text, shown] of [['999', '+100'], ['-999', '-100'], ['25', '+25']]) {
+        await enter(label, text);
+        await expect(box(label)).toHaveValue(shown);
+        await expect(slider(label)).toHaveValue(String(Number(shown)));
+      }
+    }
+    await box('Temp').press('ArrowUp');
+    await expect(box('Temp')).toHaveValue('+26');
+
+    await openFile(inFolder('d55.dng'));
+    await expectWhiteBalance(kelvin(5502), '+10');
+    expect(await tempPlace()).toBeCloseTo((500 - 1e6 / 5502) / 480, 3);
+  }
+});
+
+test("a raw's Sidecar keeps Kelvin but leaves out As Shot, reads back, and is clamped to a raw's range", async () => {
+  const file = await writeDng('d55.dng', ...d55Dng);
+  const savedSettings = async () => (await sidecarOf('d55.dng').catch(() => null))?.developSettings;
+  await openFile(file);
+  await enter('Temp', '7200');
+  await expect.poll(async () => (await savedSettings())?.temp).toBe(7200);
+  expect(await savedSettings()).not.toHaveProperty('tint');
+  await openFile(fixture('opaque.jpg'));
+  await openFile(file);
+  await expectWhiteBalance(kelvin(7200), '+10');
+
+  await enter('Exposure', '1');
+  await slider('Temp').dblclick({ position: { x: 20, y: 8 } });
+  await expect.poll(async () => 'temp' in ((await savedSettings()) ?? { temp: 0 })).toBe(false);
+  await openFile(fixture('opaque.jpg'));
+  await writeSidecar('d55.dng', { temp: 0, tint: 400 });
+  await openFile(file);
+  await expectWhiteBalance(kelvin(2000), '+150');
+});
+
+test('at As Shot every Adjustment, Dehaze included, gives the pixels it gave before raws had Kelvin', async () => {
+  // Smooth colours with some noise, from black to past white.
+  const file = buildDng({ width: 64, height: 48, ...rawLevels }, (x, y) =>
+    sensorValues([x * 4, y * 5, 250 - x * 2 - y].map((level, c) => level + ((x * 7 + y * 13 + c * 5) % 11))).map((value) => Math.min(value, 16000)));
+  const changes = {
+    exposure: 30, contrast: 25, highlights: -40, shadows: 50, whites: 20, blacks: -15, vibrance: 40, saturation: -20, texture: 20, clarity: 30, dehaze: 50,
+    sharpeningAmount: 60, sharpeningRadius: 15, noiseReductionLuminance: 40, noiseReductionColor: 40, vignetteAmount: -30, grainAmount: 20,
+  };
+  for (const settings of [{}, { dehaze: 100 }, { dehaze: -60 }, changes]) {
+    const now = await exportedLevels(file, settings, 'photo.dng');
+    const before = await exportedLevels(file, { ...settings, temp: 0, tint: 0 }, 'photo.dng', false);
+    expect(now.levels.findIndex((level, i) => level !== before.levels[i])).toBe(-1);
+  }
+});
+
+test("Dehaze takes the haze to have a raw's new white balance too, so a flat haze keeps its colour", async () => {
+  const file = buildDng(...d55Dng);
+  const warm = { ...undetailed, temp: 8000, tint: 30 };
+  const { levels: plain } = await exportedLevels(file, warm, 'photo.dng');
+  const { levels: dehazed } = await exportedLevels(file, { ...warm, dehaze: 100 }, 'photo.dng');
+  expect(plain[0]).toBeGreaterThan(plain[2] + 15);
+  expectClose(dehazed.slice(0, 4), plain.slice(0, 4), 1);
 });
 
 test('a raw that cannot be read says why and keeps the current Document', async () => {
