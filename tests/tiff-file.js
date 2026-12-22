@@ -108,6 +108,13 @@ const CAMERA = { matrix: [0.7, -0.2, -0.05, -0.45, 1.25, 0.22, -0.08, 0.2, 0.6],
 /** The colours of Fujifilm's X-Trans filter as a CFAPattern, 6 × 6: 0 red, 1 green, 2 blue. */
 const X_TRANS = [...'110112112110201021112110110112021201'].map(Number);
 
+/** What the sensor of CAMERA records of a grey in light whose white point is `white` ([x, y]), as an AsShotNeutral. */
+function neutralIn([x, y]) {
+  const xyz = [x / y, 1, (1 - x - y) / y];
+  const response = [0, 3, 6].map((row) => xyz.reduce((sum, value, c) => sum + CAMERA.matrix[row + c] * value, 0));
+  return response.map((value) => value / Math.max(...response));
+}
+
 /** What the sensor of CAMERA records of a linear sRGB `colour`, from 0 to 1, in the light that its As Shot is right for. */
 function recorded(colour) {
   const { matrix, neutral } = CAMERA;
@@ -188,6 +195,27 @@ function buildDng(options, pixelAt) {
   };
   const valueAt = (x, y) => (isVisible(x - left, y - top) ? pixelAt(x - left, y - top) : masked);
   return buildTiff({ ...size, bits: 16, ...rest, tags: dngTags }, valueAt);
+}
+
+/**
+ * An opcode list, as the values of a DNG's OpcodeList2 or OpcodeList3 tag. Each of `opcodes` is a GainMap's settings, or
+ * { id, bytes } for another opcode. A GainMap has the `gains` of its `points` ([rows, columns]), of its `mapPlanes` for each
+ * in turn. `spacing` and `origin` are fractions of the photo's [height, width]. It covers `area` ([top, left, bottom, right]).
+ */
+function buildOpcodes(opcodes) {
+  const uint32s = (values) => Buffer.concat(values.map(uint32));
+  const gainMap = ({ area, plane = 0, planes = 1, pitch = [1, 1], points, spacing = [1, 1], origin = [0, 0], mapPlanes = 1, gains }) => {
+    const doubles = Buffer.alloc(32);
+    [...spacing, ...origin].forEach((value, i) => doubles.writeDoubleBE(value, i * 8));
+    const floats = Buffer.alloc(gains.length * 4);
+    gains.forEach((gain, i) => floats.writeFloatBE(gain, i * 4));
+    return Buffer.concat([uint32s([...area, plane, planes, ...pitch, ...points]), doubles, uint32(mapPlanes), floats]);
+  };
+  const stored = opcodes.map(({ id = 9, bytes, ...settings }) => {
+    bytes ??= gainMap(settings);
+    return Buffer.concat([uint32s([id, 0x01030000, 0, bytes.length]), bytes]); // its version, 1.3, and no flags: not optional
+  });
+  return [...Buffer.concat([uint32(opcodes.length), ...stored])];
 }
 
 // The strings seen so far, by the code of all but their last byte and that byte.
@@ -289,4 +317,4 @@ function profile(colours, space, tags) {
   return file;
 }
 
-module.exports = { buildTiff, buildDng, CAMERA, X_TRANS, DETAILS, DETAILS_TAGS, recorded, buildIcc, buildLookupIcc, PRIMARIES, BYTE, ASCII, SHORT, LONG, RATIONAL, UNDEFINED };
+module.exports = { buildTiff, buildDng, buildOpcodes, CAMERA, X_TRANS, neutralIn, SRATIONAL, DETAILS, DETAILS_TAGS, recorded, buildIcc, buildLookupIcc, PRIMARIES, BYTE, ASCII, SHORT, LONG, RATIONAL, UNDEFINED };

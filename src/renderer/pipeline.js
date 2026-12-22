@@ -4,6 +4,7 @@ import { ADJUSTMENTS } from './adjustments.js';
 import { toPhoto, turned } from './crop.js';
 import { decodeSrgb } from './tiff.js';
 import { CURVE_TABLE_SIZE, CURVES, curvesTable, isStraight } from './tone-curve.js';
+import { whiteBalance } from './white-balance.js';
 
 const PHOTO_FORMAT = 'rgba8unorm-srgb'; // of the photos that the browser decodes
 const FLOAT_PHOTO_FORMAT = 'rgba16float'; // of the others, linear
@@ -28,6 +29,7 @@ const SURROUNDINGS_RADIUS = 6.4;
 // Its sums of squares need more precision than ADR 0001's half floats have. Only kept while the photo opens.
 const SUMS_FORMAT = 'rgba32float';
 const SURROUNDINGS_FORMAT = 'rgba16float';
+const GAIN_MAP_WORDS = 18; // the size of demosaic.wgsl's GainMap, in 4 bytes
 const HALFWAY_FORMAT = 'rg16float'; // chooseBayerDirection's or estimateXTransGreens' output, only kept while the photo opens
 const DETAIL_FORMAT = 'rgba16float'; // the detail pre-pass's copies of the photo
 // The Histogram's 4 channels × 256 bins, each a 64-bit count in two 32-bit words, in pixels × 255.
@@ -46,6 +48,7 @@ const HISTOGRAM_TILE = 64; // the side of the square each workgroup counts
  * @property {GPUTexture} darkChannel how hazy Dehaze finds each area (see develop.wgsl)
  * @property {GPUBuffer} haze Dehaze's haze colour, as a uniform
  * @property {object} [defaults] the Develop settings that a Raw photo starts at instead of the usual ones
+ * @property {{ xyzToCamera: number[], cameraToSrgb: number[] }} [camera] the matrices of a Raw photo that has colours
  * @property {object} detail the kept copies of the detail pre-pass, `full` size and as `shown` (see detailed())
  * @property {() => void} destroy frees them all
  */
@@ -110,11 +113,11 @@ export async function createPipeline() {
   const readPixel = device.createComputePipeline({ layout: 'auto', compute: { module, entryPoint: 'readPixel' } });
 
   const sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear' });
-  // The Uniforms struct in develop.wgsl: the Canvas's 18 numbers (checker colours, visible part, origin, square size,
-  // Clipping overlay, sharp pixels), then one per Adjustment, then the photo's width and height, whether the Tone
-  // Curve is on and the Crop's 8, padded to a multiple of 16 bytes.
+  // The Uniforms struct in develop.wgsl: White balance's matrix as 12 numbers, then the Canvas's 18 (checker colours,
+  // visible part, origin, square size, Clipping overlay, sharp pixels), then one per Adjustment, then the photo's width and
+  // height, whether the Tone Curve is on and the Crop's 8, padded to a multiple of 16 bytes.
   const canvasUniformCount = 18;
-  const uniformsSize = Math.ceil((canvasUniformCount + ADJUSTMENTS.length + 11) / 4) * 16;
+  const uniformsSize = Math.ceil((12 + canvasUniformCount + ADJUSTMENTS.length + 11) / 4) * 16;
   const uniforms = device.createBuffer({ size: uniformsSize, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   // The Tone Curve's lookup texture (see curvesTable()), and the curves it was last baked from.
   const toneCurve = device.createTexture({
@@ -154,8 +157,29 @@ export async function createPipeline() {
     }
   }
 
+  // The two buffers of a raw's `gainMaps` in demosaic.wgsl. As a buffer can't be empty, no maps give one map of zeros, which
+  // is of neither list.
+  function gainMapBuffers(gainMaps) {
+    const structs = new Uint32Array(Math.max(gainMaps.length, 1) * GAIN_MAP_WORDS);
+    const floats = new Float32Array(structs.buffer);
+    const gains = new Float32Array(gainMaps.reduce((count, map) => count + map.gains.length, 0) || 1);
+    let first = 0;
+    gainMaps.forEach(({ list, topLeft, bottomRight, pitch, planes, points, start, step, mapPlanes, gains: own }, i) => {
+      structs.set([...topLeft, ...bottomRight, ...pitch, ...planes, ...points], i * GAIN_MAP_WORDS);
+      floats.set([...start, ...step], i * GAIN_MAP_WORDS + 10);
+      structs.set([mapPlanes, first, list], i * GAIN_MAP_WORDS + 14);
+      gains.set(own, first);
+      first += own.length;
+    });
+    return [structs, gains].map((values) => {
+      const buffer = device.createBuffer({ size: values.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+      device.queue.writeBuffer(buffer, 0, values);
+      return buffer;
+    });
+  }
+
   // Develops a raw, as readRaw() in raw.js gives it, into `target`, a float texture as big as its visible area.
-  function buildRaw({ layout, values, pattern, blackSize, black, white, multipliers }, target) {
+  function buildRaw({ layout, values, pattern, blackSize, black, white, multipliers, gainMaps }, target) {
     const usage = GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST;
     const samples = values.length / (target.width * target.height);
     const size = [target.width, target.height];
@@ -174,7 +198,12 @@ export async function createPipeline() {
     const levels = device.createBuffer({ size: uniform.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     device.queue.writeBuffer(levels, 0, uniform);
     const encoder = device.createCommandEncoder();
-    const extraEntries = [{ binding: 2, resource: { buffer: levels } }, { binding: 3, resource: blackLevels.createView() }];
+    const gainBuffers = gainMapBuffers(gainMaps);
+    const extraEntries = [
+      { binding: 2, resource: { buffer: levels } },
+      { binding: 3, resource: blackLevels.createView() },
+      ...gainBuffers.map((buffer, i) => ({ binding: 5 + i, resource: { buffer } })),
+    ];
     let halfway = null;
     if (layout === 'bayer' || layout === 'x-trans') {
       halfway = device.createTexture({ size, format: HALFWAY_FORMAT, usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT });
@@ -193,6 +222,7 @@ export async function createPipeline() {
     sensor.destroy();
     blackLevels.destroy();
     levels.destroy();
+    for (const buffer of gainBuffers) buffer.destroy();
   }
 
   // Makes the surroundings (see develop.wgsl) of a photo's `texture`, blurred over `scale` of its short side, keeping
@@ -253,7 +283,8 @@ export async function createPipeline() {
     const curveOn = !Object.values(curves).every(isStraight);
     const { width, height } = turned(photo, crop);
     const cropValues = [2 * crop.x - width, 2 * crop.y - height, crop.width, crop.height, ...toPhoto(crop)];
-    const values = [...canvasValues, ...adjustments, photo.width, photo.height, +curveOn, ...cropValues];
+    const balance = paddedRows(whiteBalance(photo, developSettings));
+    const values = [...balance, ...canvasValues, ...adjustments, photo.width, photo.height, +curveOn, ...cropValues];
     device.queue.writeBuffer(uniforms, 0, new Float32Array(values));
     // Baked only when a curve changes; the queue keeps each submission's table in order with the uniforms.
     const key = JSON.stringify(curves);
@@ -394,7 +425,7 @@ export async function createPipeline() {
      * @returns {Promise<Photo>}
      */
     async load(decoded) {
-      const { pixels, layout, matrix, orientation = 1, defaults } = decoded; // a bitmap has none of these, and is upright already
+      const { pixels, layout, matrix, orientation = 1, defaults, camera } = decoded; // a bitmap has none of these, and is upright already
       const storedSize = [decoded.width, decoded.height];
       const size = orientation >= 5 ? storedSize.toReversed() : storedSize; // turned a quarter
       const [width, height] = size;
@@ -414,10 +445,9 @@ export async function createPipeline() {
         else upload(original, pixels, 4);
         // The Finish struct in finish.wgsl. A matrix with nothing negative keeps every colour inside Rec.709, so there the
         // purest ones, on its edge, can stay as pure as in a PNG.
-        const rows = [0, 3, 6].flatMap((row) => [...matrix.slice(row, row + 3), 0]);
         const compress = matrix.some((value) => value < 0);
         finish = device.createBuffer({ size: 64, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
-        device.queue.writeBuffer(finish, 0, new Float32Array([...rows, orientation, +compress]));
+        device.queue.writeBuffer(finish, 0, new Float32Array([...paddedRows(matrix), orientation, +compress]));
       } else {
         device.queue.copyExternalImageToTexture({ source: decoded }, { texture: original }, storedSize);
         decoded.close();
@@ -462,6 +492,7 @@ export async function createPipeline() {
         darkChannel,
         haze,
         defaults,
+        camera,
         detail: {},
         destroy() {
           freeDetail(photo);
@@ -611,6 +642,11 @@ export function hazeColour(values, width, height, rowLength) {
     haziest++;
   }
   return sum.map((total) => total / haziest);
+}
+
+// A 3 × 3 matrix's rows as a uniform mat3x3f's columns, which are 4 numbers apart.
+function paddedRows(matrix) {
+  return [0, 3, 6].flatMap((row) => [...matrix.slice(row, row + 3), 0]);
 }
 
 // The linear-light [r, g, b] of a #rrggbb colour.

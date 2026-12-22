@@ -1,6 +1,7 @@
 // Renders the Document. Colours are linear light: the sRGB textures decode on read and encode on write.
 
 struct Uniforms {
+  whiteBalance: mat3x3f, // Temp's and Tint's effect (see white-balance.js): a row of the matrix in each column
   checkerLight: vec4f,
   checkerDark: vec4f,
   visible: vec4f, // the part of the photo on the Canvas: its top left (xy) and size (zw), in px from the Crop's corner
@@ -11,8 +12,8 @@ struct Uniforms {
   markHighlights: f32,
   sharp: f32, // 1 to show photo pixels as they are, as squares when enlarged, else 0 to blend them
   // The Develop settings, in the order of ADJUSTMENTS in adjustments.js.
-  temp: f32, // -100…100, cool to warm
-  tint: f32, // -100…100, green to magenta
+  temp: f32, // not used here, like tint: they're in whiteBalance
+  tint: f32,
   exposure: f32, // hundredths of a stop
   contrast: f32, // -100…100
   highlights: f32, // -100…100
@@ -374,12 +375,8 @@ fn developed(pixel: Pixel) -> vec3f {
   let original = photo.rgb / max(photo.a, 0.00001); // undo premultiply; fully transparent pixels stay black
   var colour = original;
 
-  // White balance, divided by the gains' own luminance so that greys keep their brightness.
-  // shortcut: approximate gains, upgrade to a chromatic-adaptation transform with real Kelvin values when RAW lands.
-  let temp = uniforms.temp / 100;
-  let tint = uniforms.tint / 100;
-  let gains = vec3f(1 + 0.25 * temp, 1, 1 - 0.25 * temp) * vec3f(1 + 0.1 * tint, 1 - 0.2 * tint, 1 + 0.1 * tint);
-  colour *= gains / luminance(gains);
+  // White balance. On a raw it can take a colour out of Rec.709, where a later step's pow() would fail.
+  colour = max(colour * uniforms.whiteBalance, vec3f(0));
 
   colour *= exp2(uniforms.exposure / 100);
 
@@ -394,7 +391,7 @@ fn developed(pixel: Pixel) -> vec3f {
   if (uniforms.dehaze != 0) {
     let amount = uniforms.dehaze / 100;
     let hazeBrightness = max(luminance(hazeColour.rgb), DARKEST);
-    let haze = hazeBrightness * gains / luminance(gains) * exp2(uniforms.exposure / 100);
+    let haze = max(vec3f(hazeBrightness) * uniforms.whiteBalance, vec3f(0)) * exp2(uniforms.exposure / 100);
     let haziness = min(darkChannelAt(uv, original) / hazeBrightness, 1);
     let spread = select(1 + DEHAZE_ADD * amount, 1 / (1 - DEHAZE_REMOVE * amount * haziness), amount > 0);
     colour = max(haze + (colour - haze) * spread, vec3f(0));

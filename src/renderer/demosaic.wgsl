@@ -1,7 +1,7 @@
 // Develops a Raw photo's sensor values, which pipeline.js runs once, as the photo opens, before finish.wgsl: black and white
-// levels, the As Shot white balance, clipped areas made white, and the two colours that each pixel of a Bayer or X-Trans
-// sensor didn't record. There's an entry point for each layout in raw.js, but three for Bayer and two for X-Trans, which run
-// in turn.
+// levels, a DNG's lens-shading maps, the As Shot white balance, clipped areas made white, and the two colours that each
+// pixel of a Bayer or X-Trans sensor didn't record. There's an entry point for each layout in raw.js, but three for Bayer and
+// two for X-Trans, which run in turn.
 // The vertex shader is develop.wgsl's.
 
 struct Raw {
@@ -22,15 +22,71 @@ fn levels(at: vec2u) -> vec4f {
   return (vec4f(textureLoad(sensor, at, 0)) - black) / (raw.white - black);
 }
 
+// A lens-shading map, as readGainMaps() in gain-maps.js gives it. Pairs are (down, across), or a first and an end.
+struct GainMap {
+  topLeft: vec2u,
+  bottomRight: vec2u,
+  pitch: vec2u,
+  planes: vec2u,
+  points: vec2u,
+  start: vec2f,
+  step: vec2f,
+  mapPlanes: u32,
+  first: u32, // where its own start in `gains`
+  list: u32,
+}
+
+@group(0) @binding(5) var<storage, read> gainMaps: array<GainMap>;
+@group(0) @binding(6) var<storage, read> gains: array<f32>;
+
+const SENSOR_LIST = 2; // of the maps for the sensor's values
+const COLOUR_LIST = 3; // of those for the three colours
+
+// The colours at `at` through the maps of `list`, each of which clips them, as the DNG specification has it.
+fn withGains(values: vec4f, at: vec2u, list: u32) -> vec4f {
+  let place = at.yx;
+  var gained = values;
+  for (var i = 0u; i < arrayLength(&gainMaps); i++) {
+    let map = gainMaps[i];
+    if (map.list != list || any(place < map.topLeft) || any(place >= map.bottomRight)) { continue; }
+    if (any((place - map.topLeft) % map.pitch != vec2u(0))) { continue; }
+    // Between the four points around it, or past the grid's edge, on that edge.
+    let last = map.points - 1;
+    let position = clamp(map.start + vec2f(place) * map.step, vec2f(0), vec2f(last));
+    let near = vec2u(position);
+    let far = min(near + 1, last);
+    let between = position - vec2f(near);
+    for (var plane = map.planes.x; plane < map.planes.y; plane++) {
+      let mapPlane = min(plane, map.mapPlanes - 1);
+      let above = mix(gainAt(map, near, mapPlane), gainAt(map, vec2u(near.x, far.y), mapPlane), between.y);
+      let below = mix(gainAt(map, vec2u(far.x, near.y), mapPlane), gainAt(map, far, mapPlane), between.y);
+      gained[plane] = min(gained[plane] * mix(above, below, between.x), 1);
+    }
+  }
+  return gained;
+}
+
+fn gainAt(map: GainMap, point: vec2u, plane: u32) -> f32 {
+  return gains[map.first + (point.x * map.points.y + point.y) * map.mapPlanes + plane];
+}
+
+// What the sensor recorded at `at`, corrected.
+fn sensorValues(at: vec2u) -> vec4f {
+  return withGains(levels(at), at, SENSOR_LIST);
+}
+
 @fragment
 fn developLinear(@builtin(position) position: vec4f) -> @location(0) vec4f {
   // Clipped after the multipliers, as a full pixel would else turn pink: its green has the smallest one.
-  return vec4f(min(levels(vec2u(position.xy)).rgb * raw.multipliers.rgb, vec3f(1)), 1);
+  let at = vec2u(position.xy);
+  return withGains(vec4f(min(sensorValues(at).rgb * raw.multipliers.rgb, vec3f(1)), 1), at, COLOUR_LIST);
 }
 
 @fragment
 fn developMonochrome(@builtin(position) position: vec4f) -> @location(0) vec4f {
-  return vec4f(vec3f(min(levels(vec2u(position.xy)).r, 1)), 1);
+  let at = vec2u(position.xy);
+  let grey = min(sensorValues(at).r, 1);
+  return vec4f(withGains(vec4f(grey), at, COLOUR_LIST).rrr, 1);
 }
 
 // Bayer sensors, after D. Menon, S. Andriani and G. Calvagno, "Demosaicing With Directional Filtering and a Posteriori
@@ -64,7 +120,7 @@ fn bayerColour(at: vec2i) -> u32 {
 // The pixel's own value, clipped after its multiplier, as in developLinear().
 fn bayerValue(position: vec2i) -> f32 {
   let at = mirrored(position, textureDimensions(sensor));
-  return min(levels(vec2u(at)).r * raw.multipliers[bayerPlace(at)], 1);
+  return min(sensorValues(vec2u(at)).r * raw.multipliers[bayerPlace(at)], 1);
 }
 
 // The mean of the greens beside it on either side, corrected by how its own colour curves there. Unlike in the paper, it
@@ -143,7 +199,8 @@ fn developBayer(@builtin(position) position: vec4f) -> @location(0) vec4f {
     let sameColour = 2 * ownDifference + difference(at - 2 * step) + difference(at + 2 * step);
     colour[2 - own] += (others - sameColour) / 4;
   }
-  return vec4f(min(colour, vec3f(1)), 1); // an estimate can pass a full pixel, beside a clipped area
+  // An estimate can pass a full pixel, beside a clipped area.
+  return withGains(vec4f(min(colour, vec3f(1)), 1), vec2u(at), COLOUR_LIST);
 }
 
 // Fujifilm X-Trans sensors, whose colours repeat every 6 × 6 pixels. More than half are green, and every red or blue pixel
@@ -163,7 +220,7 @@ fn xTransColour(at: vec2i) -> u32 {
 
 // The pixel's own value, clipped after its multiplier, as in developLinear().
 fn xTransValue(at: vec2i) -> f32 {
-  return min(levels(vec2u(at)).r * raw.multipliers[xTransColour(at)], 1);
+  return min(sensorValues(vec2u(at)).r * raw.multipliers[xTransColour(at)], 1);
 }
 
 // The closest green from a red or blue pixel towards `step`, and its weight: 1 over how far it is. That's 1 or 2 pixels, or
@@ -253,5 +310,6 @@ fn developXTrans(@builtin(position) position: vec4f) -> @location(0) vec4f {
   var colour = green + sums / weights;
   colour[1] = green;
   colour[xTransColour(at)] = xTransValue(at);
-  return vec4f(min(colour, vec3f(1)), 1); // an estimate can pass a full pixel, beside a clipped area
+  // An estimate can pass a full pixel, beside a clipped area.
+  return withGains(vec4f(min(colour, vec3f(1)), 1), vec2u(at), COLOUR_LIST);
 }
