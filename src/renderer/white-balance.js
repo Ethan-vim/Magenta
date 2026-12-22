@@ -7,6 +7,8 @@ const IDENTITY = [1, 0, 0, 0, 1, 0, 0, 0, 1];
 const TINT_SCALE = 3000;
 /** The least a camera records of a white, as a fraction of its strongest channel, as in the DNG SDK: a far Tint can go below 0. */
 const LEAST_RESPONSE = 0.001;
+/** From where a channel counts as clipped, linear: what rounds to level 255. */
+const CLIPPED = 0.9955;
 
 /**
  * Robertson's isotemperature lines (Wyszecki and Stiles, Color Science), which cross the Planckian locus: each one's mireds,
@@ -83,10 +85,39 @@ export function whiteBalance({ camera, defaults }, { temp, tint }) {
   return matrix.map((value) => value / brightness);
 }
 
+/**
+ * The Temp and Tint, in whole numbers within the ranges of `photo`, that make a patch of it neutral: `pixels`, each a
+ * premultiplied linear [red, green, blue, alpha] from before any Develop settings. Null if any channel of theirs is clipped,
+ * as its colour is lost. Neither of the two if they're all black or transparent, which has no colour to make neutral.
+ */
+export function pickedBalance(photo, pixels) {
+  const { camera, defaults } = photo;
+  const ownColours = camera ? inverse(camera.cameraToSrgb) : IDENTITY; // what the sensor clipped is a raw's own channels
+  const own = pixels.map((pixel) => transform(ownColours, pixel));
+  if (own.some((colour, i) => pixels[i][3] > 0 && colour.some((value) => value >= CLIPPED * pixels[i][3]))) return null;
+  const [r, g, b] = [0, 1, 2].map((c) => own.reduce((sum, colour) => sum + Math.max(colour[c], 0), 0));
+  if (r + g + b === 0) return {};
+  if (camera) {
+    const before = neutral(defaults.temp, defaults.tint, camera.xyzToCamera);
+    const response = toResponse([r, g, b].map((value, c) => value * before[c]));
+    return asShot(response.map((value) => 1 / value), camera.xyzToCamera);
+  }
+  // Solves the gains in whiteBalance(): Temp makes red and blue alike, then Tint brings green to them, or to halfway between
+  // the two where Temp ends at its limit.
+  const [tempRange, tintRange] = adjustmentsFor(photo);
+  const temp = clamp(tempRange, Math.round((400 * (b - r)) / (r + b || 1))) + 0; // no -0
+  const others = (r * (1 + 0.0025 * temp) + b * (1 - 0.0025 * temp)) / 2;
+  return { temp, tint: clamp(tintRange, Math.round((100 * (g - others)) / (0.2 * g + 0.1 * others))) + 0 };
+}
+
 /** What the camera records of a white in the light that `temp` and `tint` are right for, its strongest channel as 1. */
 function neutral(temp, tint, xyzToCamera) {
   const [x, y] = whitePoint(temp, tint);
-  const response = transform(xyzToCamera, [x / y, 1, (1 - x - y) / y]);
+  return toResponse(transform(xyzToCamera, [x / y, 1, (1 - x - y) / y]));
+}
+
+/** What a camera records, `response`, with its strongest channel as 1 and none too weak to divide by. */
+function toResponse(response) {
   const strongest = Math.max(...response);
   return response.map((value) => Math.max(value / strongest, LEAST_RESPONSE));
 }

@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { asShot, whiteBalance, whitePoint } = require('../../src/renderer/white-balance.js');
+const { asShot, pickedBalance, whiteBalance, whitePoint } = require('../../src/renderer/white-balance.js');
 const { defaultDevelopSettings } = require('../../src/renderer/adjustments.js');
 const { readRaw } = require('../../src/renderer/raw.js');
 const { buildDng, neutralIn, CAMERA } = require('../tiff-file.js');
@@ -99,4 +99,67 @@ test("a Rendered photo's Temp and Tint are the gains they always were", () => {
   const gains = [1.125 * 0.96, 1.08, 0.875 * 0.96];
   const expected = gains.map((gain) => gain / luminance(gains));
   assertClose(whiteBalance(photo, { temp: 50, tint: -40 }), [expected[0], 0, 0, 0, expected[1], 0, 0, 0, expected[2]], 1e-12);
+});
+
+/** What `matrix` makes of `colour`, as sRGB levels. */
+function levelsThrough(matrix, colour) {
+  const linear = [0, 3, 6].map((row) => matrix[row] * colour[0] + matrix[row + 1] * colour[1] + matrix[row + 2] * colour[2]);
+  return linear.map((value) => (value <= 0.0031308 ? value * 12.92 : 1.055 * value ** (1 / 2.4) - 0.055) * 255);
+}
+const spread = (levels) => Math.max(...levels) - Math.min(...levels);
+
+test('the Temp and Tint picked for a tinted grey make it neutral, on a raw and on a Rendered photo', async () => {
+  const [raw, rendered] = [await rawPhoto(), {}];
+  for (const [photo, limit, colours] of [
+    [raw, 1, [[0.3, 0.2, 0.1], [0.12, 0.2, 0.3], [0.2, 0.17, 0.2], [0.2, 0.25, 0.2], [0.2, 0.2, 0.2]]],
+    [rendered, 2, [[0.24, 0.2, 0.16], [0.17, 0.2, 0.25], [0.22, 0.2, 0.22], [0.2, 0.24, 0.2], [0.2, 0.2, 0.2]]],
+  ]) {
+    for (const colour of colours) {
+      const balance = pickedBalance(photo, [[...colour, 1]]);
+      const levels = levelsThrough(whiteBalance(photo, balance), colour);
+      assert.ok(spread(levels) <= limit, `[${colour}] at ${JSON.stringify(balance)} is [${levels}]`);
+    }
+  }
+  assert.deepEqual(pickedBalance(rendered, [[0.2, 0.2, 0.2, 1]]), { temp: 0, tint: 0 });
+  assert.deepEqual(pickedBalance(raw, [[0.2, 0.2, 0.2, 1]]), { temp: raw.defaults.temp, tint: raw.defaults.tint });
+});
+
+test('a picked patch counts as its mean, by alpha', () => {
+  const pixels = [[0.3, 0.2, 0.1, 1], [0.1, 0.2, 0.3, 1], [0, 0, 0, 0], [0.1, 0.1, 0.1, 0.5]];
+  assert.deepEqual(pickedBalance({}, pixels), { temp: 0, tint: 0 });
+});
+
+test('a pick beyond the ranges ends at their limits, in whole numbers, whatever the colour', async () => {
+  assert.deepEqual(pickedBalance({}, [[0.9, 0.2, 0, 1]]), { temp: -100, tint: -100 });
+  assert.deepEqual(pickedBalance({}, [[0, 0.5, 0, 1]]), { temp: 0, tint: 100 });
+  const raw = await rawPhoto();
+  const steps = [0, 0.001, 0.3, 0.9];
+  for (const r of steps) for (const g of steps) for (const b of steps) {
+    if (!r && !g && !b) continue;
+    for (const [photo, [low, high], most] of [[{}, [-100, 100], 100], [raw, [2000, 50000], 150]]) {
+      const picked = pickedBalance(photo, [[r, g, b, 1]]);
+      if (!picked) continue; // clipped in the camera's own colours
+      const { temp, tint } = picked;
+      const inRange = Number.isInteger(temp) && temp >= low && temp <= high && Number.isInteger(tint) && Math.abs(tint) <= most;
+      assert.ok(inRange, `[${[r, g, b]}] gives ${temp}, ${tint}`);
+    }
+  }
+});
+
+test('a patch with any clipped channel gives no pick, and one without any light changes nothing', async () => {
+  const raw = await rawPhoto();
+  const grey = [0.3, 0.3, 0.3, 1];
+  for (const photo of [{}, raw]) {
+    assert.equal(pickedBalance(photo, [grey, [1, 1, 1, 1], grey]), null);
+    assert.deepEqual(pickedBalance(photo, [[0, 0, 0, 1], [0, 0, 0, 0]]), {});
+  }
+  assert.equal(pickedBalance({}, [grey, [0.2, 0.2, 1, 1]]), null);
+  assert.equal(pickedBalance({}, [grey, [0.1, 0.1, 0.5, 0.5]]), null); // premultiplied
+  assert.ok(pickedBalance({}, [[0.99, 0.99, 0.99, 1]])); // level 254
+  // On a raw it's the camera's own channels that clip, such as a full green, which its matrix mixes into all three.
+  const developed = (camera) => [0, 3, 6].map((row) => camera.reduce((sum, value, c) => sum + raw.camera.cameraToSrgb[row + c] * value, 0));
+  assert.equal(pickedBalance(raw, [[...developed([0.8, 1, 0.8]), 1]]), null);
+  const orange = developed([0.95, 0.6, 0.25]);
+  assert.ok(orange[0] > 1);
+  assert.ok(pickedBalance(raw, [[...orange, 1]]));
 });

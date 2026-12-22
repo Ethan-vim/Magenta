@@ -174,9 +174,10 @@ export class SliderModule extends Module {
 
   constructor(module, onChange, photo) {
     super(module, photo);
-    for (const { title, keys } of module.headings) {
+    for (const { title, keys, eyedropper } of module.headings) {
       const group = element('section', { className: 'adjustment-group' });
       if (title) group.append(element('h3', { className: 'inspector-title', textContent: title }));
+      if (eyedropper) group.append(eyedropperButton());
       for (const key of keys) {
         const slider = new Slider(adjustmentByKey.get(key), title, (value) => onChange(key, value), () => this.defaults()[key]);
         group.append(slider.element);
@@ -209,6 +210,14 @@ export class ToneCurveModule extends Module {
   showCounts(counts) {
     this.#toneCurve.showCounts(counts);
   }
+}
+
+/** The white balance eyedropper's button, which renderer.js runs. */
+function eyedropperButton() {
+  const name = 'Pick a neutral colour';
+  const button = element('button', { type: 'button', id: 'eyedropper', className: 'toolbar-button', ariaLabel: name, ariaPressed: 'false', title: `${name} (W)` });
+  button.innerHTML = '<svg width="16" height="16" aria-hidden="true"><path d="M9 4.5l-6 6V13h2.5l6-6M7.5 3L13 8.5M9.25 4.75L11.5 2.5a1.414 1.414 0 0 1 2 2L11.25 6.75" /></svg>';
+  return button;
 }
 
 function element(tag, properties) {

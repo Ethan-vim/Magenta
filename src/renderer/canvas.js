@@ -23,8 +23,10 @@ const SLIDE_BACK = 0.7;
  *   under it, or null when it's off the photo
  * @param {(level: string) => void} onZoom called with the zoom level, "Fit" or such as "100%", when it changes
  * @param {(crop: object) => void} onCrop called with the new Crop as the user drags its frame, or the photo behind it
+ * @param {(pixel: { x: number, y: number } | null) => void} onPick called when the user clicks while picking (see
+ *   setPicking()), with the photo pixel there, or null when it's off the photo
  */
-export function createCanvas(region, pipeline, onHover, onZoom, onCrop) {
+export function createCanvas(region, pipeline, onHover, onZoom, onCrop, onPick) {
   const emptyState = region.querySelector('.canvas-empty');
   if (!pipeline) {
     emptyState.hidden = true;
@@ -56,6 +58,8 @@ export function createCanvas(region, pipeline, onHover, onZoom, onCrop) {
   let zoom = null;
   /** Where the photo is while zoomed, from place(). */
   let zoomedRect = null;
+  /** Whether a click picks a pixel instead of zooming. */
+  let picking = false;
   /** Where the cursor is on the Canvas, in device px, or null. */
   let pointer = null;
   /**
@@ -135,7 +139,9 @@ export function createCanvas(region, pipeline, onHover, onZoom, onCrop) {
   }
 
   function hover() {
-    onHover(hoveredPixel());
+    const pixel = hoveredPixel();
+    surface.classList.toggle('picking', picking && pixel !== null);
+    onHover(pixel);
   }
 
   const toDevice = ({ offsetX, offsetY }) => ({ x: offsetX * devicePixelRatio, y: offsetY * devicePixelRatio });
@@ -188,7 +194,8 @@ export function createCanvas(region, pipeline, onHover, onZoom, onCrop) {
     const clicked = press && !press.dragging;
     release();
     pointer = toDevice(event);
-    if (clicked && hoveredPixel()) switchZoom(pointer.x, pointer.y);
+    if (clicked && picking) onPick(hoveredPixel());
+    else if (clicked && hoveredPixel()) switchZoom(pointer.x, pointer.y);
   });
   surface.addEventListener('pointercancel', release);
   surface.addEventListener('pointerleave', () => {
@@ -300,6 +307,12 @@ export function createCanvas(region, pipeline, onHover, onZoom, onCrop) {
     showClipping(overlay) {
       clippingOverlay = overlay;
       if (shown) drawSoon();
+    },
+
+    /** Whether a click on the photo now picks a pixel, with a crosshair for a cursor, instead of zooming. */
+    setPicking(on) {
+      picking = on;
+      if (shown) hover();
     },
 
     /** Switches between Fit and 100%, at the Canvas's centre. */

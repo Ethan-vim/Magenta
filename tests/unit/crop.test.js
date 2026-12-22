@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 // crop.js is an ES module (the renderer folder is "type": "module"); require() of ESM needs Node 22+.
-const { SHAPES, flip, hasShape, isWhole, move, ratioOf, resize, shapeOf, straighten, surrounding, toPhoto, turn, turned, wholePhoto, withRatio } = require('../../src/renderer/crop.js');
+const { SHAPES, flip, hasShape, inPhoto, isWhole, move, ratioOf, resize, shapeOf, straighten, surrounding, toPhoto, turn, turned, wholePhoto, withRatio } = require('../../src/renderer/crop.js');
 
 const photo = { width: 3000, height: 2000 };
 const crop = { x: 1000, y: 500, width: 600, height: 400 };
@@ -191,6 +191,16 @@ test('a pixel of a turned or flipped photo is found at its place in the photo it
   assert.deepEqual(from(flip(turn(whole, photo), photo)), [5, 3]);
   const [x, y] = from({ ...whole, angle: 300 });
   assert.ok(Math.abs(x - (3 * 0.866025 + 5 * 0.5)) < 0.001 && Math.abs(y - (5 * 0.866025 - 3 * 0.5)) < 0.001, `${x}, ${y}`);
+});
+
+test("a place in a turned, flipped or straightened photo is found among the photo's own pixels", () => {
+  const whole = wholePhoto(photo);
+  assert.deepEqual(inPhoto(whole, photo, 7, 9), [7, 9]);
+  assert.deepEqual(inPhoto(turn(whole, photo), photo, 7, 9), [9, 1992]); // its top left was its bottom left
+  assert.deepEqual(inPhoto(flip(whole, photo), photo, 7, 9), [2992, 9]);
+  assert.deepEqual(inPhoto({ ...whole, angle: 300 }, photo, 1500, 1000), [1500, 1000]); // the middle stays
+  // 400 to the right of it is 400 × cos 30° to the right in the photo itself, and 400 × sin 30° up.
+  assert.deepEqual(inPhoto({ ...whole, angle: 300 }, photo, 1900, 1000), [1847, 800]);
 });
 
 test('Crop mode shows all of a straightened photo, in whole pixels around the same middle', () => {
