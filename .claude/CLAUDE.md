@@ -1,5 +1,6 @@
 # Main
 Read README.md
+When contributing, follow the rules stated in [CONTRIBUTING.md](/CONTRIBUTING.md).  Branch naming conventions apply for worktrees too
 ## Stack
 The stack will be using:
 -electron
