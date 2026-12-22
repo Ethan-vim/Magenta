@@ -20,10 +20,24 @@ _Avoid_: Adjustments panel, sidebar, properties panel
 The thin row of icons under the Canvas for working on the whole Document: Undo and Redo, Crop, Before and the zoom level.
 _Avoid_: Status bar, bottom bar, tools panel
 
+### Photos
+
+**Raw photo**:
+A photo as the camera's sensor recorded it, such as a CR2, NEF, ARW or ProRAW file, that no camera or app has developed. Magenta develops it itself, starting from its As Shot white balance.
+_Avoid_: RAW image, raw file, negative
+
+**Rendered photo**:
+A photo that a camera or app has already developed, such as a JPEG, PNG, TIFF or WebP file. Every Document's photo is either a Raw photo or a Rendered photo.
+_Avoid_: Non-raw, JPEG (for the kind), processed photo
+
+**As Shot**:
+The white balance the camera recorded when it took a Raw photo. A Raw photo's Temp and Tint start there, and resetting them goes back to it.
+_Avoid_: Camera white balance, original white balance, Auto
+
 ### Editing
 
 **Adjustment**:
-One setting that changes how the Document looks, such as Exposure, Contrast or Vignette Midpoint, with a value the user chooses. Most Adjustments are one slider in the Inspector; a curve of the Tone Curve is one Adjustment whose value is its control points. Every Adjustment belongs to one Module, and within a Module may sit under a heading such as Tone or Vignette; a heading is only a label, not a thing the user works with.
+One setting that changes how the Document looks, such as Exposure, Contrast or Vignette Midpoint, with a value the user chooses, starting from its default. A Raw photo has some defaults of its own, such as its As Shot white balance. Most Adjustments are one slider in the Inspector; a curve of the Tone Curve is one Adjustment whose value is its control points. Every Adjustment belongs to one Module, and within a Module may sit under a heading such as Tone or Vignette; a heading is only a label, not a thing the user works with.
 _Avoid_: Filter, effect, edit, tool
 
 **Module**:
@@ -31,7 +45,7 @@ A named, collapsible block of related Adjustments in the Inspector: Basic, Tone 
 _Avoid_: Panel, tab, section, group, plugin
 
 **Main**:
-The Inspector tab that shows the Modules the user has added, always in the same order. Only Modules in Main change the Document, so a Module with changed Adjustments joins Main when its Document opens.
+The Inspector tab that shows the Modules the user has added, always in the same order. Only Modules in Main move the Document away from its defaults, so a Module with changed Adjustments joins Main when its Document opens.
 _Avoid_: Workspace, active modules, stack
 
 **Module library**:
@@ -77,7 +91,7 @@ Pixels of the Document that, as it currently looks, are pure black or pure white
 _Avoid_: Blown out, crushed, overexposed
 
 **Before**:
-The Document shown without its Develop settings but with its Crop, to compare with how it currently looks.
+The Document shown with every Adjustment at its default but with its Crop, to compare with how it currently looks.
 _Avoid_: Original, preview, compare mode
 
 **Fit**:
