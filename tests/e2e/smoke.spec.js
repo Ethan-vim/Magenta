@@ -1122,15 +1122,15 @@ test('Highlights darkens a bright area and leaves a dark one nearly unchanged', 
 // Writes a PNG of `rects`, each [x, y, width, height, colour], 400×300 unless `size` says, into this test's folder and
 // opens it.
 async function openDrawn(name, rects, size = [400, 300]) {
-  const base64 = await page.evaluate(async ([rects, size]) => {
+  const base64 = await page.evaluate(async ([rects, size, type]) => {
     const context = new OffscreenCanvas(...size).getContext('2d');
     for (const [x, y, width, height, colour] of rects) {
       context.fillStyle = colour;
       context.fillRect(x, y, width, height);
     }
-    const bytes = new Uint8Array(await (await context.canvas.convertToBlob()).arrayBuffer());
+    const bytes = new Uint8Array(await (await context.canvas.convertToBlob({ type, quality: 1 })).arrayBuffer());
     return btoa(Array.from(bytes, (byte) => String.fromCharCode(byte)).join(''));
-  }, [rects, size]);
+  }, [rects, size, name.endsWith('.jpg') ? 'image/jpeg' : 'image/png']);
   await fs.mkdir(test.info().outputDir, { recursive: true });
   await fs.writeFile(inFolder(name), Buffer.from(base64, 'base64'));
   await openFile(inFolder(name));
@@ -3195,6 +3195,8 @@ test('picking a light source sets Temp and Tint as one Step, and the menu follow
   // By the keyboard: letters pick the entry that starts with them, without its R entering Crop mode as an R by itself does.
   await removeButton('Basic').focus();
   await page.keyboard.press('Tab');
+  await expect(eyedropper()).toBeFocused();
+  await page.keyboard.press('Tab');
   await expect(lightMenu()).toBeFocused();
   const cropButton = page.getByRole('button', { name: 'Crop', exact: true });
   await page.keyboard.type('fluor');
@@ -3952,7 +3954,7 @@ const withPipeline = (inPage) => page.evaluate(`(async () => {
     context.drawImage(bitmap, 0, 0);
     return context.getImageData(0, 0, bitmap.width, bitmap.height);
   };
-  return (${inPage})({ pipeline, load, everything, defaults: defaultDevelopSettings(), exported, flip, straighten, turn, wholePhoto });
+  return (${inPage})({ pipeline, load, everything, defaults: defaultDevelopSettings(), exported, decode, flip, straighten, turn, wholePhoto });
 })()`);
 
 test('a straightened, turned and flipped photo has the same pixels in an exported PNG, the Histogram and the RGB readout', async () => {
@@ -6269,4 +6271,251 @@ test('with Detail on, dragging Straighten does not clean the photo again until i
   expect((await detailCopies()).made).toBe(0);
   await page.mouse.up();
   await expect.poll(async () => (await detailCopies()).made).toBe(1);
+});
+
+// White balance eyedropper
+
+const eyedropper = () => page.getByRole('button', { name: 'Pick a neutral colour' });
+const canvasCursor = () => page.locator('#document-canvas').evaluate((element) => getComputedStyle(element).cursor);
+const TOO_BRIGHT = 'That spot is too bright to judge';
+
+async function clickAt(dx, dy) {
+  await hover(dx, dy);
+  await page.mouse.down();
+  await page.mouse.up();
+}
+
+async function expectPicking(on) {
+  await expect(eyedropper()).toHaveAttribute('aria-pressed', String(on));
+}
+
+// Exports the open Document and expects its pixel (x, y) to be grey, its channels at most `tolerance` levels apart.
+async function expectNeutral([x, y], tolerance) {
+  const file = inFolder('neutral.png');
+  await fs.rm(file, { force: true });
+  await exportTo(file);
+  const levels = (await (await readImage(file)).pixel(x, y)).slice(0, 3);
+  expect(Math.max(...levels) - Math.min(...levels), String(levels)).toBeLessThanOrEqual(tolerance);
+}
+
+test('on a raw the eyedropper makes a tinted grey neutral, as one Step', async () => {
+  // Grey in the light its As Shot is right for on the left, and in about 4,000 K on the right.
+  const lights = [D55_NEUTRAL, neutralIn([0.3804, 0.3768])];
+  const greyAt = (x) => lights[x < 200 ? 0 : 1].map((value) => Math.round(value * toLinear(119) * 60000));
+  await openFile(await writeDng('two-lights.dng', d55Dng[0], greyAt));
+  await expectWhiteBalance(kelvin(5502), '+10');
+  const [r, , b] = await canvasPixel(100, 0);
+  expect(r).toBeGreaterThan(b + 20);
+
+  await eyedropper().click();
+  await expectPicking(true);
+  await clickAt(100, 0);
+  await expectPicking(false);
+  await expect(box('Temp')).toHaveValue(/^(39|40)\d\d\u202fK$/);
+  await expectLight('Custom');
+  await expect(zoomButton()).toHaveText('Fit');
+  await expectNeutral([300, 150], 1);
+
+  await undoButton().click();
+  await expectWhiteBalance(kelvin(5502), '+10');
+  await expectLight('As Shot');
+  await expect(undoButton()).toBeDisabled();
+});
+
+test('on a JPEG the eyedropper makes a tinted grey neutral, and stops at the limits for a colour beyond them', async () => {
+  await openDrawn('tinted.jpg', [[0, 0, 200, 300, 'rgb(142 132 122)'], [200, 0, 200, 300, 'rgb(240 120 60)']]);
+  await eyedropper().click();
+  await clickAt(-100, 0);
+  await expectPicking(false);
+  await expect(box('Temp')).not.toHaveValue('0');
+  await expectNeutral([100, 150], 2);
+  await undoButton().click();
+  await expectWhiteBalance('0', '0');
+
+  await eyedropper().click();
+  await clickAt(100, 0);
+  await expect(box('Temp')).toHaveValue('-100');
+  await expectPicking(false);
+
+  // Without Basic in Main the W key still starts it, and the change brings Basic back.
+  await removeButton('Basic').click();
+  await page.keyboard.press('w');
+  await clickAt(100, 0);
+  await expect(box('Temp')).toHaveValue('-100');
+});
+
+test('a monochrome raw is neutral already, so the eyedropper puts its Temp and Tint back to 0', async () => {
+  await openFile(await writeDng('grey.dng', { width: 400, height: 300 }, () => [20000]));
+  await enter('Temp', '40');
+  await enter('Tint', '-20');
+  await eyedropper().click();
+  await clickAt(0, 0);
+  await expectWhiteBalance('0', '0');
+});
+
+test('a spot too bright to judge changes nothing, says so until the next click, and lets the user pick another', async () => {
+  await openDrawn('bright.png', [[0, 0, 200, 300, 'rgb(142 132 122)'], [200, 0, 200, 300, 'rgb(255 200 200)']]);
+  await eyedropper().click();
+  await clickAt(100, 0);
+  await expect(openingNote()).toHaveText(TOO_BRIGHT);
+  await expectPicking(true);
+  await expectWhiteBalance('0', '0');
+  await expect(undoButton()).toBeDisabled();
+  await clickAt(-100, 0);
+  await expectPicking(false);
+  await expect(openingNote()).toBeEmpty();
+  await expect(box('Temp')).toHaveValue('-65');
+
+  // It goes when the mode ends too.
+  await page.keyboard.press('w');
+  await clickAt(100, 0);
+  await expect(openingNote()).toHaveText(TOO_BRIGHT);
+  await page.keyboard.press('Escape');
+  await expect(openingNote()).toBeEmpty();
+
+  // Which photo is opening is said again once it has gone.
+  await openSlowly(fixture('opaque.jpg'));
+  await page.keyboard.press('w');
+  await clickAt(100, 0);
+  await expect(openingNote()).toHaveText(TOO_BRIGHT);
+  await page.keyboard.press('Escape');
+  await expect(openingNote()).toHaveText('Opening opaque.jpg…');
+  await finishLoading();
+  await expect(openingNote()).toBeEmpty();
+});
+
+test('Esc, the button again and a click off the photo end the eyedropper with nothing changed', async () => {
+  await openPatches();
+  const ends = [
+    () => page.keyboard.press('Escape'),
+    () => page.keyboard.press('w'),
+    () => eyedropper().click(),
+    () => clickAt(-250, 0), // on the empty Canvas
+    () => photoSize().click(),
+    () => page.locator('.export').click({ position: { x: 100, y: 4 } }),
+  ];
+  for (const end of ends) {
+    await eyedropper().click();
+    await expectPicking(true);
+    await hover(-100, 75);
+    expect(await canvasCursor()).toBe('crosshair');
+    await hover(-250, 0);
+    expect(await canvasCursor()).toBe('auto');
+    await end();
+    await expectPicking(false);
+    await hover(-100, 75);
+    expect(await canvasCursor()).toBe('auto');
+  }
+  await expectWhiteBalance('0', '0');
+  await expect(undoButton()).toBeDisabled();
+
+  // A drag pans instead of picking, and a click zooms again once the mode has ended.
+  await eyedropper().click();
+  await drag([-100, 75], [-60, 75]);
+  await expectPicking(true);
+  await page.keyboard.press('Escape');
+  await clickAt(-100, 75);
+  await expect(zoomButton()).toHaveText('100%');
+});
+
+test('W switches the eyedropper, but not in a text box, with a modifier, in Crop mode or without a photo, and it ends Before', async () => {
+  await expect(eyedropper()).toBeDisabled();
+  await expect(eyedropper()).toHaveAttribute('title', 'Pick a neutral colour (W)');
+  await page.keyboard.press('w');
+  await expectPicking(false);
+
+  await openPatches();
+  await beforeButton().click();
+  await expectBefore(true);
+  await page.keyboard.press('W');
+  await expectPicking(true);
+  await expectBefore(false);
+  await page.keyboard.press('r');
+  await expectCropMode(true);
+  await expectPicking(false);
+  await expect(eyedropper()).toBeDisabled();
+  await page.keyboard.press('w');
+  await expectPicking(false);
+  await page.keyboard.press('r');
+  await expect(eyedropper()).toBeEnabled();
+
+  await page.keyboard.press('Alt+w');
+  await expectPicking(false);
+  await exposureBox().selectText();
+  await exposureBox().press('w');
+  await expect(exposureBox()).toHaveValue('w');
+  await expectPicking(false);
+
+  await eyedropper().click();
+  await expectPicking(true);
+  await openFile(fixture('opaque.jpg'));
+  await expectPicking(false);
+});
+
+// A 20×20 square around SPOT in a tint of its own, inside a larger one in another, so a pick a little off it shows.
+const openTintedSpot = () =>
+  openDrawn('spot.png', [[0, 0, ...SPOT_SIZE, '#808080'], [680, 480, 80, 80, 'rgb(120 128 136)'], [710, 510, 20, 20, 'rgb(142 132 122)']], SPOT_SIZE);
+
+test('the eyedropper picks the spot that was clicked at Fit, 100% and 400%, and in a turned and straightened Crop', async () => {
+  await openTintedSpot();
+  const pick = async (dx, dy) => {
+    await page.keyboard.press('w');
+    await expectPicking(true);
+    await clickAt(dx, dy);
+    await expectPicking(false);
+    await expectWhiteBalance('-65', '+6');
+    await undoButton().click();
+    await expectWhiteBalance('0', '0');
+  };
+  const spot = await atFit(SPOT, SPOT_SIZE);
+  await pick(...spot);
+  await hover(...spot);
+  await page.keyboard.press('z');
+  await expect(zoomButton()).toHaveText('100%');
+  await pick(...spot);
+  await hover(...spot);
+  await pinchTo('400%', -7);
+  // The patch, 2 pixels to each side, still inside the square.
+  const reach = (7 * 4) / (await page.evaluate(() => devicePixelRatio));
+  for (const [dx, dy] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) await pick(spot[0] + dx * reach, spot[1] + dy * reach);
+
+  await page.keyboard.press('r');
+  await cropTool('Rotate right').click();
+  await straighten('10');
+  await cropTool('Done').click();
+  const size = await cropSize();
+  // Where the spot is from the middle, turned a quarter and then by 10°.
+  const [x, y] = [1000 - SPOT[1], SPOT[0] - 1500];
+  const [cos, sin] = [Math.cos(Math.PI / 18), Math.sin(Math.PI / 18)];
+  const inCrop = [size[0] / 2 + x * cos - y * sin, size[1] / 2 + x * sin + y * cos];
+  await pick(...(await atFit(inCrop, size)));
+});
+
+test("the eyedropper's patch is 5 × 5 of the photo's own pixels, kept inside its edges, in 8 bits or float", async () => {
+  const places = await withPipeline(async ({ pipeline, decode }) => {
+    const found = [];
+    for (const [width, height] of [[40, 30], [3, 2]]) {
+      const levels = Array.from({ length: width * height }, (_, i) => [(i % width) * 6, Math.floor(i / width) * 6, 0, 255]).flat();
+      const context = new OffscreenCanvas(width, height).getContext('2d');
+      context.putImageData(new ImageData(Uint8ClampedArray.from(levels), width, height), 0, 0);
+      const matrix = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+      const decoded = [
+        await decode(await context.canvas.convertToBlob(), 'photo.png'),
+        { width, height, matrix, pixels: Float16Array.from(levels, (level) => level / 255) },
+      ];
+      for (const [i, each] of decoded.entries()) {
+        const photo = await pipeline.load(each);
+        const crop = { x: 0, y: 0, width, height, angle: 0, turns: 0, flipped: false };
+        const toLevel = (value) => Math.round((i ? value : value <= 0.0031308 ? value * 12.92 : 1.055 * value ** (1 / 2.4) - 0.055) * 255);
+        for (const [x, y] of [[0, 0], [20, 10], [width - 1, height - 1]].filter(([x]) => x < width)) {
+          const pixels = (await pipeline.patch(photo, crop, x, y)).map(([r, g]) => [toLevel(r) / 6, toLevel(g) / 6].map(Math.round));
+          found.push([pixels.length, pixels[0], pixels.at(-1)]);
+        }
+      }
+    }
+    return found;
+  });
+  const large = [[25, [0, 0], [4, 4]], [25, [18, 8], [22, 12]], [25, [35, 25], [39, 29]]];
+  const small = [[6, [0, 0], [2, 1]], [6, [0, 0], [2, 1]]];
+  expect(places).toEqual([...large, ...large, ...small, ...small]);
 });

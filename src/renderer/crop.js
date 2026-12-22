@@ -160,6 +160,15 @@ export function toPhoto(crop) {
   return [...across, ...down].map((way) => way + 0); // no -0
 }
 
+/** The pixel of `photo` itself, as [x, y], that is at pixel (x, y) once it's turned, flipped and straightened like `crop`. */
+export function inPhoto(crop, photo, x, y) {
+  const { width, height } = turned(photo, crop);
+  const [acrossX, acrossY, downX, downY] = toPhoto(crop);
+  const [dx, dy] = [x + (1 - width) / 2, y + (1 - height) / 2]; // from its middle to the pixel's
+  const [left, top] = [(dx * acrossX + dy * acrossY) / 65536, (dx * downX + dy * downY) / 65536];
+  return [Math.floor(left + photo.width / 2), Math.floor(top + photo.height / 2)];
+}
+
 // (x, y) turned clockwise by `angle` around (0, 0), with y down.
 function rotated(x, y, angle = 0) {
   const [cos, sin] = [Math.cos((angle / 1800) * Math.PI), Math.sin((angle / 1800) * Math.PI)];

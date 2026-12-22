@@ -1,7 +1,7 @@
 // Loads photos onto the GPU and draws them through their Develop settings. The shaders are in develop.wgsl, and those that
 // build float photos in demosaic.wgsl, for raws, and finish.wgsl.
-import { ADJUSTMENTS } from './adjustments.js';
-import { toPhoto, turned } from './crop.js';
+import { ADJUSTMENTS, clamp } from './adjustments.js';
+import { inPhoto, toPhoto, turned } from './crop.js';
 import { decodeSrgb } from './tiff.js';
 import { CURVE_TABLE_SIZE, CURVES, curvesTable, isStraight } from './tone-curve.js';
 import { whiteBalance } from './white-balance.js';
@@ -29,6 +29,7 @@ const SURROUNDINGS_RADIUS = 6.4;
 // Its sums of squares need more precision than ADR 0001's half floats have. Only kept while the photo opens.
 const SUMS_FORMAT = 'rgba32float';
 const SURROUNDINGS_FORMAT = 'rgba16float';
+const PATCH_SIDE = 5; // how many photo pixels wide and tall the eyedropper's patch is
 const GAIN_MAP_WORDS = 18; // the size of demosaic.wgsl's GainMap, in 4 bytes
 const HALFWAY_FORMAT = 'rg16float'; // chooseBayerDirection's or estimateXTransGreens' output, only kept while the photo opens
 const DETAIL_FORMAT = 'rgba16float'; // the detail pre-pass's copies of the photo
@@ -252,27 +253,34 @@ export async function createPipeline() {
     return surroundings;
   }
 
+  // Reads the `width` × `height` pixels at `origin` ([x, y]) in mip level `mipLevel` of a photo's `texture`. Resolves to them,
+  // premultiplied, in rows that may be padded: sRGB-encoded bytes, or linear floats.
+  async function readPixels(texture, mipLevel, origin, width, height) {
+    const isFloat = texture.format === FLOAT_PHOTO_FORMAT;
+    const bytesPerRow = Math.ceil((width * (isFloat ? 8 : 4)) / 256) * 256;
+    const readable = device.createBuffer({ size: bytesPerRow * height, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+    const encoder = device.createCommandEncoder();
+    encoder.copyTextureToBuffer({ texture, mipLevel, origin }, { buffer: readable, bytesPerRow }, [width, height]);
+    // Submitted before anything is awaited, so the photo may be destroyed meanwhile.
+    device.queue.submit([encoder.finish()]);
+    try {
+      await readable.mapAsync(GPUMapMode.READ);
+      return new (isFloat ? Float16Array : Uint8Array)(readable.getMappedRange().slice(0));
+    } finally {
+      readable.destroy();
+    }
+  }
+
   // Measures Dehaze's haze colour (see hazeColour()) on the mip level of `texture` that its dark channel works on.
   // Resolves to a uniform buffer of it, as linear [r, g, b, 1], which the caller destroys.
   async function measureHaze(texture) {
     const level = surroundingsLevel(texture.width, texture.height, DEHAZE_SCALE);
     const [width, height] = [Math.max(1, texture.width >> level), Math.max(1, texture.height >> level)];
-    const isFloat = texture.format === FLOAT_PHOTO_FORMAT;
-    const bytesPerRow = Math.ceil((width * (isFloat ? 8 : 4)) / 256) * 256;
-    const readable = device.createBuffer({ size: bytesPerRow * height, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
-    const encoder = device.createCommandEncoder();
-    encoder.copyTextureToBuffer({ texture, mipLevel: level }, { buffer: readable, bytesPerRow }, [width, height]);
-    device.queue.submit([encoder.finish()]);
-    try {
-      await readable.mapAsync(GPUMapMode.READ);
-      const values = new (isFloat ? Float16Array : Uint8Array)(readable.getMappedRange());
-      const colour = hazeColour(values, width, height, values.length / height);
-      const haze = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
-      device.queue.writeBuffer(haze, 0, new Float32Array([...colour, 1]));
-      return haze;
-    } finally {
-      readable.destroy();
-    }
+    const values = await readPixels(texture, level, [0, 0], width, height);
+    const colour = hazeColour(values, width, height, values.length / height);
+    const haze = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    device.queue.writeBuffer(haze, 0, new Float32Array([...colour, 1]));
+    return haze;
   }
 
   // Writes the Uniforms, `canvasValues` for the Canvas's numbers before the Develop settings, and returns the bind
@@ -457,7 +465,7 @@ export async function createPipeline() {
       const texture = device.createTexture({
         size,
         format,
-        usage: usage | GPUTextureUsage.COPY_SRC, // for measureHaze()
+        usage: usage | GPUTextureUsage.COPY_SRC, // for readPixels()
         mipLevelCount,
       });
       const level = (baseMipLevel) => texture.createView({ baseMipLevel, mipLevelCount: 1 });
@@ -598,6 +606,25 @@ export async function createPipeline() {
       values.splice(12, 2, x - crop.x, y - crop.y); // the origin: after the two checker colours and the visible part
       const read = new Float32Array(await compute(readPixel, photo, crop, developSettings, values, [1, 1], 5, 16));
       return Array.from(read, (value) => Math.round(Math.min(Math.max(value, 0), 1) * 255));
+    },
+
+    /**
+     * Reads the 5 × 5 of the photo's own pixels around the one at (x, y), counted like the x and y of `crop`, before any
+     * Develop settings. At its edges they're the nearest ones inside it. Resolves to them as premultiplied linear
+     * [red, green, blue, alpha].
+     */
+    async patch(photo, crop, x, y) {
+      const [width, height] = [photo.width, photo.height].map((side) => Math.min(side, PATCH_SIDE));
+      const [middleX, middleY] = inPhoto(crop, photo, x, y);
+      const left = clamp({ min: 0, max: photo.width - width }, middleX - (PATCH_SIDE >> 1));
+      const top = clamp({ min: 0, max: photo.height - height }, middleY - (PATCH_SIDE >> 1));
+      const values = await readPixels(photo.texture, 0, [left, top], width, height);
+      const rowLength = values.length / height;
+      return Array.from({ length: width * height }, (_, i) => {
+        const at = Math.floor(i / width) * rowLength + (i % width) * 4;
+        const pixel = [...values.subarray(at, at + 4)];
+        return values instanceof Uint8Array ? pixel.map((level, c) => (c < 3 ? SRGB_LEVELS[level] : level / 255)) : pixel;
+      });
     },
   };
 }

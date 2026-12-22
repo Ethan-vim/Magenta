@@ -87,6 +87,10 @@ body {
   height: 100%;
 }
 
+#document-canvas.picking {
+  cursor: crosshair;
+}
+
 .canvas-empty {
   position: relative;
   display: flex;
@@ -726,6 +730,24 @@ kbd {
 
 .inspector-placeholder:not([hidden]) + .adjustments {
   margin-top: 8px;
+}
+
+.adjustment-group {
+  position: relative;
+}
+
+/* At the right end of its heading's line, without making it taller. */
+#eyedropper {
+  position: absolute;
+  top: -4px;
+  right: 0;
+  width: 24px;
+  height: 20px;
+}
+
+/* Its Module fades it already. */
+.module-body:disabled #eyedropper {
+  opacity: 1;
 }
 
 .adjustment-group + .adjustment-group {

@@ -7,6 +7,7 @@ import { createInspector } from './inspector.js';
 import { createPipeline } from './pipeline.js';
 import { readSidecar, sidecarText, sidecarToKeep } from './sidecar.js';
 import { createSteps } from './steps.js';
+import { pickedBalance } from './white-balance.js';
 
 const inspectorPlaceholder = document.querySelector('.inspector-placeholder');
 const exportButton = document.getElementById('export');
@@ -32,6 +33,8 @@ const inspector = createInspector(document.querySelector('.inspector'), (develop
   if (!currentDocument) return; // Modules can be removed before a photo opens
   change({ developSettings }, removed);
 });
+
+const eyedropperButton = document.getElementById('eyedropper'); // the Inspector made it
 
 /** The Crop from when Crop mode was entered, which Esc puts back, or null outside it. */
 let cropBefore = null;
@@ -60,6 +63,7 @@ const canvasReady = createPipeline().then((created) => {
     (pixel) => histogram.hover(pixel),
     (level) => (zoomButton.textContent = level),
     (crop) => change({ crop }),
+    pickNeutral,
   );
   if (pipeline) {
     histogram = createHistogram(document.getElementById('histogram'), pipeline, canvas.showClipping, inspector.showCounts);
@@ -126,6 +130,7 @@ function updateToolbar() {
   cropButton.disabled = !currentDocument;
   cropButton.ariaPressed = String(cropBefore !== null);
   beforeButton.disabled = !currentDocument;
+  eyedropperButton.disabled = cropBefore !== null; // without a Document, its Module is
   zoomButton.disabled = !currentDocument || cropBefore !== null; // Crop mode is at Fit
 }
 
@@ -183,6 +188,7 @@ window.addEventListener('keydown', (event) => {
 function setCropMode(on) {
   if (!currentDocument) return;
   if (typing) document.activeElement.blur(); // applies what was typed, as from the menu the box is still in use
+  setPicking(false);
   cropBefore = on ? currentDocument.crop : null;
   showDocument(beforeButton.ariaPressed === 'true');
   updateToolbar();
@@ -224,8 +230,50 @@ window.addEventListener('keydown', (event) => {
   if (!event.repeat) toggleBefore();
 });
 
+/** Whether the white balance eyedropper is on, so that a click on the photo picks what should be neutral. */
+let picking = false;
+
+function setPicking(on) {
+  picking = on;
+  eyedropperButton.ariaPressed = String(on);
+  showNote(openingNote);
+  canvas.setPicking(on);
+}
+
+function togglePicking() {
+  if (!currentDocument || cropBefore) return;
+  setPicking(!picking);
+  if (picking) showDocument(); // no longer its Before
+}
+
+/** Sets Temp and Tint so that the photo is neutral around `pixel` ({ x, y }), or only ends the eyedropper for null. */
+async function pickNeutral(pixel) {
+  if (!pixel) return setPicking(false);
+  showNote(openingNote);
+  const { photo, crop } = currentDocument;
+  const balance = pickedBalance(photo, await pipeline.patch(photo, crop, pixel.x, pixel.y));
+  if (!picking || photo !== currentDocument.photo) return; // ended meanwhile
+  if (!balance) return showNote('That spot is too bright to judge');
+  setPicking(false);
+  change({ developSettings: { ...currentDocument.developSettings, ...balance } });
+  inspector.open(currentDocument.developSettings, photo);
+}
+
+eyedropperButton.addEventListener('click', togglePicking);
+window.addEventListener('click', ({ target }) => {
+  // The Canvas says itself where on it a click is.
+  if (picking && !target.closest('#eyedropper, #document-canvas')) setPicking(false);
+});
+window.addEventListener('keydown', (event) => {
+  if (event.ctrlKey || event.metaKey || event.altKey || event.repeat || isTextBox(event.target)) return;
+  if (event.key.toLowerCase() === 'w') togglePicking();
+  else if (event.key === 'Escape' && picking) setPicking(false);
+});
+
 /** The ID of the newest file received, so a photo that finishes loading after a newer one arrived is dropped. */
 let newestId = null;
+/** What the Toolbar says while a photo opens, or nothing. */
+let openingNote = '';
 
 async function openDocument() {
   await canvasReady;
@@ -233,11 +281,11 @@ async function openDocument() {
   const file = await window.magenta.openDocument();
   if (!file) return;
   newestId = file.id;
-  showNote(`Opening ${file.name}…`);
+  showNote((openingNote = `Opening ${file.name}…`));
   try {
     await showFile(file);
   } finally {
-    if (file.id === newestId) showNote(''); // shown, failed or given up, and no newer file has taken the note
+    if (file.id === newestId) showNote((openingNote = '')); // shown, failed or given up, and no newer file has taken the note
   }
 }
 
@@ -274,6 +322,7 @@ async function showFile(file) {
   const replaced = currentDocument;
   currentDocument = { name: file.name, photo, crop, developSettings, cameraInfo: prepared.cameraInfo };
   cropBefore = null;
+  setPicking(false);
   showDocument();
   // Only now that the Canvas can't draw it any more. exportDocument() frees the one it's exporting.
   if (replaced !== exportingDocument) replaced?.photo.destroy();
