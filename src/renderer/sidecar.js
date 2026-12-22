@@ -16,13 +16,19 @@ export function sidecarText(developSettings, crop, photo) {
   return JSON.stringify(edits, null, 2);
 }
 
+/** The text of the Sidecar to keep for these edits of `photo`, or null when they're all at its defaults, as then it has none. */
+export function sidecarToKeep(developSettings, crop, photo) {
+  const text = sidecarText(developSettings, crop, photo);
+  return text === sidecarText(defaultDevelopSettings(photo), wholePhoto(photo), photo) ? null : text;
+}
+
 /**
- * The Develop settings and the Crop of `photo` in a Sidecar's `text`, or the defaults if it's null. The file can come from
- * anyone, so every value is checked. One that can't be read gives the defaults too, with `problem`: 'damaged', or 'newer' for
+ * The Develop settings and the Crop of `photo` in a Sidecar's `text`, or the photo's defaults if it's null. The file can come from
+ * anyone, so every value is checked, and one missing or bad is at its default. One that can't be read gives the defaults too, with `problem`: 'damaged', or 'newer' for
  * a newer version's.
  */
 export function readSidecar(text, photo) {
-  const developSettings = defaultDevelopSettings();
+  const developSettings = defaultDevelopSettings(photo);
   const crop = wholePhoto(photo);
   if (text === null) return { developSettings, crop };
   let saved;

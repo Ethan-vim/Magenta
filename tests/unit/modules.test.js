@@ -12,7 +12,7 @@ test('the Modules come in their fixed order', () => {
 test('every Adjustment, curves included, is in exactly one Module', () => {
   const keys = MODULES.flatMap((module) => Object.keys(moduleDefaults(module)));
   assert.deepEqual(keys.toSorted(), Object.keys(defaultDevelopSettings()).toSorted());
-  assert.deepEqual(Object.assign({}, ...MODULES.map(moduleDefaults)), defaultDevelopSettings());
+  assert.deepEqual(Object.assign({}, ...MODULES.map((module) => moduleDefaults(module))), defaultDevelopSettings());
 });
 
 test("matches finds a Module by its name or its Adjustments' labels, ignoring case", () => {
@@ -40,6 +40,17 @@ test('a Module is at its defaults until one of its Adjustments changes', () => {
   const extraPoint = { ...settings, pointCurve: [[0, 0], [128, 128], [255, 255]] };
   assert.equal(isModuleDefault(toneCurve, extraPoint), false);
   assert.ok(isModuleDefault(basic, extraPoint));
+});
+
+test("a Module's defaults are its photo's, and at them it counts as unchanged", () => {
+  const detail = MODULES.find(({ id }) => id === 'detail');
+  const raw = { width: 400, height: 300, defaults: { sharpeningAmount: 40, noiseReductionColor: 25 } };
+  assert.deepEqual(moduleDefaults(detail, raw), { ...moduleDefaults(detail), sharpeningAmount: 40, noiseReductionColor: 25 });
+
+  const rawSettings = defaultDevelopSettings(raw);
+  assert.ok(MODULES.every((module) => isModuleDefault(module, rawSettings, raw)));
+  assert.equal(isModuleDefault(detail, rawSettings), false); // today's defaults
+  assert.equal(isModuleDefault(detail, defaultDevelopSettings(), raw), false);
 });
 
 test('Main keeps the fixed order whatever order Modules are added in, and can be emptied', () => {
