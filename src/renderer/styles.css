@@ -370,6 +370,22 @@ kbd {
   font-size: 11px;
 }
 
+/* What is happening, such as which photo is opening, beside Undo and Redo. A long name ends in an ellipsis. */
+.toolbar-group:has(.toolbar-note) {
+  min-width: 0;
+}
+
+.toolbar-note {
+  align-self: center;
+  min-width: 0;
+  margin: 0 8px;
+  overflow: hidden;
+  color: var(--text-muted);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* The zoom level, at the right end. As wide for "Fit" as for "100%", so it stays under the cursor while scrolling on it. */
 #zoom {
   width: 44px;
@@ -414,41 +430,44 @@ kbd {
 }
 
 @container (min-width: 880px) {
-  .crop-box:not([hidden]) {
-    display: contents;
-  }
+  /* Not while the Toolbar says something, as that takes the room beside Undo and Redo. */
+  .toolbar:not(:has(.toolbar-note:not(:empty))) {
+    .crop-box:not([hidden]) {
+      display: contents;
+    }
 
-  .toolbar-group {
-    grid-area: 1 / 1;
-  }
+    .toolbar-group {
+      grid-area: 1 / 1;
+    }
 
-  .toolbar-group + .toolbar-group {
-    grid-area: 1 / 2;
-  }
+    .toolbar-group + .toolbar-group {
+      grid-area: 1 / 2;
+    }
 
-  .crop-frame-tools,
-  #zoom {
-    grid-area: 1 / 3;
-  }
+    .crop-frame-tools,
+    #zoom {
+      grid-area: 1 / 3;
+    }
 
-  .crop-turns,
-  .crop-frame-tools {
-    justify-self: center;
-    height: 27px;
-    padding: 0 4px;
-    border: solid var(--border);
-    border-width: 0 1px;
-  }
+    .crop-turns,
+    .crop-frame-tools {
+      justify-self: center;
+      height: 27px;
+      padding: 0 4px;
+      border: solid var(--border);
+      border-width: 0 1px;
+    }
 
-  .crop-turns {
-    grid-area: 1 / 1;
-    width: min(100% - 64px, 540px);
-    margin-left: 56px; /* beside Undo and Redo */
-    padding-left: 8px;
-  }
+    .crop-turns {
+      grid-area: 1 / 1;
+      width: min(100% - 64px, 540px);
+      margin-left: 56px; /* beside Undo and Redo */
+      padding-left: 8px;
+    }
 
-  .crop-frame-tools {
-    margin-right: 44px; /* beside the zoom level */
+    .crop-frame-tools {
+      margin-right: 44px; /* beside the zoom level */
+    }
   }
 }
 

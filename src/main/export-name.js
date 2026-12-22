@@ -18,9 +18,10 @@ function formatsFor(originalName) {
   return [original, ...FORMATS.filter((format) => format !== original)];
 }
 
-/** beach.jpg → beach-edited.jpg, or beach-edited-2.jpg and so on if `isTaken` says that name is. */
+/** beach.jpg → beach-edited.jpg, or beach-edited-2.jpg and so on if `isTaken` says that name is. beach.webp → beach-edited.jpg. */
 function suggestName(originalName, isTaken) {
-  const { name, ext } = path.parse(originalName);
+  const { name, ext: originalExt } = path.parse(originalName);
+  const ext = formatOf(originalName) ? originalExt : `.${FORMATS[0].extensions[0]}`;
   const edited = `${name.replace(/-edited(-\d+)?$/, '')}-edited`;
   let suggested = edited + ext;
   for (let number = 2; isTaken(suggested); number++) suggested = `${edited}-${number}${ext}`;

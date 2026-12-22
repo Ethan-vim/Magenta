@@ -19,6 +19,7 @@ const cropButton = document.getElementById('crop');
 const beforeButton = document.getElementById('before');
 const beforeLabel = document.getElementById('before-label');
 const zoomButton = document.getElementById('zoom');
+const toolbarNote = document.getElementById('toolbar-note');
 const isMac = navigator.userAgent.includes('Mac');
 
 /** @type {{ name: string, photo: import('./pipeline.js').Photo, crop: object, developSettings: Record<string, number>, cameraInfo: object } | null} */
@@ -233,7 +234,22 @@ async function openDocument() {
   const file = await window.magenta.openDocument();
   if (!file) return;
   newestId = file.id;
+  showNote(`Opening ${file.name}…`);
+  try {
+    await showFile(file);
+  } finally {
+    if (file.id === newestId) showNote(''); // shown, failed or given up, and no newer file has taken the note
+  }
+}
 
+/** Says `text` in the Toolbar, or nothing if it's empty. */
+function showNote(text) {
+  toolbarNote.textContent = text;
+  toolbarNote.title = text; // the Toolbar has no room for a long name
+}
+
+/** Loads the photo of `file` and shows it as the Document, unless a newer file arrives meanwhile. */
+async function showFile(file) {
   // Load the photo before touching the current Document, so a failed open leaves it as it was.
   let photo;
   try {

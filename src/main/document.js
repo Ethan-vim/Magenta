@@ -4,6 +4,9 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { extractExif, readCameraInfo } = require('./exif.js');
 
+// The browser decodes all of these. Upper case too, as some systems' dialogs match extensions by case.
+const PHOTOS = ['jpg', 'jpeg', 'png', 'webp', 'avif', 'jxl'];
+
 /** Takes the two native dialogs it needs, with the same arguments as Electron's. */
 function createDocumentFile({ showOpenDialog, showErrorBox }) {
   let lastId = 0;
@@ -35,7 +38,7 @@ function createDocumentFile({ showOpenDialog, showErrorBox }) {
     async choose(win) {
       const { canceled, filePaths } = await showOpenDialog(win, {
         properties: ['openFile'],
-        filters: [{ name: 'Images', extensions: ['jpg', 'jpeg', 'png'] }],
+        filters: [{ name: 'Photos', extensions: [...PHOTOS, ...PHOTOS.map((extension) => extension.toUpperCase())] }],
       });
       if (canceled || filePaths.length === 0) return null;
       const id = ++lastId;

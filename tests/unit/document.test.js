@@ -59,7 +59,8 @@ test('a file that cannot be read shows an error and gives nothing', async (t) =>
   assert.deepEqual(errors, [openError('missing.png')]);
 });
 
-test('the dialog offers photos, and is attached to the given window', async () => {
+test('the dialog offers photos, in lower and upper case, and is attached to the given window', async () => {
+  const photos = ['jpg', 'jpeg', 'png', 'webp', 'avif', 'jxl'];
   const calls = [];
   const documentFile = createDocumentFile({
     showOpenDialog: async (...args) => {
@@ -74,7 +75,7 @@ test('the dialog offers photos, and is attached to the given window', async () =
   assert.equal(calls[0][0], win);
   assert.deepEqual(calls[0][1], {
     properties: ['openFile'],
-    filters: [{ name: 'Images', extensions: ['jpg', 'jpeg', 'png'] }],
+    filters: [{ name: 'Photos', extensions: [...photos, ...photos.map((extension) => extension.toUpperCase())] }],
   });
 });
 

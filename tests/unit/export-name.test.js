@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { suggestName, resolveName } = require('../../src/main/export-name.js');
+const { formatsFor, suggestName, resolveName } = require('../../src/main/export-name.js');
 
 const suggest = (name, ...taken) => suggestName(name, (candidate) => taken.includes(candidate));
 
@@ -19,6 +19,18 @@ test('-edited is not added twice', () => {
 test('the suggested name keeps other dots and the extension as it was written', () => {
   assert.equal(suggest('my.best.beach.png'), 'my.best.beach-edited.png');
   assert.equal(suggest('BEACH.JPG'), 'BEACH-edited.JPG');
+});
+
+test('a photo that is not JPEG or PNG suggests a JPEG, offered first', () => {
+  for (const name of ['beach.webp', 'beach.avif', 'beach.jxl', 'beach.WEBP']) {
+    const suggested = suggest(name);
+    assert.equal(suggested, 'beach-edited.jpg');
+    assert.equal(resolveName(suggested, name).name, 'beach-edited.jpg');
+    assert.deepEqual(formatsFor(name).map(({ type }) => type), ['image/jpeg', 'image/png']);
+  }
+  assert.equal(suggest('beach.webp', 'beach-edited.jpg'), 'beach-edited-2.jpg');
+  assert.equal(suggest('beach.png'), 'beach-edited.png');
+  assert.deepEqual(formatsFor('beach.png').map(({ type }) => type), ['image/png', 'image/jpeg']);
 });
 
 test('the extension decides the format, in upper or lower case', () => {
