@@ -4,7 +4,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const zlib = require('node:zlib');
 const { readRaw } = require('../../src/renderer/raw.js');
-const { buildDng, CAMERA, BYTE, ASCII, SHORT, LONG, UNDEFINED } = require('../tiff-file.js');
+const { buildDng, CAMERA, DETAILS_TAGS, BYTE, ASCII, SHORT, LONG, UNDEFINED } = require('../tiff-file.js');
 
 const size = { width: 64, height: 66 };
 const linearAt = (x, y) => [1000 + x, 2000 + y, 3000 + x + y];
@@ -118,10 +118,15 @@ test("gives the camera details, with the date as on the camera's clock, and star
   assert.equal(raw.dateTaken, '2026:03:29 02:30:00'); // an hour that Europe's clocks skipped
   assertClose([raw.iso, raw.exposureTime, raw.aperture, raw.focalLength], [400, 1 / 250, 2.8, 35], 1e-6);
   assertClose([raw.latitude, raw.longitude, raw.altitude], [-33.85833, 151.21, -12.5], 1e-4);
+  const { make, model, lens, iso, exposureTime, aperture, focalLength, dateTaken, latitude, longitude, altitude } = raw;
+  assert.deepEqual(raw.cameraDetails, { make, model, lens, iso, exposureTime, aperture, focalLength, dateTaken, latitude, longitude, altitude });
   assert.deepEqual(raw.defaults, { sharpeningAmount: 40, noiseReductionColor: 25 });
 
   const bare = await readRaw(buildDng({ ...size, tags: { 34665: null, 34853: null } }, greyAt));
   assert.deepEqual([bare.latitude, bare.dateTaken, bare.lens], [undefined, undefined, '']);
+  const [, gps] = DETAILS_TAGS[34853];
+  const flat = await readRaw(buildDng({ ...size, tags: { 34853: [LONG, { ...gps, 5: null, 6: null }] } }, greyAt));
+  assert.equal(flat.cameraDetails.altitude, undefined);
 });
 
 test('gives the bytes of OpcodeList2 and OpcodeList3', async () => {

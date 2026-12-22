@@ -3,7 +3,8 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const { buildExif, jpegWithExif, pngWithExif } = require('../exif-block.js');
-const { buildTiff, buildDng, recorded, buildIcc, PRIMARIES, ASCII, SHORT, LONG } = require('../tiff-file.js');
+const { buildTiff, buildDng, DETAILS, DETAILS_TAGS, recorded, buildIcc, PRIMARIES, ASCII, SHORT, LONG } = require('../tiff-file.js');
+const { extractExif, readCameraDetails } = require('../../src/main/exif.js');
 
 const fixture = (name) => path.join(__dirname, '..', 'fixtures', name);
 
@@ -2676,6 +2677,44 @@ test('an area where the sensor was full comes back white, not pink', async () =>
   expect(new Set(levels)).toEqual(new Set([255]));
 });
 
+// Exports the open Document as a JPEG and as a PNG, and gives the EXIF block of each.
+async function exportedExif() {
+  const blocks = [];
+  for (const name of ['exported.jpg', 'exported.png']) {
+    await exportTo(inFolder(name));
+    blocks.push(extractExif(await fs.readFile(inFolder(name))));
+  }
+  return blocks;
+}
+
+for (const kind of ['raw', 'TIFF']) {
+  test(`a ${kind} shows its camera info, and its Exports carry its camera details without the maker note`, async () => {
+    const size = { width: 80, height: 60 };
+    const file = kind === 'raw' ? await writeDng('photo.dng', size, () => [9000]) : await writeTiff('photo.tif', { ...size, tags: DETAILS_TAGS }, () => [90]);
+    expect((await fs.readFile(file)).includes('serial number')).toBe(true);
+    await openFile(file);
+    await expect(cameraInfo()).toHaveText('ISO 400   35 mm   ƒ/2.8   1/250 sec');
+
+    for (const exif of await exportedExif()) {
+      expect(readCameraDetails(exif)).toEqual(DETAILS);
+      expect(exif.includes(Buffer.from([0x7c, 0x92]))).toBe(false); // MakerNote's tag
+      expect(exif.includes('serial number')).toBe(false);
+    }
+  });
+}
+
+test('a raw without GPS exports without a GPS block, and one without any details shows none', async () => {
+  const { latitude, longitude, altitude, ...rest } = DETAILS;
+  await openFile(await writeDng('no-gps.dng', { width: 80, height: 60, tags: { 34853: null } }, () => [9000]));
+  for (const exif of await exportedExif()) {
+    expect(readCameraDetails(exif)).toEqual(rest);
+    expect(exif.includes(Buffer.from([0x25, 0x88]))).toBe(false); // the GPS directory's tag
+  }
+
+  await openFile(await writeDng('bare.dng', { width: 80, height: 60, tags: { 34665: null, 34853: null } }, () => [9000]));
+  await expect(cameraInfo()).toBeEmpty();
+});
+
 test('a raw of every orientation opens the same way up as a PNG with that orientation', async () => {
   const [width, height] = [48, 32];
   const greyAt = (x, y) => new Array(3).fill(40 + x * 2 + y * 3);
@@ -3387,33 +3426,51 @@ async function readoutValues() {
 // The percentages an exported file's RGBA `pixel` gives, as the readout writes them.
 const percentages = (pixel) => pixel.slice(0, 3).map((level) => ((level / 255) * 100).toFixed(1));
 
-test('hovering a patch of known colour shows its RGB percentages in place of the camera info, and the size stays', async () => {
+test('hovering a patch of known colour shows its RGB percentages beside the size, and the camera info stays', async () => {
   await openFile(await writeRotated('portrait.jpg'));
   await expect(rgbReadout()).toBeHidden();
-  await openDrawn('known.png', [[0, 0, 400, 300, '#73665f']]); // 115, 102, 95
+  await hover(0, 0);
+  await expect(rgbReadout()).toBeVisible();
+  await expect(cameraInfo()).toHaveText('ISO 100   35 mm   ƒ/2.8   1/250 sec');
+  await expect(cameraInfo()).toBeVisible();
 
+  await openDrawn('known.png', [[0, 0, 400, 300, '#73665f']]); // 115, 102, 95
   await hover(0, 0);
   await expect(rgbReadout()).toHaveText('R \u200745.1 %  G \u200740.0 %  B \u200737.3 %');
   await expect(photoSize()).toHaveText('400\u202f×\u202f300 px');
 });
 
-test('leaving the photo, or hovering a fully transparent pixel, brings back the camera info', async () => {
+test('a long size and the RGB values fit side by side in the narrowest Inspector, and a longer size is cut before them', async () => {
+  await dragInspectorEdge(2000);
+  expect(await inspectorWidth()).toBe(280);
+  await openDrawn('wide.png', [[0, 0, 11656, 1000, '#ffffff']], [11656, 1000]);
+  await hover(0, 0);
+  await expect(rgbReadout()).toHaveText('R 100.0 %  G 100.0 %  B 100.0 %');
+  const isCut = (line) => line.evaluate((element) => element.scrollWidth > element.clientWidth);
+  expect([await isCut(photoSize()), await isCut(rgbReadout())]).toEqual([false, false]);
+  const [size, readout, info] = [await photoSize().boundingBox(), await rgbReadout().boundingBox(), await page.locator('.histogram-info').boundingBox()];
+  expect(readout.x).toBeGreaterThan(size.x + size.width);
+  expect(readout.x + readout.width).toBeLessThanOrEqual(info.x + info.width);
+
+  await photoSize().evaluate((line) => (line.textContent = '123456\u202f×\u202f123456 px')); // longer than any photo that opens
+  expect([await isCut(photoSize()), await isCut(rgbReadout())]).toEqual([true, false]);
+  expect(await rgbReadout().boundingBox()).toEqual(readout);
+});
+
+test('leaving the photo, or hovering a fully transparent pixel, hides the RGB values', async () => {
   // portrait.jpg is 300×400 upright, so it shows at 100% with its centre over the Canvas's centre.
   await openFile(await writeRotated('portrait.jpg'));
   await hover(0, 0);
   await expect(rgbReadout()).toBeVisible();
-  await expect(cameraInfo()).toBeHidden();
 
   await hover(-250, 0); // the empty Canvas beside the photo
   await expect(rgbReadout()).toBeHidden();
-  await expect(cameraInfo()).toHaveText('ISO 100   35 mm   ƒ/2.8   1/250 sec');
   await expect(photoSize()).toBeVisible();
 
   await hover(0, 0);
   await expect(rgbReadout()).toBeVisible();
   await page.mouse.move(5, 5); // off the Canvas
   await expect(rgbReadout()).toBeHidden();
-  await expect(cameraInfo()).toBeVisible();
 
   await openDrawn('half.png', [[200, 0, 200, 300, '#3050a0']]); // the left half fully transparent
   await hover(100, 0);
@@ -3698,7 +3755,7 @@ for (const scale of process.platform === 'darwin' ? [2] : [2, 1.5]) {
   });
 }
 
-test('opening another photo while the cursor rests on the Canvas brings back the camera info', async () => {
+test('opening another photo while the cursor rests on the Canvas hides the RGB values', async () => {
   await openPatches();
   await hover(150, 100); // photo pixel (350, 250), outside the next photo
   await expect(rgbReadout()).toBeVisible();

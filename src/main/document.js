@@ -2,7 +2,7 @@
 // The renderer decides whether a photo could be shown and reports back by ID, so the two can't disagree.
 const fs = require('node:fs/promises');
 const path = require('node:path');
-const { extractExif, readCameraInfo } = require('./exif.js');
+const { extractExif, readCameraDetails, writeExif } = require('./exif.js');
 
 const RAWS = [
   ...['3fr', 'arw', 'cr2', 'cr3', 'crw', 'dcr', 'dng', 'erf', 'fff', 'iiq', 'kdc', 'mef', 'mos', 'mrw', 'nef', 'nrw', 'orf', 'pef'],
@@ -36,8 +36,8 @@ function createDocumentFile({ showOpenDialog, showErrorBox }) {
 
   return {
     /**
-     * Shows the open dialog on `win`. Resolves to { id, name, bytes, cameraInfo }, or null if cancelled, unreadable or
-     * dropped (see dropBelow). `cameraInfo` is what readCameraInfo() gives.
+     * Shows the open dialog on `win`. Resolves to { id, name, bytes }, or null if cancelled, unreadable or dropped (see
+     * dropBelow).
      */
     async choose(win) {
       const { canceled, filePaths } = await showOpenDialog(win, {
@@ -54,10 +54,11 @@ function createDocumentFile({ showOpenDialog, showErrorBox }) {
         showOpenError(file.name);
         return null;
       }
-      file.exif = extractExif(bytes); // kept for Export, because the file can be moved or deleted meanwhile
+      // Kept for Export, because the file can be moved or deleted meanwhile. A raw's comes from the renderer, once decoded.
+      file.exif = /\.tiff?$/i.test(file.name) ? writeExif(readCameraDetails(bytes)) : extractExif(bytes);
       dropBelow = id;
       waiting.set(id, file);
-      return { id, name: file.name, bytes, cameraInfo: readCameraInfo(file.exif) };
+      return { id, name: file.name, bytes };
     },
 
     /** The file with this ID, { name, path, exif }, or undefined if the renderer has reported on it or on a newer one. */
