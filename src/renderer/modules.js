@@ -3,6 +3,7 @@
 // removeButton and element.
 import { ADJUSTMENTS, MODULES, adjustmentsFor, clamp, defaultDevelopSettings, format, fromSlider, parse, toSlider } from './adjustments.js';
 import { CURVES, createToneCurve } from './tone-curve.js';
+import { LIGHT_SOURCES, lightSourceOf, lightSources } from './white-balance.js';
 
 const adjustmentByKey = new Map(ADJUSTMENTS.map((adjustment) => [adjustment.key, adjustment]));
 
@@ -107,6 +108,10 @@ export class Slider {
     this.show(adjustment.default, adjustment);
   }
 
+  get value() {
+    return this.#value;
+  }
+
   /** Shows `value`, as `adjustment` has it if the photo now needs another range or spacing. */
   show(value, adjustment = this.#adjustment) {
     this.#adjustment = adjustment;
@@ -168,18 +173,42 @@ class Module {
   }
 }
 
-/** A Module of Sliders under its headings. Calls `onChange` with an Adjustment's key and new value whenever the user changes one. */
+/** A Module of Sliders under its headings. Calls `onChange` with the new values, by key, of the Adjustments the user changes. */
 export class SliderModule extends Module {
   #sliders = new Map();
+  /** The menu of light sources, if this Module has it. Only a raw with colours shows it. */
+  #lightMenu;
 
   constructor(module, onChange, photo) {
     super(module, photo);
-    for (const { title, keys, eyedropper } of module.headings) {
+    const change = (changes) => {
+      onChange(changes);
+      this.#showLight();
+    };
+    for (const { title, keys, eyedropper, lightSources: hasMenu } of module.headings) {
       const group = element('section', { className: 'adjustment-group' });
       if (title) group.append(element('h3', { className: 'inspector-title', textContent: title }));
       if (eyedropper) group.append(eyedropperButton());
+      if (hasMenu) {
+        this.#lightMenu = element('select', { className: 'light-menu', ariaLabel: title, hidden: true });
+        this.#lightMenu.addEventListener('change', () => {
+          const { temp, tint } = lightSources(this.photo())[this.#lightMenu.selectedIndex];
+          this.#sliders.get('temp').show(temp);
+          this.#sliders.get('tint').show(tint);
+          change({ temp, tint });
+        });
+        // Typing "Fluor" picks it, so its R isn't the key for Crop mode, as an R by itself is.
+        let typedAt = -Infinity;
+        this.#lightMenu.addEventListener('keydown', (event) => {
+          if (event.key.toLowerCase() !== 'r') typedAt = event.timeStamp;
+          else if (event.timeStamp - typedAt < 1000) event.stopPropagation(); // the menu forgets the letters after a second too
+        });
+        for (const { name } of LIGHT_SOURCES) this.#lightMenu.append(element('option', { textContent: name }));
+        this.#lightMenu.append(element('option', { textContent: 'Custom', disabled: true })); // it's shown, never picked
+        group.append(this.#lightMenu);
+      }
       for (const key of keys) {
-        const slider = new Slider(adjustmentByKey.get(key), title, (value) => onChange(key, value), () => this.defaults()[key]);
+        const slider = new Slider(adjustmentByKey.get(key), title, (value) => change({ [key]: value }), () => this.defaults()[key]);
         group.append(slider.element);
         this.#sliders.set(key, slider);
       }
@@ -189,16 +218,26 @@ export class SliderModule extends Module {
 
   show(settings) {
     for (const adjustment of adjustmentsFor(this.photo())) this.#sliders.get(adjustment.key)?.show(settings[adjustment.key], adjustment);
+    this.#showLight();
+  }
+
+  /** Shows the light source that Temp and Tint match. */
+  #showLight() {
+    if (!this.#lightMenu) return;
+    const photo = this.photo();
+    this.#lightMenu.hidden = !photo?.camera;
+    if (this.#lightMenu.hidden) return;
+    this.#lightMenu.value = lightSourceOf(photo, { temp: this.#sliders.get('temp').value, tint: this.#sliders.get('tint').value });
   }
 }
 
-/** The Tone Curve Module. Calls `onChange` with a curve's key and new points whenever the user changes them. */
+/** The Tone Curve Module. Calls `onChange` with a curve's new points, by its key, whenever the user changes them. */
 export class ToneCurveModule extends Module {
   #toneCurve;
 
   constructor(module, onChange, photo) {
     super(module, photo);
-    this.#toneCurve = createToneCurve(this.body, this.body, onChange);
+    this.#toneCurve = createToneCurve(this.body, this.body, (key, points) => onChange({ [key]: points }));
   }
 
   /** Shows the curves in `settings`, and lets the user change them if the Module is now enabled. */

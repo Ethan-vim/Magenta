@@ -32,6 +32,7 @@
   --crop-grid: rgb(230 230 230 / 0.5);
   --crop-shade: rgb(0 0 0 / 0.35);
 
+  --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23e6e6e6' stroke-width='1.5'/%3E%3C/svg%3E");
   --inspector-width: 330px;
   --radius: 3px;
 
@@ -137,13 +138,15 @@ body {
 
 .button-primary:focus,
 .button-link:focus,
-.adjustment input:focus {
+.adjustment input:focus,
+.light-menu:focus {
   outline: none;
 }
 
 .button-primary:focus-visible,
 .button-link:focus-visible,
-.adjustment input:focus-visible {
+.adjustment input:focus-visible,
+.light-menu:focus-visible {
   outline: 2px solid var(--text);
   outline-offset: 2px;
 }
@@ -649,7 +652,7 @@ kbd {
   flex: none;
   width: 10px;
   height: 6px;
-  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23e6e6e6' stroke-width='1.5'/%3E%3C/svg%3E");
+  background: var(--chevron);
   transition: transform 0.1s;
 }
 
@@ -749,6 +752,27 @@ kbd {
 
 .adjustment-group + .adjustment-group {
   margin-top: 12px;
+}
+
+.light-menu:not([hidden]) {
+  display: block;
+  width: 100%;
+  margin-bottom: 8px;
+  padding: 3px 24px 3px 8px;
+  appearance: none;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--inspector-bg) var(--chevron) right 8px center no-repeat;
+  color: var(--text);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.light-menu:hover {
+  background-color: var(--border);
+  border-color: var(--text-muted);
 }
 
 .adjustment {
