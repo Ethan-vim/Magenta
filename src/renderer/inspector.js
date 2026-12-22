@@ -49,6 +49,8 @@ export function createInspector(container, onChange) {
   const noMatch = container.querySelector('#no-match');
 
   let developSettings = defaultDevelopSettings();
+  /** The open Document's photo, whose defaults the Modules reset to, or null. */
+  let photo = null;
   const savedLayout = readLayout(localStorage.getItem(LAYOUT_KEY));
   /** The ids of the Modules in Main. */
   let main = savedLayout.main;
@@ -59,7 +61,7 @@ export function createInspector(container, onChange) {
   };
   const entries = MODULES.map((entry) => {
     const { id, title } = entry;
-    const module = entry.toneCurve ? new ToneCurveModule(entry, change) : new SliderModule(entry, change);
+    const module = new (entry.toneCurve ? ToneCurveModule : SliderModule)(entry, change, () => photo);
     module.expanded = !savedLayout.collapsed.includes(id);
     module.element.addEventListener('toggle', saveLayout);
     // Neither button takes a double-click's second click: another Module's cross, or Add, is under the cursor by then.
@@ -132,10 +134,11 @@ export function createInspector(container, onChange) {
   return {
     /**
      * Shows the Develop settings of a newly opened Document, or after Undo or Redo, and lets the user change them. Puts the
-     * Modules they change in Main.
+     * Modules they change from the defaults of `documentPhoto`, the Document's photo, in Main.
      */
-    open(settings) {
+    open(settings, documentPhoto) {
       developSettings = settings;
+      photo = documentPhoto;
       for (const { id, module } of entries) {
         module.body.disabled = false; // first, as the Tone Curve only lets its points be focused in an enabled fieldset
         module.show(settings);
