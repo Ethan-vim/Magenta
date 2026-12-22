@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { asShot, whiteBalance, whitePoint } = require('../../src/renderer/white-balance.js');
+const { asShot, lightSourceOf, lightSources, whiteBalance, whitePoint } = require('../../src/renderer/white-balance.js');
 const { defaultDevelopSettings } = require('../../src/renderer/adjustments.js');
 const { readRaw } = require('../../src/renderer/raw.js');
 const { buildDng, neutralIn, CAMERA } = require('../tiff-file.js');
@@ -99,4 +99,17 @@ test("a Rendered photo's Temp and Tint are the gains they always were", () => {
   const gains = [1.125 * 0.96, 1.08, 0.875 * 0.96];
   const expected = gains.map((gain) => gain / luminance(gains));
   assertClose(whiteBalance(photo, { temp: 50, tint: -40 }), [expected[0], 0, 0, 0, expected[1], 0, 0, 0, expected[2]], 1e-12);
+});
+
+test('a light source is the first one whose Temp and Tint both match, or else Custom', async () => {
+  const photo = await rawPhoto();
+  assert.deepEqual(lightSources(photo).map(({ name, temp, tint }) => [name, temp, tint]), [
+    ['As Shot', 5200, 8], ['Daylight', 5500, 10], ['Cloudy', 6500, 10], ['Shade', 7500, 10],
+    ['Tungsten', 2850, 0], ['Fluorescent', 3800, 21], ['Flash', 5500, 0],
+  ]);
+  for (const { name, temp, tint } of lightSources(photo)) assert.equal(lightSourceOf(photo, { temp, tint }), name);
+  assert.equal(lightSourceOf(photo, { temp: 2850, tint: 1 }), 'Custom');
+  assert.equal(lightSourceOf(photo, { temp: 2851, tint: 0 }), 'Custom');
+  const shotAsFlash = { ...photo, defaults: { ...photo.defaults, temp: 5500, tint: 0 } };
+  assert.equal(lightSourceOf(shotAsFlash, { temp: 5500, tint: 0 }), 'As Shot');
 });

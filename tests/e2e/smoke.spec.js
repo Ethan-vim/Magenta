@@ -3163,6 +3163,93 @@ test("a raw's Sidecar keeps Kelvin but leaves out As Shot, reads back, and is cl
   await expectWhiteBalance(kelvin(2000), '+150');
 });
 
+const lightMenu = () => page.getByRole('combobox', { name: 'White balance' });
+const expectLight = (name) => expect(lightMenu().locator('option:checked')).toHaveText(name);
+
+test('picking a light source sets Temp and Tint as one Step, and the menu follows them', async () => {
+  const file = await writeDng('d55.dng', ...d55Dng);
+  await openFile(file);
+  await expectLight('As Shot');
+  await expect(lightMenu().locator('option')).toHaveText(['As Shot', 'Daylight', 'Cloudy', 'Shade', 'Tungsten', 'Fluorescent', 'Flash', 'Custom']);
+  await expect(lightMenu().locator('option:disabled')).toHaveText(['Custom']);
+  const asShot = await greyPatch();
+
+  await lightMenu().selectOption('Tungsten');
+  await expectWhiteBalance(kelvin(2850), '0');
+  await expect.poll(greyPatch).not.toEqual(asShot);
+  await undoButton().click();
+  await expectWhiteBalance(kelvin(5502), '+10');
+  await expectLight('As Shot');
+  await expect.poll(greyPatch).toEqual(asShot);
+  await expect(undoButton()).toBeDisabled();
+  await redoButton().click();
+  await expectWhiteBalance(kelvin(2850), '0');
+  await expectLight('Tungsten');
+
+  for (const label of ['Temp', 'Tint']) {
+    await slider(label).press('ArrowUp');
+    await expectLight('Custom');
+    await slider(label).press('ArrowDown');
+    await expectLight('Tungsten');
+  }
+  // By the keyboard: letters pick the entry that starts with them, without its R entering Crop mode as an R by itself does.
+  await removeButton('Basic').focus();
+  await page.keyboard.press('Tab');
+  await expect(lightMenu()).toBeFocused();
+  const cropButton = page.getByRole('button', { name: 'Crop', exact: true });
+  await page.keyboard.type('fluor');
+  await expectWhiteBalance(kelvin(3800), '+21');
+  await expect(cropButton).toHaveAttribute('aria-pressed', 'false');
+  await page.waitForTimeout(1100); // by then it's a new word
+  for (const pressed of ['true', 'false']) {
+    await page.keyboard.press('r');
+    await expect(cropButton).toHaveAttribute('aria-pressed', pressed);
+  }
+  await undoButton().click();
+  await expectLight('Tungsten');
+  await enter('Tint', '3');
+  await expectLight('Custom');
+  await lightMenu().selectOption('As Shot');
+  await expectWhiteBalance(kelvin(5502), '+10');
+  await expect.poll(greyPatch).toEqual(asShot);
+
+  // The Sidecar is the same as when the values are typed.
+  const saved = async () => (await sidecarOf('d55.dng').catch(() => null))?.developSettings;
+  await enter('Temp', '7500');
+  await expectLight('Shade');
+  await expect.poll(async () => (await saved())?.temp).toBe(7500);
+  const typed = await saved();
+  await lightMenu().selectOption('Tungsten');
+  await expect.poll(async () => (await saved())?.temp).toBe(2850);
+  await lightMenu().selectOption('Shade');
+  await expect.poll(saved).toEqual(typed);
+  await openFile(fixture('opaque.jpg'));
+  await openFile(file);
+  await expectLight('Shade');
+  await removeButton('Basic').click();
+  await expandModuleOf('Temp');
+  await expectLight('As Shot');
+});
+
+test('only a raw with colours has the menu of light sources, which fits the narrowest Inspector', async () => {
+  await expect(lightMenu()).toHaveCount(0);
+  const raw = await writeDng('d55.dng', ...d55Dng);
+  const grey = await writeDng('grey.dng', { width: 400, height: 300 }, () => [20000]);
+  for (const other of [fixture('opaque.jpg'), grey]) {
+    await openFile(raw);
+    await expect(lightMenu()).toBeVisible();
+    await openFile(other);
+    await expect(lightMenu()).toHaveCount(0);
+  }
+
+  await openFile(raw);
+  await dragInspectorEdge(500);
+  expect(await inspectorWidth()).toBe(280);
+  const [menu, row] = [await lightMenu().boundingBox(), await page.locator('.adjustment').filter({ has: slider('Temp') }).boundingBox()];
+  expect([menu.x, menu.width]).toEqual([row.x, row.width]);
+  expect(menu.y + menu.height).toBeLessThanOrEqual(row.y);
+});
+
 test('at As Shot every Adjustment, Dehaze included, gives the pixels it gave before raws had Kelvin', async () => {
   // Smooth colours with some noise, from black to past white.
   const file = buildDng({ width: 64, height: 48, ...rawLevels }, (x, y) =>

@@ -8,6 +8,17 @@ const TINT_SCALE = 3000;
 /** The least a camera records of a white, as a fraction of its strongest channel, as in the DNG SDK: a far Tint can go below 0. */
 const LEAST_RESPONSE = 0.001;
 
+/** The menu of light sources, with the Temp and Tint that Lightroom gives each. As Shot's are the photo's own. */
+export const LIGHT_SOURCES = [
+  { name: 'As Shot' },
+  { name: 'Daylight', temp: 5500, tint: 10 },
+  { name: 'Cloudy', temp: 6500, tint: 10 },
+  { name: 'Shade', temp: 7500, tint: 10 },
+  { name: 'Tungsten', temp: 2850, tint: 0 },
+  { name: 'Fluorescent', temp: 3800, tint: 21 },
+  { name: 'Flash', temp: 5500, tint: 0 },
+];
+
 /**
  * Robertson's isotemperature lines (Wyszecki and Stiles, Color Science), which cross the Planckian locus: each one's mireds,
  * the (u, v) where it crosses, and its slope. u at 325 is 0.24792, as the book's 0.24702 is a misprint.
@@ -58,6 +69,14 @@ export function asShot(multipliers, xyzToCamera) {
   const tint = -TINT_SCALE * ((u - line.u) * line.du + (v - line.v) * line.dv);
   const [tempRange, tintRange] = adjustmentsFor({ camera: true });
   return { temp: clamp(tempRange, Math.round(1e6 / line.mireds)), tint: clamp(tintRange, Math.round(tint)) + 0 }; // no -0
+}
+
+/** LIGHT_SOURCES with the Temp and Tint of each for `photo`, a raw with colours. */
+export const lightSources = ({ defaults: { temp, tint } }) => LIGHT_SOURCES.map((source) => ({ temp, tint, ...source }));
+
+/** The name of the first of `photo`'s light sources that has this Temp and Tint, or 'Custom'. */
+export function lightSourceOf(photo, { temp, tint }) {
+  return lightSources(photo).find((source) => source.temp === temp && source.tint === tint)?.name ?? 'Custom';
 }
 
 /**

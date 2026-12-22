@@ -55,8 +55,8 @@ export function createInspector(container, onChange) {
   /** The ids of the Modules in Main. */
   let main = savedLayout.main;
 
-  const change = (key, value) => {
-    developSettings = { ...developSettings, [key]: value };
+  const change = (changes) => {
+    developSettings = { ...developSettings, ...changes };
     onChange(developSettings);
   };
   const entries = MODULES.map((entry) => {
