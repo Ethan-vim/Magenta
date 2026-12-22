@@ -4,6 +4,7 @@ import { ADJUSTMENTS } from './adjustments.js';
 import { toPhoto, turned } from './crop.js';
 import { decodeSrgb } from './tiff.js';
 import { CURVE_TABLE_SIZE, CURVES, curvesTable, isStraight } from './tone-curve.js';
+import { whiteBalance } from './white-balance.js';
 
 const PHOTO_FORMAT = 'rgba8unorm-srgb'; // of the photos that the browser decodes
 const FLOAT_PHOTO_FORMAT = 'rgba16float'; // of the others, linear
@@ -46,6 +47,7 @@ const HISTOGRAM_TILE = 64; // the side of the square each workgroup counts
  * @property {GPUTexture} darkChannel how hazy Dehaze finds each area (see develop.wgsl)
  * @property {GPUBuffer} haze Dehaze's haze colour, as a uniform
  * @property {object} [defaults] the Develop settings that a Raw photo starts at instead of the usual ones
+ * @property {{ xyzToCamera: number[], cameraToSrgb: number[] }} [camera] the matrices of a Raw photo that has colours
  * @property {object} detail the kept copies of the detail pre-pass, `full` size and as `shown` (see detailed())
  * @property {() => void} destroy frees them all
  */
@@ -108,11 +110,11 @@ export async function createPipeline() {
   const readPixel = device.createComputePipeline({ layout: 'auto', compute: { module, entryPoint: 'readPixel' } });
 
   const sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear' });
-  // The Uniforms struct in develop.wgsl: the Canvas's 18 numbers (checker colours, visible part, origin, square size,
-  // Clipping overlay, sharp pixels), then one per Adjustment, then the photo's width and height, whether the Tone
-  // Curve is on and the Crop's 8, padded to a multiple of 16 bytes.
+  // The Uniforms struct in develop.wgsl: White balance's matrix as 12 numbers, then the Canvas's 18 (checker colours,
+  // visible part, origin, square size, Clipping overlay, sharp pixels), then one per Adjustment, then the photo's width and
+  // height, whether the Tone Curve is on and the Crop's 8, padded to a multiple of 16 bytes.
   const canvasUniformCount = 18;
-  const uniformsSize = Math.ceil((canvasUniformCount + ADJUSTMENTS.length + 11) / 4) * 16;
+  const uniformsSize = Math.ceil((12 + canvasUniformCount + ADJUSTMENTS.length + 11) / 4) * 16;
   const uniforms = device.createBuffer({ size: uniformsSize, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   // The Tone Curve's lookup texture (see curvesTable()), and the curves it was last baked from.
   const toneCurve = device.createTexture({
@@ -244,7 +246,8 @@ export async function createPipeline() {
     const curveOn = !Object.values(curves).every(isStraight);
     const { width, height } = turned(photo, crop);
     const cropValues = [2 * crop.x - width, 2 * crop.y - height, crop.width, crop.height, ...toPhoto(crop)];
-    const values = [...canvasValues, ...adjustments, photo.width, photo.height, +curveOn, ...cropValues];
+    const balance = paddedRows(whiteBalance(photo, developSettings));
+    const values = [...balance, ...canvasValues, ...adjustments, photo.width, photo.height, +curveOn, ...cropValues];
     device.queue.writeBuffer(uniforms, 0, new Float32Array(values));
     // Baked only when a curve changes; the queue keeps each submission's table in order with the uniforms.
     const key = JSON.stringify(curves);
@@ -385,7 +388,7 @@ export async function createPipeline() {
      * @returns {Promise<Photo>}
      */
     async load(decoded) {
-      const { pixels, layout, matrix, orientation = 1, defaults } = decoded; // a bitmap has none of these, and is upright already
+      const { pixels, layout, matrix, orientation = 1, defaults, camera } = decoded; // a bitmap has none of these, and is upright already
       const storedSize = [decoded.width, decoded.height];
       const size = orientation >= 5 ? storedSize.toReversed() : storedSize; // turned a quarter
       const [width, height] = size;
@@ -405,10 +408,9 @@ export async function createPipeline() {
         else upload(original, pixels, 4);
         // The Finish struct in finish.wgsl. A matrix with nothing negative keeps every colour inside Rec.709, so there the
         // purest ones, on its edge, can stay as pure as in a PNG.
-        const rows = [0, 3, 6].flatMap((row) => [...matrix.slice(row, row + 3), 0]);
         const compress = matrix.some((value) => value < 0);
         finish = device.createBuffer({ size: 64, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
-        device.queue.writeBuffer(finish, 0, new Float32Array([...rows, orientation, +compress]));
+        device.queue.writeBuffer(finish, 0, new Float32Array([...paddedRows(matrix), orientation, +compress]));
       } else {
         device.queue.copyExternalImageToTexture({ source: decoded }, { texture: original }, storedSize);
         decoded.close();
@@ -453,6 +455,7 @@ export async function createPipeline() {
         darkChannel,
         haze,
         defaults,
+        camera,
         detail: {},
         destroy() {
           freeDetail(photo);
@@ -602,6 +605,11 @@ export function hazeColour(values, width, height, rowLength) {
     haziest++;
   }
   return sum.map((total) => total / haziest);
+}
+
+// A 3 × 3 matrix's rows as a uniform mat3x3f's columns, which are 4 numbers apart.
+function paddedRows(matrix) {
+  return [0, 3, 6].flatMap((row) => [...matrix.slice(row, row + 3), 0]);
 }
 
 // The linear-light [r, g, b] of a #rrggbb colour.

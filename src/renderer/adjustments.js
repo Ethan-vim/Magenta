@@ -1,6 +1,7 @@
 // The Adjustments with a slider. To add one, add it here, in the Uniforms struct in develop.wgsl in the same order (pipeline.js
 // packs them in this order), as a step in developed() there, which applies them in its own order, and to its Module in MODULES.
-// Values are whole numbers; `decimals` is how many of their digits are shown after the point.
+// Values are whole numbers; `decimals` is how many of their digits are shown after the point, and `step` is what an arrow key
+// changes them by.
 export const ADJUSTMENTS = [
   { key: 'temp', label: 'Temp', min: -100, max: 100, default: 0, step: 1, decimals: 0 },
   { key: 'tint', label: 'Tint', min: -100, max: 100, default: 0, step: 1, decimals: 0 },
@@ -27,6 +28,20 @@ export const ADJUSTMENTS = [
   { key: 'grainSize', label: 'Grain Size', min: 0, max: 100, default: 25, step: 1, decimals: 0 },
   { key: 'grainRoughness', label: 'Grain Roughness', min: 0, max: 100, default: 50, step: 1, decimals: 0 },
 ];
+
+/**
+ * What a Raw photo that has colours has instead, both absolute: Temp in Kelvin, on a slider spaced in `mireds`, and Tint. They
+ * start at its own As Shot. Such a photo has a `camera`; every other one keeps the Temp and Tint above.
+ */
+const CAMERA_ADJUSTMENTS = {
+  temp: { key: 'temp', label: 'Temp', min: 2000, max: 50000, step: 50, decimals: 0, mireds: true, unit: 'K' },
+  tint: { key: 'tint', label: 'Tint', min: -150, max: 150, step: 1, decimals: 0 },
+};
+
+/** The Adjustments with a slider that `photo` has, in the order of ADJUSTMENTS, or those themselves without a photo. */
+export function adjustmentsFor(photo) {
+  return photo?.camera ? ADJUSTMENTS.map((adjustment) => CAMERA_ADJUSTMENTS[adjustment.key] ?? adjustment) : ADJUSTMENTS;
+}
 
 /**
  * The Modules, in the order they are shown: each one's id, title, and either its headings with the keys of the Adjustments
@@ -82,14 +97,28 @@ export function clamp({ min, max }, value) {
   return Math.min(Math.max(value, min), max);
 }
 
-/** The text shown for `value`: +1.25, 0.00 or -1.25 with two decimals. Unsigned when the Adjustment can't go below 0. */
-export function format({ min, decimals }, value) {
-  return (value > 0 && min < 0 ? '+' : '') + (value / 10 ** decimals).toFixed(decimals);
+/** Where on its slider `value` is, which runs from where `min` is to where `max` is. */
+export const toSlider = ({ mireds }, value) => (mireds ? -1e6 / value : value);
+
+/** The value at `place` on its slider. */
+export const fromSlider = ({ mireds }, place) => (mireds ? Math.round(-1e6 / place) : place);
+
+/**
+ * The text shown for `value`: +1.25, 0.00 or -1.25 with two decimals. Unsigned when the Adjustment can't go below 0, and with
+ * its unit if it has one: 5200 K.
+ */
+export function format({ min, decimals, unit }, value) {
+  return (value > 0 && min < 0 ? '+' : '') + (value / 10 ** decimals).toFixed(decimals) + (unit ? `\u202f${unit}` : '');
 }
 
-/** The value (not clamped) that `text` stands for, or null if it isn't a number this Adjustment can show. */
-export function parse({ decimals }, text) {
+/**
+ * The value (not clamped) that `text` stands for, with or without the unit, or null if it isn't a number this Adjustment can
+ * show.
+ */
+export function parse({ decimals, unit }, text) {
+  text = text.trim();
+  if (unit && text.toUpperCase().endsWith(unit)) text = text.slice(0, -unit.length).trim();
   const number = decimals > 0 ? /^[+-]?(\d+\.?\d*|\.\d+)$/ : /^[+-]?\d+$/;
-  if (!number.test(text.trim())) return null;
+  if (!number.test(text)) return null;
   return Math.round(Number(text) * 10 ** decimals) + 0; // + 0 turns -0 into 0
 }

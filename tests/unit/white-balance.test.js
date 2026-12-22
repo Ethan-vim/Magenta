@@ -1,0 +1,102 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { asShot, whiteBalance, whitePoint } = require('../../src/renderer/white-balance.js');
+const { defaultDevelopSettings } = require('../../src/renderer/adjustments.js');
+const { readRaw } = require('../../src/renderer/raw.js');
+const { buildDng, neutralIn, CAMERA } = require('../tiff-file.js');
+
+const IDENTITY = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+const D65 = [0.3127, 0.329];
+const D55 = [0.3324, 0.3474];
+const ILLUMINANT_A = [0.4476, 0.4074];
+
+function assertClose(actual, expected, tolerance, what = '') {
+  assert.equal(actual.length, expected.length, what);
+  for (const [i, value] of expected.entries()) assert.ok(Math.abs(actual[i] - value) <= tolerance, `${what} [${actual}] is not [${expected}]`);
+}
+
+/** The As Shot of the camera of tiff-file.js in light whose white point is `white`. */
+const seenIn = (white) => Object.values(asShot(neutralIn(white).map((value) => 1 / value), CAMERA.matrix));
+
+/** The linear Rec.709 colour that a grey of 1 turns into. */
+const greyThrough = (matrix) => [0, 3, 6].map((row) => matrix[row] + matrix[row + 1] + matrix[row + 2]);
+const luminance = ([r, g, b]) => 0.2126 * r + 0.7152 * g + 0.0722 * b;
+
+/** A Raw photo, as far as its white balance goes. */
+async function rawPhoto() {
+  const { width, height, camera, defaults } = await readRaw(buildDng({ width: 64, height: 64 }, () => [0, 0, 0]));
+  return { width, height, camera, defaults: { ...defaults, temp: 5200, tint: 8 } };
+}
+
+// Daylight is greener than the glow of a hot body that Tint 0 is on, so it's at about +10, as in the DNG SDK and Lightroom.
+test("Kelvin and Tint give the white points of the CIE's illuminants, and the other way round", () => {
+  assertClose(whitePoint(6504, 10), D65, 0.0005);
+  assertClose(whitePoint(5503, 10), D55, 0.0005);
+  assertClose(whitePoint(2856, 0), ILLUMINANT_A, 0.0005);
+
+  assertClose(seenIn(D65), [6504, 10], 10);
+  assertClose(seenIn(D55), [5503, 10], 10);
+  assertClose(seenIn(ILLUMINANT_A), [2856, 0], 5);
+});
+
+test('Kelvin and Tint come back from their white point', () => {
+  for (const temp of [2000, 2850, 3077, 4321, 5500, 7500, 12000, 50000]) {
+    for (const tint of [-150, -40, 0, 21, 150]) {
+      const [backTemp, backTint] = seenIn(whitePoint(temp, tint));
+      assertClose([1e6 / backTemp, backTint], [1e6 / temp, tint], 1, `${temp} K, ${tint}:`);
+    }
+  }
+});
+
+test('As Shot is in whole numbers within the ranges, whatever the light', () => {
+  assert.equal(seenIn([0.6, 0.38])[0], 2000); // a candle's
+  assert.equal(seenIn([0.24, 0.24])[0], 50000); // a blue sky's
+  assert.equal(seenIn([0.3, 0.6])[1], 150); // a green lamp's
+  assert.equal(seenIn([0.4, 0.2])[1], -150); // a pink one's
+});
+
+test('at As Shot a raw is left exactly as it was developed', async () => {
+  const photo = await rawPhoto();
+  assert.deepEqual(whiteBalance(photo, defaultDevelopSettings(photo)), IDENTITY);
+});
+
+test('below As Shot grey turns blue, above it amber, and a positive Tint makes it magenta, all as bright as before', async () => {
+  const photo = await rawPhoto();
+  const grey = (temp, tint) => {
+    const colour = greyThrough(whiteBalance(photo, { temp, tint }));
+    assert.ok(Math.abs(luminance(colour.map((value) => Math.max(value, 0))) - 1) < 1e-9);
+    return colour;
+  };
+  const [coolR, , coolB] = grey(4000, 8);
+  assert.ok(coolB > coolR + 0.1);
+  const [warmR, , warmB] = grey(8000, 8);
+  assert.ok(warmR > warmB + 0.1);
+  const [magentaR, magentaG, magentaB] = grey(5200, 40);
+  assert.ok(magentaG < Math.min(magentaR, magentaB) - 0.05);
+  const [greenR, greenG, greenB] = grey(5200, -40);
+  assert.ok(greenG > Math.max(greenR, greenB) + 0.05);
+  for (const [temp, tint] of [[2000, 150], [2000, -150], [50000, 150], [50000, -150]]) grey(temp, tint);
+});
+
+test('the Temp and Tint of the light make neutral what the camera recorded of a grey in it', async () => {
+  const photo = await rawPhoto();
+  const { temp, tint } = photo.defaults;
+  const developed = (light) => {
+    const [shot, own] = [neutralIn(whitePoint(temp, tint)), neutralIn(light)].map((neutral) => neutral.map((value) => value / neutral[1]));
+    const colour = own.map((value, c) => value / shot[c]);
+    return [0, 3, 6].map((row) => photo.camera.cameraToSrgb.slice(row, row + 3).reduce((sum, value, c) => sum + value * colour[c], 0));
+  };
+  const light = whitePoint(3000, -12);
+  const cast = developed(light);
+  const matrix = whiteBalance(photo, { temp: 3000, tint: -12 });
+  const [r, g, b] = [0, 3, 6].map((row) => cast.reduce((sum, value, c) => sum + matrix[row + c] * value, 0));
+  assertClose([r / g, b / g], [1, 1], 1e-6);
+});
+
+test("a Rendered photo's Temp and Tint are the gains they always were", () => {
+  const photo = { width: 400, height: 300 };
+  assert.deepEqual(whiteBalance(photo, { temp: 0, tint: 0 }), IDENTITY);
+  const gains = [1.125 * 0.96, 1.08, 0.875 * 0.96];
+  const expected = gains.map((gain) => gain / luminance(gains));
+  assertClose(whiteBalance(photo, { temp: 50, tint: -40 }), [expected[0], 0, 0, 0, expected[1], 0, 0, 0, expected[2]], 1e-12);
+});
