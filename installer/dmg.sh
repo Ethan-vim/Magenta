@@ -1,5 +1,5 @@
 #!/bin/bash
-# Makes out/Magenta-<version>-arm64.dmg from the app that `npm run package` made on an Apple silicon Mac.
+# Makes out/Magenta-<version>-arm64.dmg from the app that `npm run package -- --arch=arm64` made on a Mac.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 folder=$(mktemp -d)

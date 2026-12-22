@@ -13,7 +13,8 @@ jobs:
   build:
     strategy:
       matrix:
-        os: [macos-latest, windows-latest]
+        # An Intel Mac packages the Apple silicon app too, and GitHub is often out of Apple silicon ones.
+        os: [macos-26-intel, windows-latest]
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -35,7 +36,7 @@ jobs:
           fi
       - run: npm ci
       - run: npm test
-      - run: npm run package
+      - run: npm run package -- --arch=${{ runner.os == 'macOS' && 'arm64' || 'x64' }}
       - if: runner.os == 'macOS'
         run: installer/dmg.sh
       - if: runner.os == 'Windows'
