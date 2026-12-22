@@ -105,6 +105,9 @@ function buildTiff(options, pixelAt) {
  */
 const CAMERA = { matrix: [0.7, -0.2, -0.05, -0.45, 1.25, 0.22, -0.08, 0.2, 0.6], neutral: [0.5, 1, 0.625] };
 
+/** The colours of Fujifilm's X-Trans filter as a CFAPattern, 6 × 6: 0 red, 1 green, 2 blue. */
+const X_TRANS = [...'110112112110201021112110110112021201'].map(Number);
+
 /** What the sensor of CAMERA records of a linear sRGB `colour`, from 0 to 1, in the light that its As Shot is right for. */
 function recorded(colour) {
   const { matrix, neutral } = CAMERA;
@@ -156,8 +159,9 @@ const DETAILS_TAGS = {
 
 /**
  * A DNG raw of 16 bits whose visible area is `width` × `height`, with the sensor value or values `pixelAt(x, y)` there: 3
- * for a linear raw, 1 for a monochrome one, or for a Bayer one if there is a `cfa`, its CFAPattern. `margins` ([top, left,
- * bottom, right]) are around it. `black` has the levels of a `blackRepeat` ([rows, columns]) pattern. `tags` is buildTiff()'s.
+ * for a linear raw, 1 for a monochrome one, or for a Bayer or X-Trans one if there is a `cfa`, its CFAPattern, 2 × 2 or 6 × 6.
+ * `margins` ([top, left, bottom, right]) are around it. `black` has the levels of a `blackRepeat` ([rows, columns]) pattern.
+ * `tags` is buildTiff()'s.
  */
 function buildDng(options, pixelAt) {
   const { width, height, margins = [0, 0, 0, 0], black = [0], blackRepeat, white = 65535, cfa, tags = {}, ...rest } = options;
@@ -169,7 +173,7 @@ function buildDng(options, pixelAt) {
   const dngTags = {
     262: [SHORT, [cfa ? 32803 : 34892]], // PhotometricInterpretation: CFA or LinearRaw
     ...DETAILS_TAGS,
-    33421: cfa && [SHORT, [2, 2]], // CFARepeatPatternDim
+    33421: cfa && [SHORT, new Array(2).fill(Math.sqrt(cfa.length))], // CFARepeatPatternDim
     33422: cfa && [BYTE, cfa], // CFAPattern
     50706: [BYTE, [1, 4, 0, 0]], // DNGVersion
     50708: [ASCII, 'Magenta M1'], // UniqueCameraModel
@@ -285,4 +289,4 @@ function profile(colours, space, tags) {
   return file;
 }
 
-module.exports = { buildTiff, buildDng, CAMERA, DETAILS, DETAILS_TAGS, recorded, buildIcc, buildLookupIcc, PRIMARIES, BYTE, ASCII, SHORT, LONG, RATIONAL, UNDEFINED };
+module.exports = { buildTiff, buildDng, CAMERA, X_TRANS, DETAILS, DETAILS_TAGS, recorded, buildIcc, buildLookupIcc, PRIMARIES, BYTE, ASCII, SHORT, LONG, RATIONAL, UNDEFINED };

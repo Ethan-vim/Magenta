@@ -28,7 +28,7 @@ const SURROUNDINGS_RADIUS = 6.4;
 // Its sums of squares need more precision than ADR 0001's half floats have. Only kept while the photo opens.
 const SUMS_FORMAT = 'rgba32float';
 const SURROUNDINGS_FORMAT = 'rgba16float';
-const BAYER_CHOICE_FORMAT = 'rg16float'; // chooseBayerDirection's output, only kept while the photo opens
+const HALFWAY_FORMAT = 'rg16float'; // chooseBayerDirection's or estimateXTransGreens' output, only kept while the photo opens
 const DETAIL_FORMAT = 'rgba16float'; // the detail pre-pass's copies of the photo
 // The Histogram's 4 channels × 256 bins, each a 64-bit count in two 32-bit words, in pixels × 255.
 const HISTOGRAM_BINS = 256;
@@ -77,9 +77,11 @@ export async function createPipeline() {
     linear: rawPipeline('developLinear'),
     monochrome: rawPipeline('developMonochrome'),
     bayer: rawPipeline('developBayer'),
+    'x-trans': rawPipeline('developXTrans'),
   };
   const bayerDifferences = rawPipeline('developBayerDifferences');
-  const bayerDirection = rawPipeline('chooseBayerDirection', BAYER_CHOICE_FORMAT);
+  const bayerDirection = rawPipeline('chooseBayerDirection', HALFWAY_FORMAT);
+  const xTransGreens = rawPipeline('estimateXTransGreens', HALFWAY_FORMAT);
   const surroundingsPasses = [
     renderPipeline('surroundingsAcross', SUMS_FORMAT),
     renderPipeline('surroundingsDown', SUMS_FORMAT),
@@ -165,22 +167,29 @@ export async function createPipeline() {
     const blackLevels = device.createTexture({ size: blackSize, format: samples === 4 ? 'rgba32float' : 'r32float', usage });
     upload(blackLevels, new Float32Array(black), samples);
     // The Raw struct in demosaic.wgsl.
-    const levels = device.createBuffer({ size: 48, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
-    const isBayer = layout === 'bayer';
-    device.queue.writeBuffer(levels, 0, new Float32Array([...multipliers, ...(isBayer ? pattern : [0, 0, 0, 0]), white]));
+    const uniform = new Float32Array(44);
+    uniform.set(multipliers);
+    uniform.set(pattern, 4);
+    uniform[40] = white;
+    const levels = device.createBuffer({ size: uniform.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    device.queue.writeBuffer(levels, 0, uniform);
     const encoder = device.createCommandEncoder();
     const extraEntries = [{ binding: 2, resource: { buffer: levels } }, { binding: 3, resource: blackLevels.createView() }];
-    let choice = null;
-    if (isBayer) {
-      // `target` holds the first pass's output until the last one draws over it, which saves a texture.
-      choice = device.createTexture({ size, format: BAYER_CHOICE_FORMAT, usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT });
-      renderPass(encoder, bayerDifferences, sensor.createView(), target.createView(), { extraEntries });
-      renderPass(encoder, bayerDirection, target.createView(), choice.createView());
-      extraEntries.push({ binding: 4, resource: choice.createView() });
+    let halfway = null;
+    if (layout === 'bayer' || layout === 'x-trans') {
+      halfway = device.createTexture({ size, format: HALFWAY_FORMAT, usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT });
+      if (layout === 'bayer') {
+        // `target` holds the first pass's output until the last one draws over it, which saves a texture.
+        renderPass(encoder, bayerDifferences, sensor.createView(), target.createView(), { extraEntries });
+        renderPass(encoder, bayerDirection, target.createView(), halfway.createView());
+      } else {
+        renderPass(encoder, xTransGreens, sensor.createView(), halfway.createView(), { extraEntries });
+      }
+      extraEntries.push({ binding: 4, resource: halfway.createView() });
     }
     renderPass(encoder, developRaw[layout], sensor.createView(), target.createView(), { extraEntries });
     device.queue.submit([encoder.finish()]);
-    choice?.destroy();
+    halfway?.destroy();
     sensor.destroy();
     blackLevels.destroy();
     levels.destroy();

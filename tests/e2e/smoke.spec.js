@@ -3,7 +3,7 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const { buildExif, jpegWithExif, pngWithExif } = require('../exif-block.js');
-const { buildTiff, buildDng, DETAILS, DETAILS_TAGS, recorded, buildIcc, PRIMARIES, ASCII, SHORT, LONG } = require('../tiff-file.js');
+const { buildTiff, buildDng, X_TRANS, DETAILS, DETAILS_TAGS, recorded, buildIcc, PRIMARIES, ASCII, SHORT, LONG } = require('../tiff-file.js');
 const { extractExif, readCameraDetails } = require('../../src/main/exif.js');
 
 const fixture = (name) => path.join(__dirname, '..', 'fixtures', name);
@@ -2523,7 +2523,7 @@ test('a raw too big for one write to the GPU shows whole', async () => {
   const levels = await withPipeline(async ({ pipeline, defaults, wholePhoto }) => {
     const [width, height] = [8064, 6048]; // a 48 MP ProRAW, 390 MB
     const values = new Uint16Array(width * height * 4).fill(1000);
-    const raw = { layout: 'linear', values, blackSize: [1, 1], black: [0, 0, 0, 0], white: 1000, multipliers: [1, 1, 1, 1] };
+    const raw = { layout: 'linear', values, pattern: [], blackSize: [1, 1], black: [0, 0, 0, 0], white: 1000, multipliers: [1, 1, 1, 1] };
     const photo = await pipeline.load({ width, height, ...raw, matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1] });
     const rows = [0, 1023, 1024, 6047];
     const read = await Promise.all(rows.map((y) => pipeline.pixel(photo, wholePhoto(photo), defaults, 8063, y)));
@@ -2788,11 +2788,16 @@ test('a raw is sharpened without Detail in Main too, and Before shows it so', as
 
 // Bayer sensors, whose pixels each recorded one colour of a 2 × 2 pattern: 0 red, 1 green, 2 blue
 const bayerPatterns = { RGGB: [0, 1, 1, 2], BGGR: [2, 1, 1, 0], GRBG: [1, 0, 2, 1], GBRG: [1, 2, 0, 1] };
+// Fujifilm's X-Trans, 6 × 6, starting from three places of it, as its greens repeat every 3 pixels.
+const xTransFrom = (start) => X_TRANS.map((_, i) => X_TRANS[((Math.floor(i / 6) + start) % 6) * 6 + ((i + start) % 6)]);
+const xTransPatterns = { 'X-Trans': X_TRANS, 'X-Trans from (1, 1)': xTransFrom(1), 'X-Trans from (2, 2)': xTransFrom(2) };
+const cfaPatterns = { ...bayerPatterns, ...xTransPatterns };
 // `sensorAt(x, y)` through a filter of `cfa`: only that pixel's own colour. `black` is each place's, instead of each colour's.
-const throughCfa = (cfa, sensorAt) => (x, y) => [sensorAt(x, y)[cfa[(y % 2) * 2 + (x % 2)]]];
-const bayerBlack = (cfa) => ({ black: cfa.map((colour) => rawLevels.black[colour]), blackRepeat: [2, 2], white: rawLevels.white });
-const bayerLevels = (cfa, size, sensorAt, options) =>
-  exportedLevels(buildDng({ ...size, cfa, ...bayerBlack(cfa), ...options }, throughCfa(cfa, sensorAt)), undetailed, 'photo.dng');
+const cfaPlace = (cfa, x, y) => (y % Math.sqrt(cfa.length)) * Math.sqrt(cfa.length) + (x % Math.sqrt(cfa.length));
+const throughCfa = (cfa, sensorAt) => (x, y) => [sensorAt(x, y)[cfa[cfaPlace(cfa, x, y)]]];
+const cfaBlack = (cfa) => ({ black: cfa.map((colour) => rawLevels.black[colour]), blackRepeat: new Array(2).fill(Math.sqrt(cfa.length)), white: rawLevels.white });
+const cfaLevels = (cfa, size, sensorAt, options) =>
+  exportedLevels(buildDng({ ...size, cfa, ...cfaBlack(cfa), ...options }, throughCfa(cfa, sensorAt)), undetailed, 'photo.dng');
 // How far apart the red, green and blue levels of the most coloured pixel are.
 const mostColoured = (levels) => {
   let most = 0;
@@ -2803,28 +2808,28 @@ const mostColoured = (levels) => {
   return most;
 };
 
-for (const [name, cfa] of Object.entries(bayerPatterns)) {
-  test(`flat patches of a ${name} raw come back as those of a linear one, up to the photo's edges`, async () => {
+for (const [name, cfa] of Object.entries(cfaPatterns)) {
+  test(`flat patches of a raw with ${name} colours come back as those of a linear one, up to the photo's edges`, async () => {
     const size = { width: 80, height: 64 };
     const patch = (x, y) => (y < 32 ? 0 : 2) + (x < 40 ? 0 : 1);
     const sensorAt = (x, y) => sensorValues(rawPatches[patch(x, y)]);
     const linear = await exportedLevels(buildDng({ ...size, ...rawLevels }, sensorAt), undetailed, 'photo.dng');
-    const bayer = await bayerLevels(cfa, size, sensorAt);
-    expect([bayer.width, bayer.height]).toEqual([80, 64]);
+    const mosaic = await cfaLevels(cfa, size, sensorAt);
+    expect([mosaic.width, mosaic.height]).toEqual([80, 64]);
     // Within 6 pixels of another patch, the colours in between are guesses.
     const isFlat = (x, y) => Math.abs(x - 39.5) > 6 && Math.abs(y - 31.5) > 6;
     let farthest = 0;
-    bayer.levels.forEach((level, i) => {
+    mosaic.levels.forEach((level, i) => {
       if (isFlat(Math.floor(i / 4) % 80, Math.floor(i / 320))) farthest = Math.max(farthest, Math.abs(level - linear.levels[i]));
     });
     expect(farthest).toBeLessThanOrEqual(1);
   });
 
-  test(`a sharp grey edge in a ${name} raw stays grey, and as sharp as it was`, async () => {
+  test(`a sharp grey edge in a raw with ${name} colours stays grey, and as sharp as it was`, async () => {
     const size = { width: 64, height: 64 };
     const greys = [40, 200].map((level) => sensorValues([level, level, level]));
     for (const [edge, isDark] of Object.entries({ upright: (x) => x < 31, level: (x, y) => y < 32 })) {
-      const { levels } = await bayerLevels(cfa, size, (x, y) => greys[isDark(x, y) ? 0 : 1]);
+      const { levels } = await cfaLevels(cfa, size, (x, y) => greys[isDark(x, y) ? 0 : 1]);
       const farthest = levels.reduce((most, level, i) => {
         const expected = isDark(Math.floor(i / 4) % 64, Math.floor(i / 256)) ? 40 : 200;
         return i % 4 === 3 ? most : Math.max(most, Math.abs(level - expected));
@@ -2834,35 +2839,36 @@ for (const [name, cfa] of Object.entries(bayerPatterns)) {
     // Slanted and 1.5 pixels wide, as a lens makes them. Beside the photo's border, which mirrors it, the edge bends.
     const isInside = (_, i) => [Math.floor(i / 4) % 64, Math.floor(i / 256)].every((at) => at >= 4 && at < 60);
     for (const [edge, [across, down, at]] of Object.entries({ steep: [1, 1 / 3, 40], diagonal: [1, -1, 0.5], shallow: [1 / 8, 1, 36] })) {
-      const { levels } = await bayerLevels(cfa, size, (x, y) => {
+      const { levels } = await cfaLevels(cfa, size, (x, y) => {
         const distance = (across * x + down * y - at) / Math.hypot(across, down);
         const light = Math.min(Math.max(distance / 1.5 + 0.5, 0), 1);
         return greys[0].map((dark, c) => Math.round(dark + light * (greys[1][c] - dark)));
       });
-      expect(mostColoured(levels.filter(isInside)), edge).toBeLessThanOrEqual(20);
+      expect(mostColoured(levels.filter(isInside)), edge).toBeLessThanOrEqual(name in xTransPatterns ? 55 : 20);
     }
   });
 }
 
-test('black levels that differ at each place of the pattern leave no checkerboard on a flat patch', async () => {
-  const [cfa, black] = [bayerPatterns.RGGB, [400, 700, 900, 550]];
-  const grey = recorded([0.05, 0.05, 0.05]);
-  const greyAt = (x, y) => {
-    const place = (y % 2) * 2 + (x % 2);
-    return [Math.round(black[place] + grey[cfa[place]] * (16000 - black[place]))];
-  };
-  const { levels } = await exportedLevels(buildDng({ width: 64, height: 64, cfa, black, blackRepeat: [2, 2], white: 16000 }, greyAt), undetailed, 'photo.dng');
-  const colours = levels.filter((_, i) => i % 4 < 3);
-  expect(Math.max(...colours) - Math.min(...colours)).toBeLessThanOrEqual(1);
-});
+for (const [name, cfa, black] of [['Bayer', bayerPatterns.RGGB, [400, 700, 900, 550]], ['X-Trans', X_TRANS, X_TRANS.map((_, i) => 400 + ((i * 7) % 36) * 15)]]) {
+  test(`black levels that differ at each place of the ${name} pattern leave no checkerboard on a flat patch`, async () => {
+    const grey = recorded([0.05, 0.05, 0.05]);
+    const greyAt = (x, y) => {
+      const place = cfaPlace(cfa, x, y);
+      return [Math.round(black[place] + grey[cfa[place]] * (16000 - black[place]))];
+    };
+    const { levels } = await exportedLevels(buildDng({ width: 64, height: 64, cfa, ...cfaBlack(cfa), black }, greyAt), undetailed, 'photo.dng');
+    const colours = levels.filter((_, i) => i % 4 < 3);
+    expect(Math.max(...colours) - Math.min(...colours)).toBeLessThanOrEqual(1);
+  });
+}
 
-test('a clipped patch of a Bayer raw is white up to its edges, not pink', async () => {
+test('a clipped patch of a Bayer or X-Trans raw is white up to its edges, not pink', async () => {
   const size = { width: 64, height: 64 };
   const [left, top, right, bottom] = [17, 20, 43, 46];
   const grey = sensorValues([119, 119, 119]);
-  for (const [name, cfa] of Object.entries(bayerPatterns)) {
+  for (const [name, cfa] of Object.entries(cfaPatterns)) {
     const isClipped = (x, y) => x >= left && x <= right && y >= top && y <= bottom;
-    const { levels } = await bayerLevels(cfa, size, (x, y) => (isClipped(x, y) ? [16000, 16000, 16000] : grey));
+    const { levels } = await cfaLevels(cfa, size, (x, y) => (isClipped(x, y) ? [16000, 16000, 16000] : grey));
     let [darkest, darkestCorner] = [255, 255];
     levels.forEach((level, i) => {
       const [x, y] = [Math.floor(i / 4) % 64, Math.floor(i / 256)];
@@ -2872,20 +2878,21 @@ test('a clipped patch of a Bayer raw is white up to its edges, not pink', async 
       else darkest = Math.min(darkest, level);
     });
     expect(darkest, name).toBeGreaterThanOrEqual(254);
-    expect(darkestCorner, name).toBeGreaterThanOrEqual(230);
+    expect(darkestCorner, name).toBeGreaterThanOrEqual(name in xTransPatterns ? 210 : 230);
   }
 });
 
-test('a Bayer raw opens, turned upright', async () => {
-  const cfa = bayerPatterns.GRBG;
-  const options = { width: 400, height: 300, cfa, ...bayerBlack(cfa), orientation: 6, margins: [2, 4, 0, 0] };
-  await openFile(await writeDng('patches.dng', options, throughCfa(cfa, rawPatchAt)));
-  await expectSize(300, 400);
-  await exportTo(inFolder('exported.png'));
-  const exported = await readImage(inFolder('exported.png'));
-  expectClose(await exported.pixel(75, 100), [...rawPatches[2], 255], 1); // the bottom left is now at the top left
-  expectClose(await exported.pixel(225, 300), [...rawPatches[1], 255], 1);
-});
+for (const [name, cfa] of [['a Bayer', bayerPatterns.GRBG], ['an X-Trans', X_TRANS]]) {
+  test(`${name} raw opens, turned upright`, async () => {
+    const options = { width: 400, height: 300, cfa, ...cfaBlack(cfa), orientation: 6, margins: [2, 4, 0, 0] };
+    await openFile(await writeDng('patches.dng', options, throughCfa(cfa, rawPatchAt)));
+    await expectSize(300, 400);
+    await exportTo(inFolder('exported.png'));
+    const exported = await readImage(inFolder('exported.png'));
+    expectClose(await exported.pixel(75, 100), [...rawPatches[2], 255], 1); // the bottom left is now at the top left
+    expectClose(await exported.pixel(225, 300), [...rawPatches[1], 255], 1);
+  });
+}
 
 test('a raw that cannot be read says why and keeps the current Document', async () => {
   await recordErrorBoxes();
