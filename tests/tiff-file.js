@@ -265,4 +265,4 @@ function profile(colours, space, tags) {
   return file;
 }
 
-module.exports = { buildTiff, buildDng, CAMERA, recorded, buildIcc, buildLookupIcc, PRIMARIES, ASCII, SHORT, LONG, UNDEFINED };
+module.exports = { buildTiff, buildDng, CAMERA, recorded, buildIcc, buildLookupIcc, PRIMARIES, BYTE, ASCII, SHORT, LONG, UNDEFINED };
