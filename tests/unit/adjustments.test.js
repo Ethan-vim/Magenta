@@ -20,6 +20,14 @@ test('Develop settings start with every Adjustment at its default', () => {
   assert.notEqual(defaultDevelopSettings(), defaultDevelopSettings());
 });
 
+test("a photo's defaults are today's with its own changes, and no photo has today's", () => {
+  const photo = { width: 400, height: 300, defaults: { sharpeningAmount: 40, noiseReductionColor: 25 } };
+  assert.deepEqual(defaultDevelopSettings(photo), { ...defaultDevelopSettings(), sharpeningAmount: 40, noiseReductionColor: 25 });
+  assert.deepEqual(defaultDevelopSettings({ width: 400, height: 300 }), defaultDevelopSettings());
+  assert.deepEqual(defaultDevelopSettings(null), defaultDevelopSettings());
+  assert.notEqual(defaultDevelopSettings(photo), defaultDevelopSettings(photo));
+});
+
 test('Exposure is shown in signed stops and reads back as the same value', () => {
   for (const [value, text] of [[125, '+1.25'], [-125, '-1.25'], [0, '0.00'], [5, '+0.05'], [-500, '-5.00'], [29, '+0.29']]) {
     assert.equal(format(exposure, value), text);

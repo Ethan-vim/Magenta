@@ -5061,6 +5061,8 @@ test('Straighten turns the photo under a frame that shrinks to stay inside it an
   await expect(undoButton()).toBeDisabled();
   await redoButton().click();
   await expectSize(width, height);
+  await slider('Straighten').dblclick({ position: { x: 20, y: 8 } }); // back to its default
+  await expect(box('Straighten')).toHaveValue('0.0');
   await page.keyboard.press('Escape'); // from before Crop mode was entered
   await expectSize(400, 300);
 });

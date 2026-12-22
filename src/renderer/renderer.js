@@ -1,11 +1,10 @@
 import { defaultDevelopSettings } from './adjustments.js';
 import { createCanvas } from './canvas.js';
 import { createCropBox } from './crop-box.js';
-import { wholePhoto } from './crop.js';
 import { createHistogram } from './histogram.js';
 import { createInspector } from './inspector.js';
 import { createPipeline } from './pipeline.js';
-import { readSidecar, sidecarText } from './sidecar.js';
+import { readSidecar, sidecarText, sidecarToKeep } from './sidecar.js';
 import { createSteps } from './steps.js';
 
 const inspectorPlaceholder = document.querySelector('.inspector-placeholder');
@@ -71,7 +70,7 @@ function showDocument(before = false) {
   beforeButton.ariaPressed = String(before);
   beforeLabel.hidden = !before;
   const { photo, crop, cameraInfo } = currentDocument;
-  const developSettings = before ? defaultDevelopSettings() : currentDocument.developSettings;
+  const developSettings = before ? defaultDevelopSettings(photo) : currentDocument.developSettings;
   if (!cropBefore) cropBox.hide();
   canvas.show(photo, crop, developSettings, cropBefore && cropBox.show(photo, crop));
   histogram.show(photo, crop, developSettings, cameraInfo);
@@ -148,18 +147,17 @@ function redo() {
 /** Shows `edits`, the Develop settings and Crop, with the Module `removed` by the Step, if any, in Main or not. */
 function restore(edits, removed, inMain) {
   Object.assign(currentDocument, edits);
-  inspector.open(edits.developSettings);
+  inspector.open(edits.developSettings, currentDocument.photo);
   if (removed) inspector.setInMain(removed, inMain);
   showDocument();
   updateToolbar();
   saveEdits();
 }
 
-/** Saves the current Document's edits in its Sidecar, which it has only if it isn't at the defaults. */
+/** Saves the current Document's edits in its Sidecar, which it has only if it isn't at its photo's defaults. */
 function saveEdits() {
   const { photo, crop, developSettings } = currentDocument;
-  const text = sidecarText(developSettings, crop, photo);
-  window.magenta.changeEdits(text === sidecarText(defaultDevelopSettings(), wholePhoto(photo), photo) ? null : text);
+  window.magenta.changeEdits(sidecarToKeep(developSettings, crop, photo));
 }
 
 undoButton.addEventListener('click', undo);
@@ -276,7 +274,7 @@ async function showFile(file) {
   showDocument();
   // Only now that the Canvas can't draw it any more. exportDocument() frees the one it's exporting.
   if (replaced !== exportingDocument) replaced?.photo.destroy();
-  inspector.open(currentDocument.developSettings);
+  inspector.open(currentDocument.developSettings, photo);
   steps = createSteps();
   updateToolbar();
 

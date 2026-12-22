@@ -12,16 +12,16 @@ function adjustmentsOf(module) {
   return module.headings.flatMap(({ keys }) => keys.map((key) => adjustmentByKey.get(key)));
 }
 
-/** The default values of a Module's Adjustments, by key. */
-export function moduleDefaults(module) {
-  const defaults = defaultDevelopSettings();
+/** The default values of a Module's Adjustments for `photo` (see defaultDevelopSettings()), by key. */
+export function moduleDefaults(module, photo) {
+  const defaults = defaultDevelopSettings(photo);
   return Object.fromEntries(adjustmentsOf(module).map(({ key }) => [key, defaults[key]]));
 }
 
-/** Whether every one of a Module's Adjustments is at its default in `settings`. */
-export function isModuleDefault(module, settings) {
+/** Whether every one of a Module's Adjustments is at `photo`'s default in `settings`. */
+export function isModuleDefault(module, settings, photo) {
   // A curve's value is its points, so compare by content.
-  return Object.entries(moduleDefaults(module)).every(([key, value]) => JSON.stringify(settings[key]) === JSON.stringify(value));
+  return Object.entries(moduleDefaults(module, photo)).every(([key, value]) => JSON.stringify(settings[key]) === JSON.stringify(value));
 }
 
 /** Whether `query` is in a Module's name or any of its Adjustments' labels, ignoring case. */
@@ -58,7 +58,7 @@ export function readLayout(text) {
 
 /**
  * One Adjustment's label, slider and number box, under `heading` if there is one. Calls `onChange` with the new value
- * whenever the user changes it.
+ * whenever the user changes it. A double-click resets it to `defaultValue()`, by default the Adjustment's own.
  */
 export class Slider {
   #adjustment;
@@ -66,7 +66,7 @@ export class Slider {
   #box;
   #value;
 
-  constructor(adjustment, heading, onChange) {
+  constructor(adjustment, heading, onChange, defaultValue = () => adjustment.default) {
     const { key, label, min, max, step } = adjustment;
     const id = `adjustment-${key}`;
     const range = (this.#range = element('input', { type: 'range', id, min, max, step, ariaLabel: label }));
@@ -98,7 +98,7 @@ export class Slider {
     for (const target of [name, range]) {
       target.addEventListener('dblclick', () => {
         // A disabled fieldset doesn't stop clicks on a label, but it does make the slider :disabled.
-        if (!range.matches(':disabled')) change(adjustment.default);
+        if (!range.matches(':disabled')) change(defaultValue());
       });
     }
     this.show(adjustment.default);
@@ -114,14 +114,17 @@ export class Slider {
 /**
  * What both kinds of Module share: a header button, with a chevron and the Module's name, that collapses it to the header
  * and expands it again, beside it `removeButton`, which does nothing by itself, and below them `body`, the fieldset its
- * Adjustments go in. Starts expanded and disabled. `element` gets a `toggle` event when it collapses or expands.
+ * Adjustments go in. Starts expanded and disabled. `element` gets a `toggle` event when it collapses or expands. Its defaults
+ * are those of `photo()`, the open Document's photo or null.
  */
 class Module {
   #module;
   #header;
+  #photo;
 
-  constructor(module) {
+  constructor(module, photo) {
     this.#module = module;
+    this.#photo = photo;
     this.#header = element('button', { type: 'button', ariaExpanded: 'true' });
     this.#header.append(element('span', { className: 'module-chevron', ariaHidden: 'true' }), module.title);
     this.#header.addEventListener('click', () => (this.expanded = !this.expanded));
@@ -147,11 +150,11 @@ class Module {
   }
 
   defaults() {
-    return moduleDefaults(this.#module);
+    return moduleDefaults(this.#module, this.#photo());
   }
 
   isDefault(settings) {
-    return isModuleDefault(this.#module, settings);
+    return isModuleDefault(this.#module, settings, this.#photo());
   }
 
   matches(query) {
@@ -163,13 +166,13 @@ class Module {
 export class SliderModule extends Module {
   #sliders = new Map();
 
-  constructor(module, onChange) {
-    super(module);
+  constructor(module, onChange, photo) {
+    super(module, photo);
     for (const { title, keys } of module.headings) {
       const group = element('section', { className: 'adjustment-group' });
       if (title) group.append(element('h3', { className: 'inspector-title', textContent: title }));
       for (const key of keys) {
-        const slider = new Slider(adjustmentByKey.get(key), title, (value) => onChange(key, value));
+        const slider = new Slider(adjustmentByKey.get(key), title, (value) => onChange(key, value), () => this.defaults()[key]);
         group.append(slider.element);
         this.#sliders.set(key, slider);
       }
@@ -186,8 +189,8 @@ export class SliderModule extends Module {
 export class ToneCurveModule extends Module {
   #toneCurve;
 
-  constructor(module, onChange) {
-    super(module);
+  constructor(module, onChange, photo) {
+    super(module, photo);
     this.#toneCurve = createToneCurve(this.body, this.body, onChange);
   }
 

@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 // sidecar.js is an ES module (the renderer folder is "type": "module"); require() of ESM needs Node 22+.
-const { readSidecar, sidecarText } = require('../../src/renderer/sidecar.js');
+const { readSidecar, sidecarText, sidecarToKeep } = require('../../src/renderer/sidecar.js');
 const { defaultDevelopSettings } = require('../../src/renderer/adjustments.js');
 const { flip, straighten, turn, wholePhoto } = require('../../src/renderer/crop.js');
 
@@ -124,4 +124,25 @@ test('a Crop that reaches out of the straightened or turned photo is moved insid
   assert.deepEqual(readCrop({ ...whole, angle: 100 }), straighten(whole, 100, null, photo));
   // From an empty corner beside the photo at 45°, straight to the photo's left edge, 185.9 px from its middle.
   assert.deepEqual(readCrop({ x: -47, y: -97, width: 20, height: 20, angle: 450 }), { ...whole, x: 59, y: 9, width: 20, height: 20, angle: 450 });
+});
+
+// A photo whose defaults differ from today's, as a Raw photo's will.
+const raw = { width: 400, height: 300, defaults: { sharpeningAmount: 40, noiseReductionColor: 25 } };
+const rawDefaults = { ...defaults, sharpeningAmount: 40, noiseReductionColor: 25 };
+const readRaw = (developSettings) => readSidecar(JSON.stringify({ version: 1, developSettings }), raw).developSettings;
+
+test("no Sidecar, and a missing or bad value, give the photo's own defaults", () => {
+  assert.deepEqual(readSidecar(null, raw), { developSettings: rawDefaults, crop: wholePhoto(raw) });
+  assert.deepEqual(readRaw({ contrast: 20 }), { ...rawDefaults, contrast: 20 });
+  assert.deepEqual(readRaw({ sharpeningAmount: '0', noiseReductionColor: null }), rawDefaults);
+  assert.deepEqual(readSidecar('{}', raw).developSettings, rawDefaults);
+});
+
+test("a Document is kept without a Sidecar only while everything is at its photo's defaults", () => {
+  assert.equal(sidecarToKeep(defaults, whole, photo), null);
+  assert.equal(sidecarToKeep(rawDefaults, wholePhoto(raw), raw), null);
+  assert.equal(sidecarToKeep(defaults, wholePhoto(raw), raw), sidecarText(defaults, wholePhoto(raw), raw));
+  assert.equal(sidecarToKeep(rawDefaults, whole, photo), sidecarText(rawDefaults, whole, photo));
+  const cropped = { ...whole, width: 399 };
+  assert.equal(sidecarToKeep(defaults, cropped, photo), sidecarText(defaults, cropped, photo));
 });

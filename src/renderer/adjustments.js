@@ -62,14 +62,19 @@ export const MODULES = [
   },
 ];
 
-/** Every Adjustment at its default, and the Tone Curve's Point, Red, Green and Blue Curves (see tone-curve.js) as straight lines. */
-export function defaultDevelopSettings() {
+/**
+ * The defaults of `photo`, the Document's: every Adjustment at its default, and the Tone Curve's Point, Red, Green and Blue
+ * Curves (see tone-curve.js) as straight lines, then the photo's own `defaults` over them, if it has any. Without a photo
+ * they're the ones in ADJUSTMENTS. Everything that means "the defaults" while a Document is open asks with its photo.
+ */
+export function defaultDevelopSettings(photo) {
   return {
     ...Object.fromEntries(ADJUSTMENTS.map((adjustment) => [adjustment.key, adjustment.default])),
     pointCurve: [[0, 0], [255, 255]],
     redCurve: [[0, 0], [255, 255]],
     greenCurve: [[0, 0], [255, 255]],
     blueCurve: [[0, 0], [255, 255]],
+    ...photo?.defaults,
   };
 }
 
