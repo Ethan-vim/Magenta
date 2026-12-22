@@ -1,8 +1,8 @@
 // The Histogram at the top of the Inspector, counted on the GPU. Its tabs pick the graph: red, green and blue drawn
 // over each other (All), or one of luminance, red, green or blue alone. Its Clipping triangles light up for the
 // channels the tab graphs that clip at the black end (shadows) or white end (highlights), in their colour, and turn the
-// Canvas's Clipping overlay on and off. Under it, the photo's camera info and the Crop's size, or while the cursor is
-// over the photo, the RGB values of the pixel under it in place of the camera info.
+// Canvas's Clipping overlay on and off. Under it, the photo's camera info and the Crop's size, and while the cursor is
+// over the photo, the RGB values of the pixel under it beside the size.
 
 /** The counts each tab draws, by the tab's id after `histogram-`. */
 const TAB_CHANNELS = {
@@ -86,12 +86,11 @@ export function createHistogram(surface, pipeline, onClippingOverlay, onCounted)
     else showReadout(null);
   }
 
-  /** Shows `levels` ([red, green, blue, alpha], 0 to 255) in place of the camera info, or brings that back for null or a fully transparent pixel. */
+  /** Shows `levels` ([red, green, blue, alpha], 0 to 255), or nothing for null or a fully transparent pixel. */
   function showReadout(levels) {
     const on = levels !== null && levels[3] > 0;
     if (on) readoutLine.textContent = rgbText(levels);
     readoutLine.hidden = !on;
-    cameraInfoLine.hidden = on;
   }
 
   const count = latestOnly(async ({ photo, crop, developSettings }) => {
@@ -159,13 +158,13 @@ export function createHistogram(surface, pipeline, onClippingOverlay, onCounted)
         cameraInfoLine.textContent = cameraInfoLine.title = cameraInfoText(cameraInfo);
         hovered = null; // until the cursor moves over the new photo
       }
-      sizeLine.textContent = `${crop.width}\u202f×\u202f${crop.height} px`; // narrow spaces, so the × sits close
+      sizeLine.textContent = sizeLine.title = `${crop.width}\u202f×\u202f${crop.height} px`; // narrow spaces, so the × sits close
       shownEdits = { crop, developSettings };
       count({ photo, crop, developSettings });
       readHovered();
     },
 
-    /** Shows the RGB values of `pixel` ({ x, y } in the photo) in place of the camera info, or brings that back for null. */
+    /** Shows the RGB values of `pixel` ({ x, y } in the photo), or none for null. */
     hover(pixel) {
       hovered = pixel;
       readHovered();

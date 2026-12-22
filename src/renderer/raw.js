@@ -38,7 +38,7 @@ export async function unpackRaw(bytes) {
  * Reads the raw in a file's `bytes`. Throws if it can't, or if it isn't one that pipeline.js can develop. The error's
  * `cause` is { reason: 'jpeg-xl-raw', isApple }, { reason: 'raw-layout' } or { reason: 'raw-colours' }, or undefined.
  * Resolves to what unpackRaw() gives, with the smallest of `multipliers` as 1, and with `matrix` and `orientation` as in
- * readTiff(), and the photo's `defaults`.
+ * readTiff(), the photo's `defaults`, and its `cameraDetails` for the main process.
  */
 export async function readRaw(bytes) {
   const raw = await unpackRaw(bytes);
@@ -49,11 +49,14 @@ export async function readRaw(bytes) {
   if (raw.refused || (!isMonochrome && raw.layout !== 'linear')) throw new Error('Sensor layout', { cause: { reason: 'raw-layout' } });
   if (!isMonochrome && !raw.cameraToSrgb) throw new Error('Unknown camera', { cause: { reason: 'raw-colours' } });
   const smallest = Math.min(...raw.multipliers);
+  const { make, model, lens, iso, exposureTime, aperture, focalLength, dateTaken, latitude, longitude } = raw;
+  const altitude = raw.altitude || undefined; // LibRaw says 0 if the camera recorded a place without one
   return {
     ...raw,
     multipliers: raw.multipliers.map((multiplier) => multiplier / smallest),
     matrix: isMonochrome ? IDENTITY : raw.cameraToSrgb,
     orientation: ORIENTATIONS[raw.flip],
     defaults: DEFAULTS,
+    cameraDetails: { make, model, lens, iso, exposureTime, aperture, focalLength, dateTaken, latitude, longitude, altitude },
   };
 }

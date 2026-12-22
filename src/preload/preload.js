@@ -2,13 +2,14 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('magenta', {
-  // Resolves to { id, name, bytes, cameraInfo } for the chosen file, or null if there's nothing to open: the user
-  // cancelled, it couldn't be read, or a file picked later was ready first. `cameraInfo` is { iso, focalLength,
-  // aperture, exposureTime }, each left out if the photo's EXIF doesn't have it.
+  // Resolves to { id, name, bytes } for the chosen file, or null if there's nothing to open: the user cancelled, it
+  // couldn't be read, or a file picked later was ready first.
   openDocument: () => ipcRenderer.invoke('document:open'),
   // Call before showing the file with this `id`: saves the open Document's edits, and asks the user if that fails.
-  // Resolves to { edits }, the text of the file's Sidecar or null if it has none, or to null if the open Document stays.
-  prepareDocument: (id) => ipcRenderer.invoke('document:prepare', id),
+  // `cameraDetails` is what readRaw() gives of a raw, which the main process can't read, or undefined for other photos.
+  // Resolves to null if the open Document stays, or to { edits, cameraInfo }: the text of the file's Sidecar or null if it
+  // has none, and { iso, focalLength, aperture, exposureTime }, each left out if the photo doesn't have it.
+  prepareDocument: (id, cameraDetails) => ipcRenderer.invoke('document:prepare', id, cameraDetails),
   // Reports that the file with this `id` is now the open Document.
   reportDocumentOpened: (id) => ipcRenderer.send('document:opened', id),
   // Reports that the file with this `id` couldn't be shown; the main process tells the user.

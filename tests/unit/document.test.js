@@ -5,7 +5,9 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const { createDocumentFile } = require('../../src/main/document.js');
+const { readCameraDetails } = require('../../src/main/exif.js');
 const { buildExif, jpegWithExif } = require('../exif-block.js');
+const { buildTiff, DETAILS_TAGS } = require('../tiff-file.js');
 
 // Real files in a temporary folder, and fake dialogs: the user picks `picks` in order (null cancels),
 // and every error box shown is recorded in `errors`.
@@ -100,8 +102,19 @@ test("the open Document keeps its photo's EXIF, which the window isn't given", a
   documentFile.opened(file.id);
 
   assert.deepEqual(documentFile.current().exif, buildExif());
-  assert.deepEqual(Object.keys(file), ['id', 'name', 'bytes', 'cameraInfo']);
-  assert.deepEqual(file.cameraInfo, { iso: 100, focalLength: 35, aperture: 2.8, exposureTime: 1 / 250 });
+  assert.deepEqual(Object.keys(file), ['id', 'name', 'bytes']);
+});
+
+test('a TIFF gets fresh EXIF of its camera details, and one without any gets none', async (t) => {
+  const { documentFile, choose, folder } = await setUp(t);
+  await fs.writeFile(path.join(folder, 'a.TIF'), buildTiff({ width: 2, height: 2, tags: DETAILS_TAGS }, () => [0]));
+  await fs.writeFile(path.join(folder, 'b.tiff'), buildTiff({ width: 2, height: 2 }, () => [0]));
+
+  documentFile.opened((await choose('a.TIF')).id);
+  assert.equal(readCameraDetails(documentFile.current().exif).lens, 'Nifty Thirty-Five');
+  assert.equal(documentFile.current().exif.includes('serial number'), false);
+  documentFile.opened((await choose('b.tiff')).id);
+  assert.equal(documentFile.current().exif, null);
 });
 
 test('a failed open shows an error and leaves the open Document as it was', async (t) => {
