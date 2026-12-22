@@ -28,6 +28,7 @@ const SURROUNDINGS_RADIUS = 6.4;
 // Its sums of squares need more precision than ADR 0001's half floats have. Only kept while the photo opens.
 const SUMS_FORMAT = 'rgba32float';
 const SURROUNDINGS_FORMAT = 'rgba16float';
+const BAYER_CHOICE_FORMAT = 'rg16float'; // chooseBayerDirection's output, only kept while the photo opens
 const DETAIL_FORMAT = 'rgba16float'; // the detail pre-pass's copies of the photo
 // The Histogram's 4 channels × 256 bins, each a 64-bit count in two 32-bit words, in pixels × 255.
 const HISTOGRAM_BINS = 256;
@@ -71,10 +72,14 @@ export async function createPipeline() {
     [PHOTO_FORMAT]: ['premultiply', 'downsample'].map((entryPoint) => renderPipeline(entryPoint, PHOTO_FORMAT)),
     [FLOAT_PHOTO_FORMAT]: [renderPipeline('finishPhoto', FLOAT_PHOTO_FORMAT, {}, finishModule), renderPipeline('downsample', FLOAT_PHOTO_FORMAT)],
   };
+  const rawPipeline = (entryPoint, format = FLOAT_PHOTO_FORMAT) => renderPipeline(entryPoint, format, {}, demosaicModule);
   const developRaw = {
-    linear: renderPipeline('developLinear', FLOAT_PHOTO_FORMAT, {}, demosaicModule),
-    monochrome: renderPipeline('developMonochrome', FLOAT_PHOTO_FORMAT, {}, demosaicModule),
+    linear: rawPipeline('developLinear'),
+    monochrome: rawPipeline('developMonochrome'),
+    bayer: rawPipeline('developBayer'),
   };
+  const bayerDifferences = rawPipeline('developBayerDifferences');
+  const bayerDirection = rawPipeline('chooseBayerDirection', BAYER_CHOICE_FORMAT);
   const surroundingsPasses = [
     renderPipeline('surroundingsAcross', SUMS_FORMAT),
     renderPipeline('surroundingsDown', SUMS_FORMAT),
@@ -148,7 +153,7 @@ export async function createPipeline() {
   }
 
   // Develops a raw, as readRaw() in raw.js gives it, into `target`, a float texture as big as its visible area.
-  function buildRaw({ layout, values, blackSize, black, white, multipliers }, target) {
+  function buildRaw({ layout, values, pattern, blackSize, black, white, multipliers }, target) {
     const usage = GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST;
     const samples = values.length / (target.width * target.height);
     const size = [target.width, target.height];
@@ -159,12 +164,23 @@ export async function createPipeline() {
     upload(sensor, values, samples);
     const blackLevels = device.createTexture({ size: blackSize, format: samples === 4 ? 'rgba32float' : 'r32float', usage });
     upload(blackLevels, new Float32Array(black), samples);
-    const levels = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
-    device.queue.writeBuffer(levels, 0, new Float32Array([...multipliers.slice(0, 3), white]));
+    // The Raw struct in demosaic.wgsl.
+    const levels = device.createBuffer({ size: 48, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    const isBayer = layout === 'bayer';
+    device.queue.writeBuffer(levels, 0, new Float32Array([...multipliers, ...(isBayer ? pattern : [0, 0, 0, 0]), white]));
     const encoder = device.createCommandEncoder();
     const extraEntries = [{ binding: 2, resource: { buffer: levels } }, { binding: 3, resource: blackLevels.createView() }];
+    let choice = null;
+    if (isBayer) {
+      // `target` holds the first pass's output until the last one draws over it, which saves a texture.
+      choice = device.createTexture({ size, format: BAYER_CHOICE_FORMAT, usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT });
+      renderPass(encoder, bayerDifferences, sensor.createView(), target.createView(), { extraEntries });
+      renderPass(encoder, bayerDirection, target.createView(), choice.createView());
+      extraEntries.push({ binding: 4, resource: choice.createView() });
+    }
     renderPass(encoder, developRaw[layout], sensor.createView(), target.createView(), { extraEntries });
     device.queue.submit([encoder.finish()]);
+    choice?.destroy();
     sensor.destroy();
     blackLevels.destroy();
     levels.destroy();
