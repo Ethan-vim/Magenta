@@ -28,6 +28,7 @@ const SURROUNDINGS_RADIUS = 6.4;
 // Its sums of squares need more precision than ADR 0001's half floats have. Only kept while the photo opens.
 const SUMS_FORMAT = 'rgba32float';
 const SURROUNDINGS_FORMAT = 'rgba16float';
+const GAIN_MAP_WORDS = 18; // the size of demosaic.wgsl's GainMap, in 4 bytes
 const BAYER_CHOICE_FORMAT = 'rg16float'; // chooseBayerDirection's output, only kept while the photo opens
 const DETAIL_FORMAT = 'rgba16float'; // the detail pre-pass's copies of the photo
 // The Histogram's 4 channels × 256 bins, each a 64-bit count in two 32-bit words, in pixels × 255.
@@ -152,8 +153,29 @@ export async function createPipeline() {
     }
   }
 
+  // The two buffers of a raw's `gainMaps` in demosaic.wgsl. As a buffer can't be empty, no maps give one map of zeros, which
+  // is of neither list.
+  function gainMapBuffers(gainMaps) {
+    const structs = new Uint32Array(Math.max(gainMaps.length, 1) * GAIN_MAP_WORDS);
+    const floats = new Float32Array(structs.buffer);
+    const gains = new Float32Array(gainMaps.reduce((count, map) => count + map.gains.length, 0) || 1);
+    let first = 0;
+    gainMaps.forEach(({ list, topLeft, bottomRight, pitch, planes, points, start, step, mapPlanes, gains: own }, i) => {
+      structs.set([...topLeft, ...bottomRight, ...pitch, ...planes, ...points], i * GAIN_MAP_WORDS);
+      floats.set([...start, ...step], i * GAIN_MAP_WORDS + 10);
+      structs.set([mapPlanes, first, list], i * GAIN_MAP_WORDS + 14);
+      gains.set(own, first);
+      first += own.length;
+    });
+    return [structs, gains].map((values) => {
+      const buffer = device.createBuffer({ size: values.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+      device.queue.writeBuffer(buffer, 0, values);
+      return buffer;
+    });
+  }
+
   // Develops a raw, as readRaw() in raw.js gives it, into `target`, a float texture as big as its visible area.
-  function buildRaw({ layout, values, pattern, blackSize, black, white, multipliers }, target) {
+  function buildRaw({ layout, values, pattern, blackSize, black, white, multipliers, gainMaps }, target) {
     const usage = GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST;
     const samples = values.length / (target.width * target.height);
     const size = [target.width, target.height];
@@ -169,7 +191,12 @@ export async function createPipeline() {
     const isBayer = layout === 'bayer';
     device.queue.writeBuffer(levels, 0, new Float32Array([...multipliers, ...(isBayer ? pattern : [0, 0, 0, 0]), white]));
     const encoder = device.createCommandEncoder();
-    const extraEntries = [{ binding: 2, resource: { buffer: levels } }, { binding: 3, resource: blackLevels.createView() }];
+    const gainBuffers = gainMapBuffers(gainMaps);
+    const extraEntries = [
+      { binding: 2, resource: { buffer: levels } },
+      { binding: 3, resource: blackLevels.createView() },
+      ...gainBuffers.map((buffer, i) => ({ binding: 5 + i, resource: { buffer } })),
+    ];
     let choice = null;
     if (isBayer) {
       // `target` holds the first pass's output until the last one draws over it, which saves a texture.
@@ -184,6 +211,7 @@ export async function createPipeline() {
     sensor.destroy();
     blackLevels.destroy();
     levels.destroy();
+    for (const buffer of gainBuffers) buffer.destroy();
   }
 
   // Makes the surroundings (see develop.wgsl) of a photo's `texture`, blurred over `scale` of its short side, keeping

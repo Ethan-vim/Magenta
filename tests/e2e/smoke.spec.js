@@ -3,7 +3,7 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const { buildExif, jpegWithExif, pngWithExif } = require('../exif-block.js');
-const { buildTiff, buildDng, DETAILS, DETAILS_TAGS, recorded, buildIcc, PRIMARIES, ASCII, SHORT, LONG } = require('../tiff-file.js');
+const { buildTiff, buildDng, buildOpcodes, DETAILS, DETAILS_TAGS, recorded, buildIcc, PRIMARIES, ASCII, SHORT, LONG, UNDEFINED } = require('../tiff-file.js');
 const { extractExif, readCameraDetails } = require('../../src/main/exif.js');
 
 const fixture = (name) => path.join(__dirname, '..', 'fixtures', name);
@@ -2523,7 +2523,7 @@ test('a raw too big for one write to the GPU shows whole', async () => {
   const levels = await withPipeline(async ({ pipeline, defaults, wholePhoto }) => {
     const [width, height] = [8064, 6048]; // a 48 MP ProRAW, 390 MB
     const values = new Uint16Array(width * height * 4).fill(1000);
-    const raw = { layout: 'linear', values, blackSize: [1, 1], black: [0, 0, 0, 0], white: 1000, multipliers: [1, 1, 1, 1] };
+    const raw = { layout: 'linear', values, blackSize: [1, 1], black: [0, 0, 0, 0], white: 1000, multipliers: [1, 1, 1, 1], gainMaps: [] };
     const photo = await pipeline.load({ width, height, ...raw, matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1] });
     const rows = [0, 1023, 1024, 6047];
     const read = await Promise.all(rows.map((y) => pipeline.pixel(photo, wholePhoto(photo), defaults, 8063, y)));
@@ -2885,6 +2885,120 @@ test('a Bayer raw opens, turned upright', async () => {
   const exported = await readImage(inFolder('exported.png'));
   expectClose(await exported.pixel(75, 100), [...rawPatches[2], 255], 1); // the bottom left is now at the top left
   expectClose(await exported.pixel(225, 300), [...rawPatches[1], 255], 1);
+});
+
+// Lens-shading maps, which phones store as a DNG's GainMap opcodes instead of correcting their pixels
+
+const OPCODE_LISTS = { 2: 51009, 3: 51022 };
+const opcodeTags = (list, opcodes) => ({ tags: { [OPCODE_LISTS[list]]: [UNDEFINED, buildOpcodes(opcodes)] } });
+
+// A lens that darkens and tints the corners of a flat grey: what its map says of each colour, at 5 × 7 points.
+const shaded = { width: 96, height: 72 };
+const shadedAll = [0, 0, shaded.height, shaded.width];
+const shadingPoints = [5, 7];
+const shadingAt = (row, column, c) => 1 + ((row - 2) ** 2 / 4 + (column - 3) ** 2 / 9) * [1.2, 0.8, 0.5][c];
+const shadingGains = (colours) => Array.from({ length: 35 }, (_, i) => colours.map((c) => shadingAt(Math.floor(i / 7), i % 7, c))).flat();
+const shadingMap = { area: shadedAll, points: shadingPoints, spacing: [1 / 4, 1 / 6] };
+// The same between the points, at the middle of a pixel.
+function shadingOf(x, y, c) {
+  const [down, across] = [((y + 0.5) / shaded.height) * 4, ((x + 0.5) / shaded.width) * 6];
+  const [row, column] = [Math.floor(down), Math.floor(across)];
+  const along = (row) => shadingAt(row, column, c) + (across - column) * (shadingAt(row, column + 1, c) - shadingAt(row, column, c));
+  return along(row) + (down - row) * (along(row + 1) - along(row));
+}
+const shadedGreyAt = (x, y) =>
+  sensorValues([119, 119, 119]).map((value, c) => Math.round(rawLevels.black[c] + (value - rawLevels.black[c]) / shadingOf(x, y, c)));
+const spread = (levels) => {
+  const colours = levels.filter((_, i) => i % 4 < 3);
+  return Math.max(...colours) - Math.min(...colours);
+};
+
+for (const [name, cfa] of Object.entries(bayerPatterns)) {
+  test(`the lens-shading maps in a ${name} raw's OpcodeList2 undo its dark, tinted corners`, async () => {
+    const maps = cfa.map((c, place) => {
+      const [top, left] = [place >> 1, place % 2];
+      return { ...shadingMap, area: [top, left, shaded.height, shaded.width], pitch: [2, 2], gains: shadingGains([c]) };
+    });
+    const unknown = { id: 99, bytes: Buffer.alloc(7, 255) };
+    const flat = await bayerLevels(cfa, shaded, shadedGreyAt, { margins: [2, 4, 6, 8], ...opcodeTags(2, [unknown, ...maps]) });
+    expect(flat.width).toBe(shaded.width);
+    expectClose(flat.levels.slice(0, 4), [119, 119, 119, 255], 1);
+    expect(spread(flat.levels)).toBeLessThanOrEqual(1);
+
+    const { levels } = await bayerLevels(cfa, shaded, shadedGreyAt, { margins: [2, 4, 6, 8] });
+    const [r, g, b] = levels;
+    expect(g).toBeLessThan(85);
+    expect(b - r).toBeGreaterThan(15);
+  });
+}
+
+test("the lens-shading map in a linear raw's OpcodeList2 or OpcodeList3 undoes its dark, tinted corners", async () => {
+  const map = { ...shadingMap, planes: 3, mapPlanes: 3, gains: shadingGains([0, 1, 2]) };
+  const opened = (options) => exportedLevels(buildDng({ ...shaded, ...rawLevels, ...options }, shadedGreyAt), undetailed, 'photo.dng');
+  for (const list of [2, 3]) {
+    const { levels } = await opened(opcodeTags(list, [map]));
+    expectClose(levels.slice(0, 4), [119, 119, 119, 255], 1);
+    expect(spread(levels), `OpcodeList${list}`).toBeLessThanOrEqual(1);
+  }
+  expect(spread((await opened()).levels)).toBeGreaterThan(30);
+});
+
+test('a lens-shading map changes only the pixels of its own area and pitch', async () => {
+  const size = { width: 32, height: 24 };
+  const [top, left, bottom, right] = [5, 6, 16, 21];
+  const map = { area: [top, left, bottom, right], points: [1, 1], gains: [2] };
+  const kinds = { linear: [rawLevels, () => sensorValues([90, 90, 90])], monochrome: [{}, () => [6000]] };
+  for (const [kind, [options, pixelAt]] of Object.entries(kinds)) {
+    const opened = (more) => exportedLevels(buildDng({ ...size, ...options, ...more }, pixelAt), undetailed, 'photo.dng');
+    const plain = (await opened()).levels;
+    for (const list of [2, 3]) {
+      for (const pitch of [[1, 1], [2, 2], [3, 1]]) {
+        const { levels } = await opened(opcodeTags(list, [{ ...map, pitch, planes: 3 }]));
+        const isOwn = (x, y) => y >= top && y < bottom && x >= left && x < right && (y - top) % pitch[0] === 0 && (x - left) % pitch[1] === 0;
+        const wrong = Array.from({ length: 32 * 24 }, (_, i) => i).filter((i) => {
+          const changes = [0, 1, 2].map((c) => levels[i * 4 + c] - plain[i * 4 + c]);
+          return isOwn(i % 32, Math.floor(i / 32)) ? !changes.every((change) => change > 20) : changes.some(Boolean);
+        });
+        expect(wrong, `${kind}, OpcodeList${list}, pitch ${pitch}`).toEqual([]);
+      }
+    }
+  }
+});
+
+test('past the edge of its grid, a lens-shading map keeps the gain it has there', async () => {
+  // Down the middle from a quarter to three quarters of the way across, its gain falls from 1 to a half.
+  const map = { area: [0, 0, 24, 64], points: [1, 2], spacing: [1, 0.5], origin: [0, 0.25], gains: [1, 0.5] };
+  const file = buildDng({ width: 64, height: 24, ...opcodeTags(2, [map]) }, () => [40000]);
+  const { levels } = await exportedLevels(file, undetailed, 'photo.dng');
+  const gainAt = (x) => 1 - Math.min(Math.max((x + 0.5) / 64 - 0.25, 0), 0.5);
+  const farthest = levels.reduce((most, level, i) => {
+    const linear = (40000 / 65535) * gainAt(Math.floor(i / 4) % 64);
+    return i % 4 === 3 ? most : Math.max(most, Math.abs(level - (1.055 * linear ** (1 / 2.4) - 0.055) * 255));
+  }, 0);
+  expect(farthest).toBeLessThanOrEqual(1);
+});
+
+test("a Bayer raw's OpcodeList3 applies to the colours it was developed into, one plane at a time", async () => {
+  const [cfa, size] = [bayerPatterns.RGGB, { width: 32, height: 24 }];
+  const map = { area: [0, 16, 24, 32], plane: 1, points: [1, 1], gains: [0.5] }; // less green on the right half
+  const { levels } = await bayerLevels(cfa, size, () => sensorValues([119, 119, 119]), opcodeTags(3, [map]));
+  for (let i = 0; i < levels.length; i += 4) {
+    const [r, g, b] = levels.slice(i, i + 3);
+    if ((i / 4) % 32 < 16) expectClose([r, g, b], [119, 119, 119], 1);
+    else expect(Math.min(r, b) - g).toBeGreaterThan(20);
+  }
+});
+
+test('a raw whose lens-shading maps are damaged opens without them', async () => {
+  const pixelAt = () => sensorValues([119, 119, 119]);
+  const map = { area: [0, 0, 24, 32], planes: 3, points: [1, 1], gains: [2] };
+  const whole = buildOpcodes([map]);
+  const lists = [whole.slice(0, 60), whole.with(16, 255), buildOpcodes([{ ...map, points: [0xffffffff, 0xffffffff] }]), [255, 255, 255, 255], [0]];
+  for (const list of lists) {
+    const { levels } = await exportedLevels(buildDng({ width: 32, height: 24, ...rawLevels, tags: { 51009: [UNDEFINED, list] } }, pixelAt), undetailed, 'photo.dng');
+    expectClose(levels.slice(0, 4), [119, 119, 119, 255], 1);
+    expect(spread(levels)).toBeLessThanOrEqual(1);
+  }
 });
 
 test('a raw that cannot be read says why and keeps the current Document', async () => {
