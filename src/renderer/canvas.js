@@ -25,8 +25,11 @@ const SLIDE_BACK = 0.7;
  * @param {(crop: object) => void} onCrop called with the new Crop as the user drags its frame, or the photo behind it
  * @param {(pixel: { x: number, y: number } | null) => void} onPick called when the user clicks while picking (see
  *   setPicking()), with the photo pixel there, or null when it's off the photo
+ * @param {object} colorDrag what a press on the photo does during Color drag (see setColorDrag()): press(pixel, place) is
+ *   called with the photo pixel there and where it is on the Canvas in CSS px, move(distance) once it has become a drag,
+ *   with how far up the mouse is from there, and release() when it ends
  */
-export function createCanvas(region, pipeline, onHover, onZoom, onCrop, onPick) {
+export function createCanvas(region, pipeline, onHover, onZoom, onCrop, onPick, colorDrag) {
   const emptyState = region.querySelector('.canvas-empty');
   if (!pipeline) {
     emptyState.hidden = true;
@@ -60,11 +63,14 @@ export function createCanvas(region, pipeline, onHover, onZoom, onCrop, onPick) 
   let zoomedRect = null;
   /** Whether a click picks a pixel instead of zooming. */
   let picking = false;
+  /** Whether a press on the photo changes the colour there instead of panning or zooming. */
+  let coloring = false;
   /** Where the cursor is on the Canvas, in device px, or null. */
   let pointer = null;
   /**
    * The press of the mouse under way: where it last panned from, in CSS px, and whether it has become a drag. In Crop mode,
-   * where it started, the Crop and `slide` then, and the frame's edge or corner it is on (see resize()) or undefined. Or null.
+   * where it started, the Crop and `slide` then, and the frame's edge or corner it is on (see resize()) or undefined. During
+   * Color drag, `coloring` and where it started. Or null.
    */
   let press = null;
   /** How far the photo is from its place at Fit, in device px: it follows a drag behind the Crop's frame, then slides back. */
@@ -141,6 +147,7 @@ export function createCanvas(region, pipeline, onHover, onZoom, onCrop, onPick) 
   function hover() {
     const pixel = hoveredPixel();
     surface.classList.toggle('picking', picking && pixel !== null);
+    surface.classList.toggle('coloring', coloring && pixel !== null);
     onHover(pixel);
   }
 
@@ -152,8 +159,12 @@ export function createCanvas(region, pipeline, onHover, onZoom, onCrop, onPick) 
     if (!shown || event.button !== 0 || (event.target !== surface && !handle)) return;
     surface.setPointerCapture(event.pointerId); // so a drag goes on past the Canvas's edge
     const { left, top } = surface.getBoundingClientRect();
-    press = { x: event.clientX - left, y: event.clientY - top, dragging: false, crop: shown.crop, handle, slide };
+    press = { x: event.clientX - left, y: event.clientY - top, dragging: false, crop: shown.crop, handle, slide, coloring };
     surface.style.cursor = getComputedStyle(event.target).cursor;
+    if (!coloring) return;
+    pointer = toDevice(event);
+    const pixel = hoveredPixel();
+    if (pixel) colorDrag.press(pixel, { x: press.x, y: press.y });
   });
   surface.addEventListener('pointermove', (event) => {
     if (!shown) return;
@@ -166,6 +177,11 @@ export function createCanvas(region, pipeline, onHover, onZoom, onCrop, onPick) 
       return;
     }
     if (!press.dragging && Math.hypot(dx, dy) <= CLICK_SLOP) return;
+    if (press.coloring) {
+      press.dragging = true;
+      colorDrag.move(-dy);
+      return;
+    }
     Object.assign(press, { x: event.offsetX, y: event.offsetY, dragging: true });
     pan(dx * devicePixelRatio, dy * devicePixelRatio);
   });
@@ -185,13 +201,14 @@ export function createCanvas(region, pipeline, onHover, onZoom, onCrop, onPick) 
   }
 
   function release() {
+    if (press?.coloring) colorDrag.release();
     press = null;
     surface.style.cursor = '';
     if (shown) drawSoon(); // for the photo to slide back
   }
 
   surface.addEventListener('pointerup', (event) => {
-    const clicked = press && !press.dragging;
+    const clicked = press && !press.dragging && !press.coloring;
     release();
     pointer = toDevice(event);
     if (clicked && picking) onPick(hoveredPixel());
@@ -312,6 +329,12 @@ export function createCanvas(region, pipeline, onHover, onZoom, onCrop, onPick) 
     /** Whether a click on the photo now picks a pixel, with a crosshair for a cursor, instead of zooming. */
     setPicking(on) {
       picking = on;
+      if (shown) hover();
+    },
+
+    /** Whether a press on the photo now starts a Color drag, with a cursor that says so, instead of panning or zooming. */
+    setColorDrag(on) {
+      coloring = on;
       if (shown) hover();
     },
 

@@ -425,6 +425,13 @@ export async function createPipeline() {
     }
   }
 
+  // Runs readPixel in develop.wgsl on the pixel at (x, y), counted like the x and y of `crop`. Resolves to its 8 numbers.
+  async function readout(photo, crop, developSettings, x, y) {
+    const values = new Array(canvasUniformCount).fill(0);
+    values.splice(12, 2, x - crop.x, y - crop.y); // the origin: after the two checker colours and the visible part
+    return new Float32Array(await compute(readPixel, photo, crop, developSettings, values, [1, 1], 5, 32));
+  }
+
   function configure(surface) {
     const context = surface.getContext('webgpu');
     context.configure({
@@ -618,10 +625,17 @@ export async function createPipeline() {
      */
     // shortcut: a semi-transparent pixel's colour can be a level off the PNG's, which rounds it premultiplied.
     async pixel(photo, crop, developSettings, x, y) {
-      const values = new Array(canvasUniformCount).fill(0);
-      values.splice(12, 2, x - crop.x, y - crop.y); // the origin: after the two checker colours and the visible part
-      const read = new Float32Array(await compute(readPixel, photo, crop, developSettings, values, [1, 1], 5, 16));
-      return Array.from(read, (value) => Math.round(Math.min(Math.max(value, 0), 1) * 255));
+      const read = await readout(photo, crop, developSettings, x, y);
+      return Array.from(read.subarray(0, 4), (value) => Math.round(Math.min(Math.max(value, 0), 1) * 255));
+    },
+
+    /**
+     * What the Color Mixer receives for the pixel at (x, y), counted like the x and y of `crop`: resolves to its linear
+     * [red, green, blue], past 1 where a later step clips it.
+     */
+    // shortcut: one pixel, so in strong noise its hue can be off; average a patch if users' drags hit the wrong Color range.
+    async mixerInput(photo, crop, developSettings, x, y) {
+      return [...(await readout(photo, crop, developSettings, x, y)).subarray(4, 7)];
     },
 
     /**

@@ -415,6 +415,9 @@ fn photoPixel(at: vec2i) -> vec4f {
   return textureLoad(source, clamp(at, vec2i(0), vec2i(textureDimensions(source)) - 1), 0);
 }
 
+// What the Color Mixer received in the last developed(), for Color drag.
+var<private> mixerInput: vec3f;
+
 // One pixel of the Crop through the Develop settings, without its alpha. The Canvas and Export share this,
 // so they can't look different.
 fn developed(pixel: Pixel) -> vec3f {
@@ -511,6 +514,7 @@ fn developed(pixel: Pixel) -> vec3f {
 
   // The Color Mixer comes before Vibrance and Saturation, so that at Saturation -100 it still sets how bright each colour
   // becomes. Skipped while it changes nothing, so an untouched photo isn't rounded through it.
+  mixerInput = colour;
   if (uniforms.colorMixerOn != 0) { colour = mixed(colour); }
 
   // Vibrance scales saturation by how muted the pixel is: + strengthens weak colours most, − mutes strong ones most.
@@ -720,11 +724,12 @@ fn countHistogram(
 }
 
 // The RGB readout: the Crop's pixel at `uniforms.origin`, through the Develop settings and encoded as sRGB like an
-// Export, and its alpha.
-@group(0) @binding(5) var<storage, read_write> readout: vec4f;
+// Export, and its alpha. Then what the Color Mixer received there, linear and not clamped.
+@group(0) @binding(5) var<storage, read_write> readout: array<vec4f, 2>;
 
 @compute @workgroup_size(1)
 fn readPixel() {
   let pixel = pixelAt(vec2i(uniforms.origin));
-  readout = vec4f(encodeSrgb(developed(pixel)), pixel.photo.a);
+  readout[0] = vec4f(encodeSrgb(developed(pixel)), pixel.photo.a);
+  readout[1] = vec4f(mixerInput, 1);
 }

@@ -58,7 +58,8 @@ export function adjustmentsFor(photo) {
 /**
  * The Modules, in the order they are shown: each one's id, title, and either its headings with the keys of the Adjustments
  * under each, in order (a heading with no title shows none; `eyedropper` puts that button beside it, and `lightSources` their
- * menu under it), or `toneCurve` for the Tone Curve's curves (see tone-curve.js). With `tabs`, each heading is a tab instead.
+ * menu under it), or `toneCurve` for the Tone Curve's curves (see tone-curve.js). With `tabs`, each heading is a tab instead, with
+ * Color drag's button beside them.
  */
 export const MODULES = [
   {

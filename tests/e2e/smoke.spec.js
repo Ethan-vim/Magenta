@@ -6665,3 +6665,288 @@ test("the eyedropper's patch is 5 × 5 of the photo's own pixels, kept inside it
   const small = [[6, [0, 0], [2, 1]], [6, [0, 0], [2, 1]]];
   expect(places).toEqual([...large, ...large, ...small, ...small]);
 });
+
+// Color drag
+
+const colorDragButton = () => page.getByRole('button', { name: 'Color drag' });
+const colorBar = () => page.locator('.color-bar');
+const colorBarLabel = () => page.locator('.color-bar-label');
+const NO_COLOR = 'That spot has no color to change';
+const BLUE = rangePoints[5]; // openRanges()'s
+const GREY = rangePoints[8];
+
+async function expectColorDrag(on) {
+  await expect(colorDragButton()).toHaveAttribute('aria-pressed', String(on));
+}
+
+// An Adjustment's value, once it is within 2 of `expected`: a drawn colour isn't exactly on a Color range's centre.
+const expectAbout = (label, expected) => expect.poll(async () => Math.abs(Number(await box(label).inputValue()) - expected)).toBeLessThanOrEqual(2);
+
+// Where the bar is, its level's top, and the middle of the Canvas, all in the window's CSS px.
+async function barPlace() {
+  await expect(colorBar()).toBeVisible();
+  const bar = await colorBar().boundingBox();
+  const level = await page.locator('.color-bar-level').boundingBox();
+  const canvas = await page.locator('#document-canvas').boundingBox();
+  return { ...bar, level: level.y, middle: { x: canvas.x + canvas.width / 2, y: canvas.y + canvas.height / 2 }, canvas };
+}
+
+for (const property of ['Hue', 'Saturation', 'Luminance']) {
+  test(`dragging up on blue raises Blue ${property}, down lowers it, and each drag is one Step`, async () => {
+    await openRanges();
+    await mixerTabButton(property).click();
+    const before = await rangePixels();
+    await colorDragButton().click();
+    await drag(BLUE, [BLUE[0], BLUE[1] - 40]);
+    await expectAbout(`Blue ${property}`, 40);
+    await expect.poll(() => rangePixel(5)).not.toEqual(before[5]);
+    const raised = await rangePixels();
+    for (const far of [0, 1, 2, 8]) expect(raised[far]).toEqual(before[far]);
+    await drag(BLUE, [BLUE[0], BLUE[1] + 70]);
+    await expectAbout(`Blue ${property}`, -30);
+    await undoButton().click();
+    await expectAbout(`Blue ${property}`, 40);
+    await undoButton().click();
+    await expect(box(`Blue ${property}`)).toHaveValue('0');
+    await expect(undoButton()).toBeDisabled();
+    await expectColorDrag(true);
+  });
+}
+
+test('a drag on a colour between two ranges moves both as one Step, up to 100, whatever the Color Mixer and Saturation make of it', async () => {
+  await openDrawn('teal.png', [[0, 0, 400, 300, '#2f8fa6']]); // between Aqua and Blue
+  await enter('Saturation', '-100'); // it looks grey now
+  await mixerTabButton('Luminance').click();
+  await page.keyboard.press('m');
+  await drag([0, 0], [0, -30]);
+  await expect.poll(async () => Number(await box('Aqua Luminance').inputValue())).toBeGreaterThan(15);
+  await expect.poll(async () => Number(await box('Blue Luminance').inputValue())).toBeGreaterThan(15);
+  await expect(box('Green Luminance')).toHaveValue('0');
+  await undoButton().click();
+  for (const name of ['Aqua', 'Blue']) await expect(box(`${name} Luminance`)).toHaveValue('0');
+  await expect(box('Saturation')).toHaveValue('-100');
+
+  await drag([0, 100], [0, -200]);
+  for (const name of ['Aqua', 'Blue']) await expect(box(`${name} Luminance`)).toHaveValue('+100');
+});
+
+test('a drag on a colour brighter than the screen can show moves its own range, not the one it clips to', async () => {
+  await openDrawn('sunset.png', [[0, 0, 400, 300, '#d07c3c']]);
+  await enter('Exposure', '2'); // red clips, so the orange looks yellow
+  await expect.poll(async () => (await canvasPixel(0, 0))[1]).toBeGreaterThan(200);
+  await mixerTabButton('Saturation').click();
+  await colorDragButton().click();
+  await drag([0, 0], [0, -40]);
+  await expectAbout('Orange Saturation', 40);
+  await expect(box('Yellow Saturation')).toHaveValue('0');
+});
+
+test('the bar is half full at 0 beside the cursor, follows its height alone, and goes away on release', async () => {
+  await openRanges();
+  await colorDragButton().click();
+  await expect(colorBar()).toBeHidden();
+  await hover(...BLUE);
+  await page.mouse.down();
+  const { middle, ...opened } = await barPlace();
+  const cursor = [middle.x + BLUE[0], middle.y + BLUE[1]];
+  expect([opened.width, opened.height]).toEqual([6, 200]);
+  expect(opened.level - opened.y).toBeCloseTo(100, 0);
+  expect(Math.abs(opened.level - cursor[1])).toBeLessThanOrEqual(1);
+  expect(opened.x).toBeGreaterThan(cursor[0]);
+  await expect(colorBarLabel()).toHaveText('Blue 0');
+
+  await page.mouse.move(cursor[0] + 60, cursor[1]); // sideways
+  await expect(colorBarLabel()).toHaveText('Blue 0');
+  await page.mouse.move(cursor[0] + 90, cursor[1] - 50, { steps: 4 }); // and up
+  await expect(colorBarLabel()).toHaveText(/^Blue \+(49|50|51|52)$/);
+  await expect(colorBarLabel()).toHaveText(`Blue ${await box('Blue Hue').inputValue()}`);
+  const raised = await barPlace();
+  expect([raised.x, raised.y]).toEqual([opened.x, opened.y]);
+  expect(Math.abs(raised.level - (cursor[1] - 50))).toBeLessThanOrEqual(2);
+  await page.mouse.move(cursor[0], cursor[1] + 300, { steps: 4 });
+  await expect(colorBarLabel()).toHaveText('Blue -100');
+  await page.mouse.up();
+  await expect(colorBar()).toBeHidden();
+});
+
+test("near the Canvas's edges the bar and its label stay inside it", async () => {
+  await openDrawn('blue.png', [[0, 0, 3000, 2000, '#4a7ec0']], [3000, 2000]);
+  await colorDragButton().click();
+  await page.keyboard.press('z'); // the photo now fills the Canvas
+  await expect(zoomButton()).toHaveText('100%');
+  const { width, height } = await page.locator('#document-canvas').boundingBox();
+  for (const [x, y] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) {
+    await hover(x * (width / 2 - 6), y * (height / 2 - 6));
+    await page.mouse.down();
+    const { canvas, ...bar } = await barPlace();
+    for (const part of [bar, await colorBarLabel().boundingBox()]) {
+      expect(part.x).toBeGreaterThanOrEqual(canvas.x);
+      expect(part.y).toBeGreaterThanOrEqual(canvas.y);
+      expect(part.x + part.width).toBeLessThanOrEqual(canvas.x + canvas.width);
+      expect(part.y + part.height).toBeLessThanOrEqual(canvas.y + canvas.height);
+    }
+    await page.mouse.up();
+  }
+});
+
+test('a press on a grey changes nothing and says so, and the next press takes that back', async () => {
+  await openRanges();
+  await colorDragButton().click();
+  await hover(...GREY);
+  await page.mouse.down();
+  await expect(openingNote()).toHaveText(NO_COLOR);
+  await expect(colorBar()).toBeHidden();
+  await hover(GREY[0], GREY[1] - 60);
+  await page.mouse.up();
+  await expect(undoButton()).toBeDisabled();
+  await drag(BLUE, [BLUE[0], BLUE[1] - 20]);
+  await expect(openingNote()).toBeEmpty();
+  await expectAbout('Blue Hue', 20);
+  await clickAt(...GREY);
+  await expect(openingNote()).toHaveText(NO_COLOR);
+  await page.keyboard.press('Escape');
+  await expect(openingNote()).toBeEmpty();
+});
+
+test('a drag that ends before its colour has been read still counts, without a bar', async () => {
+  await openRanges();
+  await colorDragButton().click();
+  await page.evaluate(() => {
+    const { mapAsync } = GPUBuffer.prototype;
+    GPUBuffer.prototype.mapAsync = async function (...args) {
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      return mapAsync.apply(this, args);
+    };
+  });
+  await drag(BLUE, [BLUE[0], BLUE[1] - 40]);
+  await expect(box('Blue Hue')).toHaveValue('0');
+  await expectAbout('Blue Hue', 40);
+  await expect(colorBar()).toBeHidden();
+  await hover(BLUE[0], BLUE[1] - 90);
+  await expectAbout('Blue Hue', 40);
+});
+
+test('during Color drag a click changes nothing, scrolling pans, and pinching and Z zoom', async () => {
+  await openDrawn('blue.png', [[0, 0, 3000, 2000, '#4a7ec0'], [1480, 980, 40, 40, '#ff0000']], [3000, 2000]);
+  await colorDragButton().click();
+  await hover(100, 50);
+  expect(await canvasCursor()).toBe('ns-resize');
+  await clickAt(100, 50);
+  await clickAt(100, 50);
+  await expect(zoomButton()).toHaveText('Fit');
+  await expect(undoButton()).toBeDisabled();
+  await page.keyboard.press('z');
+  await expect(zoomButton()).toHaveText('100%');
+  await waitForRedraw();
+  const before = await redArea();
+  await page.mouse.wheel(0, 50);
+  const dpr = await page.evaluate(() => devicePixelRatio);
+  await expect.poll(async () => (await redArea()).y).toBe(before.y - 50 * dpr);
+  await pinchTo('400%', -7);
+  await expectColorDrag(true);
+});
+
+for (const name of ['ranges.jpg', 'patches.dng']) {
+  test(`Color drag changes the pressed colour of ${name} at Fit, 100%, 400% and in a straightened Crop`, async () => {
+    const isRaw = name.endsWith('.dng');
+    if (isRaw) await openFile(await writeRawPatches(name));
+    else await openRanges(name);
+    // Which sliders move tells which colour was read.
+    const point = isRaw ? rawPatchPoints[3] : BLUE;
+    const changed = async () => {
+      await colorDragButton().press('Escape');
+      const values = {};
+      for (const range of RANGE_NAMES) values[range] = Number(await box(`${range} Hue`).inputValue());
+      await undoButton().click();
+      return values;
+    };
+    const dragAt = async (at) => {
+      await page.keyboard.press('m');
+      await expectColorDrag(true);
+      await drag(at, [at[0], at[1] - 25]);
+      await expect(undoButton()).toBeEnabled();
+      return changed();
+    };
+    const atFirst = await dragAt(point);
+    expect(atFirst.Blue).toBeGreaterThan(20);
+    await hover(0, 0);
+    await page.keyboard.press('z');
+    await expect(zoomButton()).toHaveText('100%');
+    const dpr = await page.evaluate(() => devicePixelRatio);
+    expect(await dragAt([point[0] / dpr, point[1] / dpr])).toEqual(atFirst);
+    await hover(point[0] / dpr, point[1] / dpr);
+    await pinchTo('400%', -7);
+    expect(await dragAt([point[0] / dpr, point[1] / dpr])).toEqual(atFirst);
+    await page.keyboard.press('r');
+    await straighten('5');
+    await cropTool('Done').click();
+    await waitForRedraw();
+    expect(await dragAt(point)).toEqual(atFirst);
+  });
+}
+
+test('the button, M, Esc and everything that takes the mouse or the Module away end Color drag', async () => {
+  await openRanges();
+  await expect(colorDragButton()).toHaveAttribute('title', 'Color drag (M)');
+  const reopen = async () => expandModuleOf('Red Hue');
+  const ends = [
+    () => colorDragButton().click(),
+    () => page.keyboard.press('m'),
+    () => page.keyboard.press('Escape'),
+    () => eyedropper().click(),
+    () => page.keyboard.press('w'),
+    () => moduleHeader('Color Mixer').click(),
+    () => removeButton('Color Mixer').click(),
+    async () => {
+      await cropButton().click();
+      await expect(colorDragButton()).toBeDisabled();
+      await page.keyboard.press('m');
+      await expectColorDrag(false);
+      await cropButton().click();
+    },
+    () => openFile(fixture('opaque.jpg')),
+  ];
+  for (const end of ends) {
+    await colorDragButton().click();
+    await expectColorDrag(true);
+    await expectPicking(false);
+    await end();
+    await expect(page.locator('#color-drag')).toHaveAttribute('aria-pressed', 'false');
+    await page.keyboard.press('Escape'); // the eyedropper
+    await hover(-50, -50);
+    expect(await canvasCursor()).toBe('auto');
+    await reopen();
+  }
+
+  // Not just collapsed or removed by hand: Undo and Redo can take the Module away too.
+  await removeButton('Color Mixer').click();
+  await undoButton().click();
+  await page.keyboard.press('m');
+  await expectColorDrag(true);
+  await redoButton().click();
+  await expect(page.locator('#color-drag')).toHaveAttribute('aria-pressed', 'false');
+});
+
+test('M does nothing without a photo, in a text box, or while the Color Mixer is collapsed or removed, and it ends Before', async () => {
+  const off = () => expect(page.locator('#color-drag')).toHaveAttribute('aria-pressed', 'false');
+  await page.keyboard.press('m');
+  await off();
+  await openRanges();
+  await exposureBox().selectText();
+  await exposureBox().press('m');
+  await off();
+  await page.keyboard.press('Escape');
+  await moduleHeader('Color Mixer').click();
+  await page.keyboard.press('m');
+  await off();
+  await moduleHeader('Color Mixer').click();
+  await removeButton('Color Mixer').click();
+  await page.keyboard.press('m');
+  await off();
+  await expandModuleOf('Red Hue');
+  await beforeButton().click();
+  await expectBefore(true);
+  await page.keyboard.press('m');
+  await expectColorDrag(true);
+  await expectBefore(false);
+});
