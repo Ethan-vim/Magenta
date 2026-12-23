@@ -37,9 +37,9 @@ function makeResizable(container) {
 /**
  * Runs the Main and Modules tabs in `container`, the Inspector: Main shows the Modules the user has added, and the Module
  * library lists all of them. Calls `onChange` with the new Develop settings whenever the user changes one, and when they remove a
- * Module, which resets its Adjustments, with its id too.
+ * Module, which resets its Adjustments, with its id too. Calls `onLayout` when a Module is added, removed, collapsed or expanded.
  */
-export function createInspector(container, onChange) {
+export function createInspector(container, onChange, onLayout) {
   const tabs = [...container.querySelectorAll('.inspector-tabs [role="tab"]')];
   const [, modulesTab] = tabs;
   const mainList = container.querySelector('.adjustments');
@@ -85,6 +85,7 @@ export function createInspector(container, onChange) {
   });
   const modules = entries.map(({ module }) => module);
   const toneCurve = modules.find((module) => module instanceof ToneCurveModule);
+  const colorMixer = entries.find(({ id }) => id === 'colorMixer').module;
 
   /** Shows which Modules are in Main, on both tabs. */
   function showMain() {
@@ -101,6 +102,7 @@ export function createInspector(container, onChange) {
   function saveLayout() {
     const collapsed = entries.filter(({ module }) => !module.expanded).map(({ id }) => id);
     localStorage.setItem(LAYOUT_KEY, layoutText(main, collapsed));
+    onLayout();
   }
 
   /** Adds the Module `id` to Main, or takes it out without resetting its Adjustments. */
@@ -147,6 +149,15 @@ export function createInspector(container, onChange) {
     },
 
     setInMain,
+
+    /** The property that the Color Mixer's open tab changes, or null while the Module is collapsed or not in Main. */
+    mixerTab: () => (main.includes('colorMixer') && colorMixer.expanded ? colorMixer.openTab : null),
+
+    /** Changes the Color Mixer's Adjustments in `changes`, by key, as if the user had moved their sliders. */
+    changeMixer(changes) {
+      change(changes);
+      colorMixer.show(developSettings);
+    },
 
     /** Draws the Histogram's counts behind the Tone Curve, or nothing for null. */
     showCounts: (counts) => toneCurve.showCounts(counts),

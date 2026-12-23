@@ -100,6 +100,10 @@ body {
   cursor: crosshair;
 }
 
+#document-canvas.coloring {
+  cursor: ns-resize;
+}
+
 .canvas-empty {
   position: relative;
   display: flex;
@@ -180,6 +184,49 @@ body {
   border-radius: var(--radius);
   background: var(--inspector-bg);
   pointer-events: none;
+}
+
+/* Color drag's bar, beside the cursor. Its edges, one light and one dark, stand out on any photo. */
+.color-bar {
+  position: absolute;
+  width: 6px;
+  height: 200px;
+  background: var(--well-bg);
+  box-shadow: 0 0 0 1px var(--text), 0 0 0 2px var(--module-edge);
+  pointer-events: none;
+}
+
+.color-bar-level {
+  position: absolute;
+  inset: auto 0 0;
+  background: var(--text-muted);
+}
+
+/* The mark at 0. */
+.color-bar::after {
+  content: '';
+  position: absolute;
+  inset: calc(50% - 1px) 0 auto;
+  height: 2px;
+  background: var(--module-edge);
+  box-shadow: 0 0 0 1px var(--text);
+}
+
+.color-bar-label {
+  position: absolute;
+  top: 50%;
+  left: calc(100% + 8px);
+  padding: 4px 8px;
+  border-radius: var(--radius);
+  background: var(--inspector-bg);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  transform: translateY(-50%);
+}
+
+.color-bar.before-cursor .color-bar-label {
+  right: calc(100% + 8px);
+  left: auto;
 }
 
 /* The Crop's frame, with the thirds inside it. The cursor reaches the photo through it, except on its handles. */
@@ -754,8 +801,16 @@ kbd {
   height: 20px;
 }
 
-/* Its Module fades it already. */
-.module-body:disabled #eyedropper {
+/* At the right end of the Color Mixer's tabs. */
+#color-drag {
+  float: right;
+  width: 24px;
+  height: 20px;
+  margin: -1px 0 0 8px;
+}
+
+/* Their Modules fade them already. */
+.module-body:disabled :is(#eyedropper, #color-drag) {
   opacity: 1;
 }
 

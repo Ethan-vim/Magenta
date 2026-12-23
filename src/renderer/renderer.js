@@ -1,5 +1,6 @@
 import { defaultDevelopSettings } from './adjustments.js';
 import { createCanvas } from './canvas.js';
+import { createColorDrag } from './color-drag.js';
 import { createCropBox } from './crop-box.js';
 import { decode } from './decode.js';
 import { createHistogram } from './histogram.js';
@@ -32,9 +33,12 @@ let steps = createSteps();
 const inspector = createInspector(document.querySelector('.inspector'), (developSettings, removed) => {
   if (!currentDocument) return; // Modules can be removed before a photo opens
   change({ developSettings }, removed);
+}, () => {
+  if (coloring && !inspector.mixerTab()) setColoring(false);
 });
 
 const eyedropperButton = document.getElementById('eyedropper'); // the Inspector made it
+const colorDragButton = document.getElementById('color-drag'); // and this
 
 /** The Crop from when Crop mode was entered, which Esc puts back, or null outside it. */
 let cropBefore = null;
@@ -64,6 +68,7 @@ const canvasReady = createPipeline().then((created) => {
     (level) => (zoomButton.textContent = level),
     (crop) => change({ crop }),
     pickNeutral,
+    { ...colorDrag, press: pressColor },
   );
   if (pipeline) {
     histogram = createHistogram(document.getElementById('histogram'), pipeline, canvas.showClipping, inspector.showCounts);
@@ -130,7 +135,7 @@ function updateToolbar() {
   cropButton.disabled = !currentDocument;
   cropButton.ariaPressed = String(cropBefore !== null);
   beforeButton.disabled = !currentDocument;
-  eyedropperButton.disabled = cropBefore !== null; // without a Document, its Module is
+  eyedropperButton.disabled = colorDragButton.disabled = cropBefore !== null; // without a Document, their Modules are
   zoomButton.disabled = !currentDocument || cropBefore !== null; // Crop mode is at Fit
 }
 
@@ -189,6 +194,7 @@ function setCropMode(on) {
   if (!currentDocument) return;
   if (typing) document.activeElement.blur(); // applies what was typed, as from the menu the box is still in use
   setPicking(false);
+  setColoring(false);
   cropBefore = on ? currentDocument.crop : null;
   showDocument(beforeButton.ariaPressed === 'true');
   updateToolbar();
@@ -243,7 +249,9 @@ function setPicking(on) {
 function togglePicking() {
   if (!currentDocument || cropBefore) return;
   setPicking(!picking);
-  if (picking) showDocument(); // no longer its Before
+  if (!picking) return;
+  setColoring(false);
+  showDocument(); // no longer its Before
 }
 
 /** Sets Temp and Tint so that the photo is neutral around `pixel` ({ x, y }), or only ends the eyedropper for null. */
@@ -268,6 +276,45 @@ window.addEventListener('keydown', (event) => {
   if (event.ctrlKey || event.metaKey || event.altKey || event.repeat || isTextBox(event.target)) return;
   if (event.key.toLowerCase() === 'w') togglePicking();
   else if (event.key === 'Escape' && picking) setPicking(false);
+});
+
+/** Whether Color drag is on, so that dragging on a colour in the photo changes it. */
+let coloring = false;
+const colorDrag = createColorDrag(
+  document.querySelector('.color-bar'),
+  (changes) => inspector.changeMixer(changes),
+  () => showNote('That spot has no color to change'),
+);
+
+function setColoring(on) {
+  coloring = on;
+  colorDragButton.ariaPressed = String(on);
+  showNote(openingNote);
+  colorDrag.cancel();
+  canvas.setColorDrag(on);
+}
+
+function toggleColoring() {
+  if (!currentDocument || cropBefore || !inspector.mixerTab()) return;
+  setColoring(!coloring);
+  if (!coloring) return;
+  setPicking(false);
+  showDocument(); // no longer its Before
+}
+
+/** The user pressed on `pixel` ({ x, y }) of the photo, at `place` on the Canvas, to drag its colour. */
+function pressColor({ x, y }, place) {
+  showNote(openingNote);
+  const { photo, crop, developSettings } = currentDocument;
+  const reading = pipeline.mixerInput(photo, crop, developSettings, x, y);
+  colorDrag.press(place, reading, inspector.mixerTab(), developSettings);
+}
+
+colorDragButton.addEventListener('click', toggleColoring);
+window.addEventListener('keydown', (event) => {
+  if (event.ctrlKey || event.metaKey || event.altKey || event.repeat || isTextBox(event.target)) return;
+  if (event.key.toLowerCase() === 'm') toggleColoring();
+  else if (event.key === 'Escape' && coloring) setColoring(false);
 });
 
 /** The ID of the newest file received, so a photo that finishes loading after a newer one arrived is dropped. */
@@ -323,6 +370,7 @@ async function showFile(file) {
   currentDocument = { name: file.name, photo, crop, developSettings, cameraInfo: prepared.cameraInfo };
   cropBefore = null;
   setPicking(false);
+  setColoring(false);
   showDocument();
   // Only now that the Canvas can't draw it any more. exportDocument() frees the one it's exporting.
   if (replaced !== exportingDocument) replaced?.photo.destroy();

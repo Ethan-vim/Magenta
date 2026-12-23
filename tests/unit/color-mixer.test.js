@@ -1,6 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { COLOR_RANGES, MIXER_KEYS, MIXER_TABLE_SIZE, colorMixerTable, placeOf } = require('../../src/renderer/color-mixer.js');
+const { decodeSrgb } = require('../../src/renderer/tiff.js');
+const { COLOR_RANGES, MIXER_KEYS, MIXER_TABLE_SIZE, colorMixerTable, hueOf, mixerDrag, placeOf } = require('../../src/renderer/color-mixer.js');
 
 const neutral = Object.fromEntries(MIXER_KEYS.map((key) => [key, 0]));
 /** What the table has for the hue `degrees`: { turn, chroma, stops }, the turn in degrees. */
@@ -66,6 +67,38 @@ test('one Hue slider never turns a hue past another', () => {
       const table = colorMixerTable({ ...neutral, [key(range, 'Hue')]: value });
       const turned = Array.from({ length: 361 }, (_, hue) => hue + (table[(hue % 360) * 4] * 180) / Math.PI);
       for (let hue = 1; hue <= 360; hue++) assert.ok(turned[hue] - turned[hue - 1] > -1e-4, `${range.name} ${value} at ${hue}`);
+    }
+  }
+});
+
+test('hueOf gives the OKLCH hue of a colour however bright, and none for a grey or almost grey', () => {
+  const linear = (levels) => levels.map((level) => decodeSrgb(level / 255));
+  // From Björn Ottosson's reference values.
+  for (const [levels, hue] of [[[255, 0, 0], 29.23], [[255, 255, 0], 109.77], [[0, 255, 0], 142.5], [[0, 0, 255], 264.05], [[255, 0, 255], 328.36]]) {
+    assert.ok(Math.abs(hueOf(linear(levels)) - hue) < 0.05, `${levels}: ${hueOf(linear(levels))}`);
+    assert.ok(Math.abs(hueOf(linear(levels).map((value) => value * 5)) - hue) < 0.05, `${levels} past white`);
+  }
+  for (const grey of [[0, 0, 0], [128, 128, 128], [255, 255, 255], [128, 132, 138]]) assert.equal(hueOf(linear(grey)), null, String(grey));
+});
+
+test("a drag on a Color range's centre moves only that range, up to 100 either way, from where it was", () => {
+  const drag = mixerDrag(255, 'Luminance', { ...neutral, blueLuminance: 20 });
+  assert.deepEqual([drag.name, drag.key], ['Blue', 'blueLuminance']);
+  assert.deepEqual(drag.changes(0), { blueLuminance: 20, purpleLuminance: 0 });
+  assert.deepEqual(drag.changes(35), { blueLuminance: 55, purpleLuminance: 0 });
+  assert.deepEqual(drag.changes(-500), { blueLuminance: -100, purpleLuminance: 0 });
+  assert.deepEqual(drag.changes(500), { blueLuminance: 100, purpleLuminance: 0 });
+});
+
+test('a drag between two Color ranges moves both, by how much the colour belongs to each, so that it changes by the distance', () => {
+  assert.deepEqual(mixerDrag(5, 'Hue', neutral).changes(30), { magentaHue: 30, redHue: 30 }); // halfway, past 0°
+  for (const property of ['Saturation', 'Luminance']) {
+    for (let hue = 195; hue < 255; hue += 5) {
+      const { name, changes } = mixerDrag(hue, property, neutral);
+      if (hue !== 225) assert.equal(name, hue < 225 ? 'Aqua' : 'Blue', `at ${hue}`);
+      const { chroma, stops } = entry(changes(40), hue);
+      const changed = property === 'Saturation' ? chroma - 1 : stops / 1.5;
+      assert.ok(Math.abs(changed - 0.4) < 0.01, `${property} at ${hue}: ${changed}`);
     }
   }
 });

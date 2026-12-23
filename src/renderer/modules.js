@@ -191,6 +191,8 @@ class Module {
  */
 export class SliderModule extends Module {
   #sliders = new Map();
+  /** The title of the tab that is open, if this Module has tabs. */
+  openTab;
   /** The menu of light sources, if this Module has it. Only a raw with colours shows it. */
   #lightMenu;
 
@@ -232,7 +234,10 @@ export class SliderModule extends Module {
     if (module.tabs) this.#addTabs(module);
   }
 
-  /** Puts a tab for each heading above the groups of Sliders, which shows only its own. A restart is back on the first. */
+  /**
+   * Puts a tab for each heading above the groups of Sliders, which shows only its own, and Color drag's button beside them. A
+   * restart is back on the first.
+   */
   #addTabs({ id, title, headings }) {
     const groups = [...this.body.children];
     const tabs = headings.map((heading, i) => {
@@ -242,10 +247,14 @@ export class SliderModule extends Module {
       Object.assign(groups[i], { role: 'tabpanel', hidden: i > 0 }).setAttribute('aria-labelledby', tab.id);
       return tab;
     });
-    selectableTabs(tabs, (selected) => groups.forEach((group, i) => (group.hidden = tabs[i] !== selected)));
+    this.openTab = headings[0].title;
+    selectableTabs(tabs, (selected) => {
+      this.openTab = selected.textContent;
+      groups.forEach((group, i) => (group.hidden = tabs[i] !== selected));
+    });
     const row = element('div', { className: 'histogram-tabs module-tabs', role: 'tablist', ariaLabel: title });
     row.append(...tabs);
-    this.body.prepend(row);
+    this.body.prepend(colorDragButton(), row);
   }
 
   show(settings) {
@@ -283,11 +292,15 @@ export class ToneCurveModule extends Module {
   }
 }
 
-/** The white balance eyedropper's button, which renderer.js runs. */
-function eyedropperButton() {
-  const name = 'Pick a neutral colour';
-  const button = element('button', { type: 'button', id: 'eyedropper', className: 'toolbar-button', ariaLabel: name, ariaPressed: 'false', title: `${name} (W)` });
-  button.innerHTML = '<svg width="16" height="16" aria-hidden="true"><path d="M9 4.5l-6 6V13h2.5l6-6M7.5 3L13 8.5M9.25 4.75L11.5 2.5a1.414 1.414 0 0 1 2 2L11.25 6.75" /></svg>';
+// The buttons of the white balance eyedropper and Color drag, which renderer.js runs.
+const eyedropperButton = () =>
+  modeButton('eyedropper', 'Pick a neutral colour', 'W', 'M9 4.5l-6 6V13h2.5l6-6M7.5 3L13 8.5M9.25 4.75L11.5 2.5a1.414 1.414 0 0 1 2 2L11.25 6.75');
+const colorDragButton = () =>
+  modeButton('color-drag', 'Color drag', 'M', 'M5.5 4L8 1.5L10.5 4M5.5 12L8 14.5L10.5 12M8 1.5v3.75M8 10.75v3.75M10.25 8a2.25 2.25 0 1 1-4.5 0a2.25 2.25 0 0 1 4.5 0');
+
+function modeButton(id, name, key, path) {
+  const button = element('button', { type: 'button', id, className: 'toolbar-button', ariaLabel: name, ariaPressed: 'false', title: `${name} (${key})` });
+  button.innerHTML = `<svg width="16" height="16" aria-hidden="true"><path d="${path}" /></svg>`;
   return button;
 }
 
