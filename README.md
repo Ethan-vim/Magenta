@@ -7,7 +7,7 @@ Magenta isn't signed with a paid certificate, so your computer warns you the fir
 
 ### Mac
 For Apple silicon (M1 or newer), with macOS 13 or newer:
-1. Open the `.dmg` and drag Magenta onto Applications.
+1. Open the `.dmg` and <strong>drag Magenta onto Applications</strong>.
 2. Open Magenta from Applications. macOS says it can't check it, so click **Done**.
 3. Open **System Settings > Privacy & Security**, scroll down to the message about Magenta and click **Open Anyway**.
 
