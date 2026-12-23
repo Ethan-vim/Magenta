@@ -1,12 +1,12 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { MODULES, defaultDevelopSettings } = require('../../src/renderer/adjustments.js');
-const { addToMain, removeFromMain, readLayout, moduleDefaults, isModuleDefault, moduleMatches } = require('../../src/renderer/modules.js');
+const { addToMain, removeFromMain, layoutText, readLayout, moduleDefaults, isModuleDefault, moduleMatches } = require('../../src/renderer/modules.js');
 
 const titles = (modules) => modules.map((module) => module.title);
 
 test('the Modules come in their fixed order', () => {
-  assert.deepEqual(titles(MODULES), ['Basic', 'Tone Curve', 'Local contrast', 'Detail', 'Effects']);
+  assert.deepEqual(titles(MODULES), ['Basic', 'Tone Curve', 'Color Mixer', 'Local contrast', 'Detail', 'Effects']);
 });
 
 test('every Adjustment, curves included, is in exactly one Module', () => {
@@ -20,9 +20,10 @@ test("matches finds a Module by its name or its Adjustments' labels, ignoring ca
   assert.deepEqual(matching('clarity'), ['Local contrast']);
   assert.deepEqual(matching('BASIC'), ['Basic']);
   assert.deepEqual(matching(' Local '), ['Local contrast']);
-  assert.deepEqual(matching('blue'), ['Tone Curve']);
+  assert.deepEqual(matching('blue'), ['Tone Curve', 'Color Mixer']);
+  assert.deepEqual(matching('Blue Luminance'), ['Color Mixer']);
   assert.deepEqual(matching('vignette mid'), ['Effects']);
-  assert.deepEqual(matching('color'), ['Detail']); // Noise Reduction Color
+  assert.deepEqual(matching('color'), ['Color Mixer', 'Detail']); // Noise Reduction Color
   assert.deepEqual(matching('nothing like it'), []);
   assert.deepEqual(matching(''), titles(MODULES));
 });
@@ -64,22 +65,33 @@ test('Main keeps the fixed order whatever order Modules are added in, and can be
 });
 
 test('a saved Module layout is read back, and an empty Main stays empty', () => {
-  assert.deepEqual(readLayout('{"main":["basic","detail"],"collapsed":["detail"]}'), { main: ['basic', 'detail'], collapsed: ['detail'] });
-  assert.deepEqual(readLayout('{"main":[],"collapsed":[]}'), { main: [], collapsed: [] });
+  for (const layout of [{ main: ['basic', 'detail'], collapsed: ['detail'] }, { main: [], collapsed: [] }]) {
+    assert.deepEqual(readLayout(layoutText(layout.main, layout.collapsed)), layout);
+  }
+});
+
+test('a Module new since the layout was saved joins Main, once', () => {
+  // As 0.1.0 saved it.
+  const { main, collapsed } = readLayout('{"main":["basic","detail"],"collapsed":["detail"]}');
+  assert.deepEqual({ main, collapsed }, { main: ['basic', 'colorMixer', 'detail'], collapsed: ['detail'] });
+  assert.deepEqual(readLayout('{"main":[],"collapsed":[]}').main, ['colorMixer']);
+
+  const removed = removeFromMain(main, 'colorMixer');
+  assert.deepEqual(readLayout(layoutText(removed, collapsed)).main, ['basic', 'detail']);
 });
 
 test('a missing or broken Module layout gives the default for what cannot be read', () => {
-  const main = ['basic', 'toneCurve', 'localContrast', 'detail', 'effects'];
+  const main = ['basic', 'toneCurve', 'colorMixer', 'localContrast', 'detail', 'effects'];
   for (const saved of [null, '', '{"main":["ba', 'null', '7', '"basic"', '[]', '{}', '{"main":"basic","collapsed":{"basic":true}}']) {
     assert.deepEqual(readLayout(saved), { main, collapsed: [] }, `saved as ${saved}`);
   }
-  assert.deepEqual(readLayout('{"main":["basic"],"collapsed":7}'), { main: ['basic'], collapsed: [] });
+  assert.deepEqual(readLayout('{"main":["basic"],"collapsed":7,"known":{}}'), { main: ['basic', 'colorMixer'], collapsed: [] });
   assert.deepEqual(readLayout('{"main":null,"collapsed":["basic"]}'), { main, collapsed: ['basic'] });
 });
 
 test('unknown, repeated and misplaced ids in a saved Module layout are put right', () => {
   assert.deepEqual(readLayout('{"main":["effects","gone",null,"basic","basic"],"collapsed":["gone",3,"effects"]}'), {
-    main: ['basic', 'effects'],
+    main: ['basic', 'colorMixer', 'effects'],
     collapsed: ['effects'],
   });
 });

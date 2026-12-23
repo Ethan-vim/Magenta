@@ -1,5 +1,8 @@
-// The Adjustments with a slider. To add one, add it here, in the Uniforms struct in develop.wgsl in the same order (pipeline.js
-// packs them in this order), as a step in developed() there, which applies them in its own order, and to its Module in MODULES.
+import { COLOR_PROPERTIES, COLOR_RANGES, mixerKey } from './color-mixer.js';
+
+// The Adjustments with a slider, except the Color Mixer's below. To add one, add it here, in the Uniforms struct in
+// develop.wgsl in the same order (pipeline.js packs them in this order), as a step in developed() there, which applies them in
+// its own order, and to its Module in MODULES.
 // Values are whole numbers; `decimals` is how many of their digits are shown after the point, and `step` is what an arrow key
 // changes them by.
 export const ADJUSTMENTS = [
@@ -29,6 +32,15 @@ export const ADJUSTMENTS = [
   { key: 'grainRoughness', label: 'Grain Roughness', min: 0, max: 100, default: 50, step: 1, decimals: 0 },
 ];
 
+/** The Color Mixer's Adjustments: three for each Color range. They reach develop.wgsl as a table (see color-mixer.js). */
+export const COLOR_MIXER_ADJUSTMENTS = COLOR_RANGES.flatMap((range) =>
+  COLOR_PROPERTIES.map((property) => (
+    { key: mixerKey(range, property), label: `${range.name} ${property}`, min: -100, max: 100, default: 0, step: 1, decimals: 0 }
+  )),
+);
+
+const SLIDERS = [...ADJUSTMENTS, ...COLOR_MIXER_ADJUSTMENTS];
+
 /**
  * What a Raw photo that has colours has instead, both absolute: Temp in Kelvin, on a slider spaced in `mireds`, and Tint. They
  * start at its own As Shot. Such a photo has a `camera`; every other one keeps the Temp and Tint above.
@@ -38,15 +50,15 @@ const CAMERA_ADJUSTMENTS = {
   tint: { key: 'tint', label: 'Tint', min: -150, max: 150, step: 1, decimals: 0 },
 };
 
-/** The Adjustments with a slider that `photo` has, in the order of ADJUSTMENTS, or those themselves without a photo. */
+/** The Adjustments with a slider that `photo` has, those of ADJUSTMENTS first, or the usual ones without a photo. */
 export function adjustmentsFor(photo) {
-  return photo?.camera ? ADJUSTMENTS.map((adjustment) => CAMERA_ADJUSTMENTS[adjustment.key] ?? adjustment) : ADJUSTMENTS;
+  return photo?.camera ? SLIDERS.map((adjustment) => CAMERA_ADJUSTMENTS[adjustment.key] ?? adjustment) : SLIDERS;
 }
 
 /**
  * The Modules, in the order they are shown: each one's id, title, and either its headings with the keys of the Adjustments
  * under each, in order (a heading with no title shows none; `eyedropper` puts that button beside it, and `lightSources` their
- * menu under it), or `toneCurve` for the Tone Curve's curves (see tone-curve.js).
+ * menu under it), or `toneCurve` for the Tone Curve's curves (see tone-curve.js). With `tabs`, each heading is a tab instead.
  */
 export const MODULES = [
   {
@@ -59,6 +71,12 @@ export const MODULES = [
     ],
   },
   { id: 'toneCurve', title: 'Tone Curve', toneCurve: true },
+  {
+    id: 'colorMixer',
+    title: 'Color Mixer',
+    tabs: true,
+    headings: COLOR_PROPERTIES.map((property) => ({ title: property, keys: COLOR_RANGES.map((range) => mixerKey(range, property)) })),
+  },
   { id: 'localContrast', title: 'Local contrast', headings: [{ keys: ['texture', 'clarity', 'dehaze'] }] },
   {
     id: 'detail',
@@ -81,11 +99,11 @@ export const MODULES = [
 /**
  * The defaults of `photo`, the Document's: every Adjustment at its default, and the Tone Curve's Point, Red, Green and Blue
  * Curves (see tone-curve.js) as straight lines, then the photo's own `defaults` over them, if it has any. Without a photo
- * they're the ones in ADJUSTMENTS. Everything that means "the defaults" while a Document is open asks with its photo.
+ * they're the usual ones. Everything that means "the defaults" while a Document is open asks with its photo.
  */
 export function defaultDevelopSettings(photo) {
   return {
-    ...Object.fromEntries(ADJUSTMENTS.map((adjustment) => [adjustment.key, adjustment.default])),
+    ...Object.fromEntries(SLIDERS.map((adjustment) => [adjustment.key, adjustment.default])),
     pointCurve: [[0, 0], [255, 255]],
     redCurve: [[0, 0], [255, 255]],
     greenCurve: [[0, 0], [255, 255]],

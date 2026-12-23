@@ -14,6 +14,15 @@
   --track-temp: linear-gradient(to right, #4a6a94, #a87c3c);
   --track-tint: linear-gradient(to right, #4f8554, #8f5590);
   --track-saturation: linear-gradient(to right, #5a5a5a, #a85a50);
+  /* The Color ranges on the Color Mixer's tracks. */
+  --range-red: #a04c48;
+  --range-orange: #a86c3c;
+  --range-yellow: #9a8d3e;
+  --range-green: #4f8554;
+  --range-aqua: #3f8888;
+  --range-blue: #4a6a9e;
+  --range-purple: #74599e;
+  --range-magenta: #98507f;
   /* Added together where they overlap, so all three make a grey. */
   --histogram-red: #8c2828;
   --histogram-green: #288c28;
@@ -829,6 +838,28 @@ kbd {
   background: var(--track-saturation);
 }
 
+/* The Color Mixer: Hue runs from the Color range before to the one after, Saturation from grey, Luminance from dark to light. */
+[id^='adjustment-red'] { --before: var(--range-magenta); --own: var(--range-red); --after: var(--range-orange); }
+[id^='adjustment-orange'] { --before: var(--range-red); --own: var(--range-orange); --after: var(--range-yellow); }
+[id^='adjustment-yellow'] { --before: var(--range-orange); --own: var(--range-yellow); --after: var(--range-green); }
+[id^='adjustment-green'] { --before: var(--range-yellow); --own: var(--range-green); --after: var(--range-aqua); }
+[id^='adjustment-aqua'] { --before: var(--range-green); --own: var(--range-aqua); --after: var(--range-blue); }
+[id^='adjustment-blue'] { --before: var(--range-aqua); --own: var(--range-blue); --after: var(--range-purple); }
+[id^='adjustment-purple'] { --before: var(--range-blue); --own: var(--range-purple); --after: var(--range-magenta); }
+[id^='adjustment-magenta'] { --before: var(--range-purple); --own: var(--range-magenta); --after: var(--range-red); }
+
+.module-tabs ~ * [id$='Hue']::-webkit-slider-runnable-track {
+  background: linear-gradient(to right, var(--before), var(--own), var(--after));
+}
+
+.module-tabs ~ * [id$='Saturation']::-webkit-slider-runnable-track {
+  background: linear-gradient(to right, #5a5a5a, var(--own));
+}
+
+.module-tabs ~ * [id$='Luminance']::-webkit-slider-runnable-track {
+  background: linear-gradient(to right, color-mix(in srgb, var(--own), #000 65%), var(--own), color-mix(in srgb, var(--own), #fff 55%));
+}
+
 .adjustment input::-webkit-slider-thumb {
   width: 8px;
   height: 14px;
@@ -836,6 +867,16 @@ kbd {
   appearance: none;
   border-radius: 2px;
   background: var(--text);
+}
+
+/* A Module's own tabs, which take the place of its headings */
+
+.histogram-tabs.module-tabs {
+  padding: 0 0 8px;
+}
+
+.module-tabs ~ .adjustment-group {
+  margin-top: 0;
 }
 
 /* Tone Curve */

@@ -1,6 +1,7 @@
 // Loads photos onto the GPU and draws them through their Develop settings. The shaders are in develop.wgsl, and those that
 // build float photos in demosaic.wgsl, for raws, and finish.wgsl.
 import { ADJUSTMENTS, clamp } from './adjustments.js';
+import { MIXER_KEYS, MIXER_TABLE_SIZE, colorMixerTable } from './color-mixer.js';
 import { inPhoto, toPhoto, turned } from './crop.js';
 import { decodeSrgb } from './tiff.js';
 import { CURVE_TABLE_SIZE, CURVES, curvesTable, isStraight } from './tone-curve.js';
@@ -116,9 +117,9 @@ export async function createPipeline() {
   const sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear' });
   // The Uniforms struct in develop.wgsl: White balance's matrix as 12 numbers, then the Canvas's 18 (checker colours,
   // visible part, origin, square size, Clipping overlay, sharp pixels), then one per Adjustment, then the photo's width and
-  // height, whether the Tone Curve is on and the Crop's 8, padded to a multiple of 16 bytes.
+  // height, whether the Tone Curve and the Color Mixer are on, and the Crop's 8, padded to a multiple of 16 bytes.
   const canvasUniformCount = 18;
-  const uniformsSize = Math.ceil((12 + canvasUniformCount + ADJUSTMENTS.length + 11) / 4) * 16;
+  const uniformsSize = Math.ceil((12 + canvasUniformCount + ADJUSTMENTS.length + 12) / 4) * 16;
   const uniforms = device.createBuffer({ size: uniformsSize, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   // The Tone Curve's lookup texture (see curvesTable()), and the curves it was last baked from.
   const toneCurve = device.createTexture({
@@ -128,6 +129,14 @@ export async function createPipeline() {
     usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
   });
   let bakedCurves = null;
+  // The Color Mixer's (see colorMixerTable()), and the Adjustments it was last baked from.
+  const colorMixer = device.createTexture({
+    dimension: '1d',
+    size: [MIXER_TABLE_SIZE],
+    format: 'rgba32float',
+    usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+  });
+  let bakedMixer = null;
 
   // Runs `pipeline` from the `source` view into the `target` view, clearing the target outside `viewport`.
   function renderPass(encoder, pipeline, source, target, { viewport, extraEntries = [] } = {}) {
@@ -289,16 +298,22 @@ export async function createPipeline() {
     const adjustments = ADJUSTMENTS.map(({ key }) => developSettings[key]);
     const curves = Object.fromEntries(CURVES.map(({ key }) => [key, developSettings[key]]));
     const curveOn = !Object.values(curves).every(isStraight);
+    const mixer = MIXER_KEYS.map((key) => developSettings[key]);
+    const mixerOn = mixer.some((value) => value !== 0);
     const { width, height } = turned(photo, crop);
     const cropValues = [2 * crop.x - width, 2 * crop.y - height, crop.width, crop.height, ...toPhoto(crop)];
     const balance = paddedRows(whiteBalance(photo, developSettings));
-    const values = [...balance, ...canvasValues, ...adjustments, photo.width, photo.height, +curveOn, ...cropValues];
+    const values = [...balance, ...canvasValues, ...adjustments, photo.width, photo.height, +curveOn, +mixerOn, ...cropValues];
     device.queue.writeBuffer(uniforms, 0, new Float32Array(values));
     // Baked only when a curve changes; the queue keeps each submission's table in order with the uniforms.
     const key = JSON.stringify(curves);
     if (curveOn && key !== bakedCurves) {
       device.queue.writeTexture({ texture: toneCurve }, curvesTable(curves), {}, [CURVE_TABLE_SIZE]);
       bakedCurves = key;
+    }
+    if (mixerOn && mixer.join() !== bakedMixer) {
+      device.queue.writeTexture({ texture: colorMixer }, colorMixerTable(developSettings), {}, [MIXER_TABLE_SIZE]);
+      bakedMixer = mixer.join();
     }
     return [
       { binding: 2, resource: { buffer: uniforms } },
@@ -308,6 +323,7 @@ export async function createPipeline() {
       { binding: 9, resource: photo.darkChannel.createView() },
       { binding: 10, resource: { buffer: photo.haze } },
       { binding: 11, resource: toneCurve.createView() },
+      { binding: 12, resource: colorMixer.createView() },
     ];
   }
 

@@ -1,6 +1,6 @@
 import { MODULES, defaultDevelopSettings } from './adjustments.js';
 import { selectableTabs } from './histogram.js';
-import { SliderModule, ToneCurveModule, addToMain, readLayout, removeFromMain } from './modules.js';
+import { SliderModule, ToneCurveModule, addToMain, layoutText, readLayout, removeFromMain } from './modules.js';
 
 /** Where `localStorage` keeps the Module layout, which is the app's and not a Document's. */
 const LAYOUT_KEY = 'moduleLayout';
@@ -100,7 +100,7 @@ export function createInspector(container, onChange) {
 
   function saveLayout() {
     const collapsed = entries.filter(({ module }) => !module.expanded).map(({ id }) => id);
-    localStorage.setItem(LAYOUT_KEY, JSON.stringify({ main, collapsed }));
+    localStorage.setItem(LAYOUT_KEY, layoutText(main, collapsed));
   }
 
   /** Adds the Module `id` to Main, or takes it out without resetting its Adjustments. */

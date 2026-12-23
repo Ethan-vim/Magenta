@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { ADJUSTMENTS, adjustmentsFor, defaultDevelopSettings, clamp, format, fromSlider, parse, toSlider } = require('../../src/renderer/adjustments.js');
+const { ADJUSTMENTS, COLOR_MIXER_ADJUSTMENTS, adjustmentsFor, defaultDevelopSettings, clamp, format, fromSlider, parse, toSlider } = require('../../src/renderer/adjustments.js');
 
 const adjustment = (key) => ADJUSTMENTS.find((candidate) => candidate.key === key);
 const exposure = adjustment('exposure');
@@ -15,6 +15,7 @@ test('Develop settings start with every Adjustment at its default', () => {
     texture: 0, clarity: 0, dehaze: 0, sharpeningAmount: 0, sharpeningRadius: 10, noiseReductionLuminance: 0, noiseReductionColor: 0,
     vignetteAmount: 0, vignetteMidpoint: 50, vignetteRoundness: 0, vignetteFeather: 50,
     grainAmount: 0, grainSize: 25, grainRoughness: 50,
+    ...Object.fromEntries(COLOR_MIXER_ADJUSTMENTS.map(({ key }) => [key, 0])),
     pointCurve: [[0, 0], [255, 255]], redCurve: [[0, 0], [255, 255]], greenCurve: [[0, 0], [255, 255]], blueCurve: [[0, 0], [255, 255]],
   });
   assert.notEqual(defaultDevelopSettings(), defaultDevelopSettings());
@@ -112,8 +113,9 @@ test("a raw's Temp is unsigned whole Kelvin and its Tint reaches 150 either way,
   assert.equal(format(tint, 12), '+12');
   assert.equal(clamp(tint, 999), 150);
   assert.equal(clamp(tint, -999), -150);
-  assert.deepEqual(rest, ADJUSTMENTS.slice(2));
-  for (const photo of [undefined, null, { width: 400, height: 300 }]) assert.deepEqual(adjustmentsFor(photo), ADJUSTMENTS);
+  const everySlider = [...ADJUSTMENTS, ...COLOR_MIXER_ADJUSTMENTS];
+  assert.deepEqual(rest, everySlider.slice(2));
+  for (const photo of [undefined, null, { width: 400, height: 300 }]) assert.deepEqual(adjustmentsFor(photo), everySlider);
 });
 
 test("a raw's Temp slider is spaced in mireds, and every other one evenly", () => {

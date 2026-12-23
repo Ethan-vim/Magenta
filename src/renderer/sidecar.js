@@ -1,24 +1,28 @@
 // What a Sidecar holds: JSON with a format version, the Develop settings and the Crop. src/main/sidecar.js keeps the file.
 import { adjustmentsFor, clamp, defaultDevelopSettings } from './adjustments.js';
+import { MIXER_KEYS } from './color-mixer.js';
 import { STRAIGHTEN, fitted, isWhole, surrounding, wholePhoto } from './crop.js';
 import { CURVES } from './tone-curve.js';
 
-/** The newest version, which added the Crop with all that it holds. Older ones are still read. */
-const VERSION = 2;
+/** The newest version, which added the Color Mixer. Version 2 added the Crop with all that it holds. Older ones are still read. */
+const VERSION = 3;
 
 /**
  * The text of a Sidecar with these Develop settings, and this Crop of `photo`. Without a Crop it's version 1, which a
  * Magenta from before the Crop can still read. With one it's version 2, or that Magenta would open the photo uncropped
- * and drop the Crop at its next save. A raw's Temp or Tint at As Shot is left out, so that it follows an As Shot that a later
- * Magenta reads better.
+ * and drop the Crop at its next save. With the Color Mixer in use it's version 3, for the same reason; its Adjustments at 0
+ * are left out. A raw's Temp or Tint at As Shot is left out too, so that it follows an As Shot that a later Magenta reads
+ * better.
  */
 export function sidecarText(developSettings, crop, photo) {
+  developSettings = { ...developSettings };
+  for (const key of MIXER_KEYS) if (developSettings[key] === 0) delete developSettings[key];
   if (photo.camera) {
-    developSettings = { ...developSettings };
     for (const key of ['temp', 'tint']) if (developSettings[key] === photo.defaults[key]) delete developSettings[key];
   }
-  const edits = isWhole(crop, photo) ? { version: 1, developSettings } : { version: VERSION, developSettings, crop };
-  return JSON.stringify(edits, null, 2);
+  const cropped = !isWhole(crop, photo);
+  const version = MIXER_KEYS.some((key) => key in developSettings) ? VERSION : cropped ? 2 : 1;
+  return JSON.stringify({ version, developSettings, ...(cropped && { crop }) }, null, 2);
 }
 
 /** The text of the Sidecar to keep for these edits of `photo`, or null when they're all at its defaults, as then it has none. */
@@ -44,7 +48,7 @@ export function readSidecar(text, photo) {
   }
   if (saved?.version > VERSION) return { developSettings, crop, problem: 'newer' };
   const values = saved?.developSettings;
-  if (![1, VERSION].includes(saved?.version) || typeof values !== 'object' || values === null || Array.isArray(values)) {
+  if (![1, 2, VERSION].includes(saved?.version) || typeof values !== 'object' || values === null || Array.isArray(values)) {
     return { developSettings, crop, problem: 'damaged' };
   }
   for (const adjustment of adjustmentsFor(photo)) {
