@@ -40,6 +40,7 @@ struct Uniforms {
   photoWidth: f32,
   photoHeight: f32,
   toneCurveOn: f32, // 1 while any of the Tone Curve's curves isn't a straight line, else 0
+  colorMixerOn: f32, // 1 while any of the Color Mixer's Adjustments isn't 0, else 0
   // The Crop: its top-left corner, in half px from the photo's middle, and its size in px.
   cropX: f32,
   cropY: f32,
@@ -322,6 +323,53 @@ fn toneCurveAt(level: f32) -> vec4f {
   return mix(textureLoad(toneCurve, below, 0), textureLoad(toneCurve, above, 0), fract(place));
 }
 
+// The Color Mixer, baked by pipeline.js (see colorMixerTable() in color-mixer.js): for the hue of each degree, how far to
+// turn it in radians, what to multiply its chroma by, and how many stops brighter to make it.
+@group(0) @binding(12) var colorMixer: texture_1d<f32>;
+// The OKLab chroma up to which Luminance fades in, so that the noise in greys doesn't turn blotchy.
+const COLOURFUL = 0.1;
+
+// `colour`, linear, through the Color Mixer. It works in OKLCH, so that turning a hue or changing its chroma keeps its
+// lightness. https://bottosson.github.io/posts/oklab/
+fn mixed(colour: vec3f) -> vec3f {
+  let cones = pow(max(colour * TO_CONES, vec3f(0)), vec3f(1.0 / 3));
+  var lab = cones * CONES_TO_LAB;
+  let chroma = length(lab.yz);
+  if (chroma < 0.00001) { return colour; } // a grey has no hue
+  let hue = degrees(atan2(lab.z, lab.y));
+  let place = select(hue, hue + 360, hue < 0);
+  let below = u32(place);
+  let change = mix(textureLoad(colorMixer, below % 360, 0), textureLoad(colorMixer, (below + 1) % 360, 0), fract(place));
+  let turned = vec2f(lab.y * cos(change.x) - lab.z * sin(change.x), lab.y * sin(change.x) + lab.z * cos(change.x));
+  lab = vec3f(lab.x, turned * change.y);
+  let turnedCones = lab * LAB_TO_CONES;
+  let result = (turnedCones * turnedCones * turnedCones) * FROM_CONES;
+  return max(result, vec3f(0)) * exp2(change.z * smoothstep(0, COLOURFUL, chroma));
+}
+
+// OKLab's matrices from linear Rec.709 to its cone responses, whose cube roots make the Lab, and back. Each column holds a
+// row, so they go after the vector.
+const TO_CONES = mat3x3f(
+  0.4122214708, 0.5363325363, 0.0514459929,
+  0.2119034982, 0.6806995451, 0.1073969566,
+  0.0883024619, 0.2817188376, 0.6299787005,
+);
+const CONES_TO_LAB = mat3x3f(
+  0.2104542553, 0.7936177850, -0.0040720468,
+  1.9779984951, -2.4285922050, 0.4505937099,
+  0.0259040371, 0.7827717662, -0.8086757660,
+);
+const LAB_TO_CONES = mat3x3f(
+  1, 0.3963377774, 0.2158037573,
+  1, -0.1055613458, -0.0638541728,
+  1, -0.0894841775, -1.2914855480,
+);
+const FROM_CONES = mat3x3f(
+  4.0767416621, -3.3077115913, 0.2309699292,
+  -1.2684380046, 2.6097574011, -0.3413193965,
+  -0.0041960863, -0.7034186147, 1.7076147010,
+);
+
 // One pixel of the Crop.
 struct Pixel {
   photo: vec4f, // the photo there, premultiplied
@@ -460,6 +508,10 @@ fn developed(pixel: Pixel) -> vec3f {
     let pointCurved = curvedLow + (toneCurveAt(high).a - curvedLow) * place;
     colour = decodeSrgb(vec3f(toneCurveAt(pointCurved.r).r, toneCurveAt(pointCurved.g).g, toneCurveAt(pointCurved.b).b));
   }
+
+  // The Color Mixer comes before Vibrance and Saturation, so that at Saturation -100 it still sets how bright each colour
+  // becomes. Skipped while it changes nothing, so an untouched photo isn't rounded through it.
+  if (uniforms.colorMixerOn != 0) { colour = mixed(colour); }
 
   // Vibrance scales saturation by how muted the pixel is: + strengthens weak colours most, − mutes strong ones most.
   // Greys have no saturation to scale, so they stay grey.

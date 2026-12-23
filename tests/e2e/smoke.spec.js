@@ -548,12 +548,12 @@ test('without WebGPU the Canvas says so and opening does nothing', async () => {
   await expect(message).toBeVisible();
 });
 
-const slider = (label) => page.getByRole('slider', { name: label });
-const box = (label) => page.getByRole('textbox', { name: `${label} value` });
+const slider = (label) => page.getByRole('slider', { name: label, exact: true });
+const box = (label) => page.getByRole('textbox', { name: `${label} value`, exact: true });
 const exposureSlider = () => slider('Exposure');
 const exposureBox = () => box('Exposure');
 
-// Every Adjustment, top to bottom, with what its number box shows by default.
+// Every Adjustment but the Color Mixer's, top to bottom, with what its number box shows by default.
 const defaults = {
   Temp: '0', Tint: '0', Exposure: '0.00', Contrast: '0', Highlights: '0', Shadows: '0', Whites: '0', Blacks: '0', Vibrance: '0', Saturation: '0',
   Texture: '0', Clarity: '0', Dehaze: '0', 'Sharpening Amount': '0', 'Sharpening Radius': '1.0', 'Noise Reduction Luminance': '0', 'Noise Reduction Color': '0',
@@ -565,15 +565,19 @@ const decimalsOf = (label) => (defaults[label].split('.')[1] ?? '').length;
 // What an Adjustment's slider holds by default: its value without the point, as Exposure's hundredths.
 const defaultValue = (label) => String(Math.round(Number(defaults[label]) * 10 ** decimalsOf(label)));
 
-const moduleNames = ['Basic', 'Tone Curve', 'Local contrast', 'Detail', 'Effects'];
+const moduleNames = ['Basic', 'Tone Curve', 'Color Mixer', 'Local contrast', 'Detail', 'Effects'];
+// The Color Mixer's tab that `label` is on, if it's one of its Adjustments: Luminance for Blue Luminance.
+const mixerTab = (label) => /^(?:Red|Orange|Yellow|Green|Aqua|Blue|Purple|Magenta) (Hue|Saturation|Luminance)$/.exec(label)?.[1];
 // The Module each Adjustment, or curve, is in.
 const moduleOf = (label) =>
   /^(Texture|Clarity|Dehaze)/.test(label) ? 'Local contrast'
   : /^(Sharpening|Noise Reduction)/.test(label) ? 'Detail'
   : /^(Vignette|Grain)/.test(label) ? 'Effects'
   : /Curve$/.test(label) ? 'Tone Curve'
+  : mixerTab(label) ? 'Color Mixer'
   : 'Basic';
 const moduleHeader = (name) => page.getByRole('button', { name, exact: true });
+const mixerTabButton = (name) => page.getByRole('tablist', { name: 'Color Mixer' }).getByRole('tab', { name });
 const inspectorTab = (name) => page.getByRole('tab', { name, exact: true });
 // On the tab that shows: the cross in Main, or the Module library's button for a Module in Main.
 const removeButton = (name) => page.getByRole('button', { name: `Remove ${name}` });
@@ -589,6 +593,7 @@ async function expandModuleOf(label) {
     await inspectorTab('Main').click();
   }
   if ((await header.getAttribute('aria-expanded')) === 'false') await header.click();
+  if (mixerTab(label)) await mixerTabButton(mixerTab(label)).click();
 }
 
 // Types `text` into an Adjustment's number box and applies it.
@@ -612,12 +617,16 @@ async function openPatches() {
 
 test('the Adjustments are disabled and skipped by Tab until a Document is open', async () => {
   // Each says only what its heading doesn't: "Amount" under Vignette. Its slider and number box have the full name.
-  await expect(page.locator('.inspector .adjustment label')).toHaveText(Object.keys(defaults).map((label) => label.replace(/^(Sharpening|Noise Reduction|Vignette|Grain) /, '')));
+  const names = Object.keys(defaults).map((label) => label.replace(/^(Sharpening|Noise Reduction|Vignette|Grain) /, ''));
+  names.splice(names.indexOf('Texture'), 0, ...RANGE_NAMES, ...RANGE_NAMES, ...RANGE_NAMES); // the Color Mixer's three tabs
+  await expect(page.locator('.inspector .adjustment label')).toHaveText(names);
   for (const label of Object.keys(defaults)) {
     await expandModuleOf(label);
     await expect(slider(label)).toBeDisabled();
     await expect(box(label)).toBeDisabled();
   }
+  for (const name of ['Hue', 'Saturation', 'Luminance']) await expect(mixerTabButton(name)).toBeDisabled();
+  await expect(slider('Red Hue')).toBeDisabled();
   for (let i = 0; i < 4; i++) {
     await page.keyboard.press('Tab');
     // The Inspector's scrolling area itself can take focus when it overflows, so the keyboard can scroll it. The Module
@@ -703,12 +712,12 @@ test('the Main and Modules tabs switch the list, start on Main, and move with th
 
 test('before a photo opens, Modules are removed, and added back in their place', async () => {
   await removeButton('Detail').click();
-  await expect(headings()).toHaveText(['Basic', 'Tone Curve', 'Local contrast', 'Effects']);
+  await expect(headings()).toHaveText(['Basic', 'Tone Curve', 'Color Mixer', 'Local contrast', 'Effects']);
   await removeButton('Basic').press('Enter');
-  await expect(headings()).toHaveText(['Tone Curve', 'Local contrast', 'Effects']);
+  await expect(headings()).toHaveText(['Tone Curve', 'Color Mixer', 'Local contrast', 'Effects']);
   await page.keyboard.press('Tab'); // the keyboard carries on from where the removed Module was
   await expect(moduleHeader('Tone Curve')).toBeFocused();
-  for (const name of ['Effects', 'Local contrast', 'Tone Curve']) await removeButton(name).click();
+  for (const name of ['Effects', 'Local contrast', 'Color Mixer', 'Tone Curve']) await removeButton(name).click();
   await expect(headings()).toHaveCount(0);
 
   await expect(page.getByText('No Modules added')).toBeVisible();
@@ -849,7 +858,7 @@ test('the Module layout survives a restart, and the app starts on Main again', a
   await inspectorTab('Modules').click();
   await restart();
   await expect(inspectorTab('Main')).toHaveAttribute('aria-selected', 'true');
-  await expect(headings()).toHaveText(['Basic', 'Tone Curve', 'Local contrast', 'Effects']);
+  await expect(headings()).toHaveText(['Basic', 'Tone Curve', 'Color Mixer', 'Local contrast', 'Effects']);
   await expect(moduleHeader('Effects')).toHaveAttribute('aria-expanded', 'false');
   await expect(slider('Vignette Amount')).toBeHidden();
   await expect(moduleHeader('Basic')).toHaveAttribute('aria-expanded', 'true');
@@ -906,7 +915,7 @@ test("dragging the Inspector's edge resizes it and its sliders, from 280px up to
 
   await dragInspectorEdge(400);
   expect(await inspectorWidth()).toBe(280);
-  for (const row of await page.locator('.inspector .adjustment').all()) expect((await row.boundingBox()).height).toBeLessThan(26);
+  for (const row of await page.locator('.inspector .adjustment:visible').all()) expect((await row.boundingBox()).height).toBeLessThan(26);
 
   await dragInspectorEdge(-1000);
   expect((await page.locator('.canvas').boundingBox()).width).toBe(400);
@@ -946,6 +955,143 @@ test("searching the Module library finds Modules by their name or their Adjustme
   await expect(libraryRows()).toHaveCount(0);
   await expect(page.getByText('No Modules match')).toBeVisible();
   for (const end of ['Shadow', 'Highlight']) await expect(triangle(end)).toHaveAttribute('aria-pressed', 'false');
+});
+
+// Eight colours in the middles of a 4 × 2 grid of a 400 × 300 photo, near the Color ranges' centres, in their order, in the
+// top two thirds, and under them a grey and an almost grey blue.
+const RANGE_COLOURS = ['#b04a48', '#c07838', '#b0a040', '#5a9a50', '#3a9c9c', '#4a7ec0', '#8a64c0', '#b85a98'];
+const RANGE_NAMES = ['Red', 'Orange', 'Yellow', 'Green', 'Aqua', 'Blue', 'Purple', 'Magenta'];
+const openRanges = (name = 'ranges.png') =>
+  openDrawn(name, [...RANGE_COLOURS.map((colour, i) => [(i % 4) * 100, i < 4 ? 0 : 100, 100, 100, colour]), [0, 200, 300, 100, '#808080'], [300, 200, 100, 100, '#80848a']]);
+const rangePoints = [...RANGE_NAMES.map((_, i) => [(i % 4) * 100 - 150, i < 4 ? -100 : 0]), [0, 100], [150, 100]];
+// The RGB of each colour on the Canvas, and last the two greys', from one screenshot.
+async function rangePixels() {
+  await shootCanvas();
+  return page.evaluate((points) => points.map(([dx, dy]) => {
+    const { width, height } = canvasShot.canvas;
+    const at = [width / 2 + dx * devicePixelRatio, height / 2 + dy * devicePixelRatio].map(Math.round);
+    return [...canvasShot.getImageData(...at, 1, 1).data.slice(0, 3)];
+  }), rangePoints);
+}
+const rangePixel = async (i) => (await rangePixels())[i];
+const saturationOf = (pixel) => (Math.max(...pixel) - Math.min(...pixel)) / Math.max(...pixel);
+
+test('each Color Mixer slider changes its own colour, and neither a far one nor a grey', async () => {
+  await openRanges();
+  const before = await rangePixels();
+  const settled = async (i, check) => {
+    let now;
+    await expect(async () => check((now = await rangePixels())[i])).toPass();
+    expect(now[(i + 4) % 8]).toEqual(before[(i + 4) % 8]);
+    expect(now[8]).toEqual(before[8]);
+    return now;
+  };
+  for (const [i, name] of RANGE_NAMES.entries()) {
+    await enter(`${name} Hue`, '80');
+    await settled(i, (pixel) => expect(pixel).not.toEqual(before[i]));
+    await enter(`${name} Hue`, '0');
+    await enter(`${name} Saturation`, '-80');
+    await settled(i, (pixel) => {
+      expect(saturationOf(pixel)).toBeLessThan(saturationOf(before[i]) * 0.65);
+      // Less colour keeps its lightness.
+      expect(Math.abs(linearLuminance(pixel) - linearLuminance(before[i]))).toBeLessThan(0.05);
+    });
+    await enter(`${name} Saturation`, '0');
+    await enter(`${name} Luminance`, '-80');
+    const darker = await settled(i, (pixel) => expect(linearLuminance(pixel)).toBeLessThan(linearLuminance(before[i]) * 0.65));
+    expectClose(darker[9], before[9], 5); // or the noise in greys would turn blotchy
+    await enter(`${name} Luminance`, '0');
+    await expect.poll(rangePixels).toEqual(before);
+  }
+});
+
+test('Hue at 100 turns red to orange, and Saturation at -100 on neighbours takes all colour out', async () => {
+  await openRanges();
+  await enter('Red Hue', '100');
+  await expect.poll(async () => Math.round(orangeHue(await rangePixel(0)))).toBeGreaterThan(20);
+  expect(Math.round(orangeHue(await rangePixel(0)))).toBeLessThan(40);
+  await enter('Red Hue', '0');
+  for (const name of RANGE_NAMES) await enter(`${name} Saturation`, '-100');
+  await expect.poll(async () => Math.max(...(await rangePixels()).map(saturationOf))).toBeLessThan(0.02);
+});
+
+test('with Saturation at -100, Luminance still sets how bright each colour becomes', async () => {
+  await openRanges();
+  await enter('Saturation', '-100');
+  await expect.poll(async () => saturationOf(await rangePixel(5))).toBe(0);
+  const [blue, yellow] = [await rangePixel(5), await rangePixel(2)];
+  await enter('Blue Luminance', '-100');
+  await expect.poll(async () => (await rangePixel(5))[0]).toBeLessThan(blue[0] - 30);
+  expect(saturationOf(await rangePixel(5))).toBe(0);
+  expect(await rangePixel(2)).toEqual(yellow);
+});
+
+for (const name of ['ranges.png', 'ranges.jpg', 'ranges.dng']) {
+  test(`${name} exported with the Color Mixer changed matches the Canvas`, async () => {
+    if (name.endsWith('.dng')) await openFile(await writeRawPatches(name));
+    else await openRanges(name);
+    for (const [label, value] of [['Red Hue', '60'], ['Blue Luminance', '-50'], ['Blue Saturation', '40'], ['Orange Saturation', '-70']]) await enter(label, value);
+    await waitForRedraw();
+    const points = name.endsWith('.dng') ? rawPatchPoints : rangePoints;
+    const shown = [];
+    for (const [dx, dy] of points) shown.push(await canvasPixel(dx, dy));
+    await exportTo(inFolder('exported.png'));
+    const exported = await readImage(inFolder('exported.png'));
+    for (const [i, [dx, dy]] of points.entries()) expectClose(await exported.pixel(200 + dx, 150 + dy), shown[i], 2);
+  });
+}
+
+test('the Color Mixer tabs show one property each, move with the arrow keys, and their sliders work like the others', async () => {
+  await openRanges();
+  await expect(mixerTabButton('Hue')).toHaveAttribute('aria-selected', 'true');
+  await expect(slider('Blue Hue')).toBeVisible();
+  await expect(slider('Blue Luminance')).toBeHidden();
+  await mixerTabButton('Hue').press('End');
+  await expect(mixerTabButton('Luminance')).toBeFocused();
+  await expect(slider('Blue Hue')).toBeHidden();
+  await expect(page.getByRole('tabpanel', { name: 'Luminance' }).getByRole('slider')).toHaveCount(8);
+
+  await slider('Blue Luminance').press('Shift+ArrowDown');
+  await slider('Blue Luminance').press('ArrowDown');
+  await expect(box('Blue Luminance')).toHaveValue('-11');
+  await undoButton().click();
+  await expect(box('Blue Luminance')).toHaveValue('-10');
+  await slider('Blue Luminance').dblclick();
+  await expect(box('Blue Luminance')).toHaveValue('0');
+  await enter('Blue Luminance', '-500');
+  await expect(box('Blue Luminance')).toHaveValue('-100');
+
+  const changed = await rangePixels();
+  await removeButton('Color Mixer').click();
+  await expect.poll(rangePixels).not.toEqual(changed);
+  await undoButton().click();
+  await expect(box('Blue Luminance')).toHaveValue('-100');
+  await expect.poll(rangePixels).toEqual(changed);
+});
+
+test('the Color Mixer is saved in the Sidecar as version 3, and back when the photo is reopened', async () => {
+  const photo = await copyFixture('patches.png');
+  await openFile(photo);
+  await enter('Exposure', '1');
+  await expect.poll(async () => (await sidecarOf('patches.png').catch(() => null))?.version).toBe(1);
+  await enter('Red Saturation', '-60');
+  await expect.poll(async () => (await sidecarOf('patches.png')).version).toBe(3);
+  await openFile(await copyFixture('opaque.jpg'));
+  await expandModuleOf('Red Saturation');
+  await expect(box('Red Saturation')).toHaveValue('0');
+  await openFile(photo);
+  await expect(box('Red Saturation')).toHaveValue('-60');
+});
+
+test('a layout from Magenta 0.1.0 gets the Color Mixer once, and once removed it stays away', async () => {
+  await page.evaluate(() => localStorage.setItem('moduleLayout', '{"main":["basic","detail"],"collapsed":[]}'));
+  await electronApp.close();
+  await start();
+  await expect(headings()).toHaveText(['Basic', 'Color Mixer', 'Detail']);
+  await removeButton('Color Mixer').click();
+  await electronApp.close();
+  await start();
+  await expect(headings()).toHaveText(['Basic', 'Detail']);
 });
 
 test('Exposure typed in the box brightens the Document and moves the slider', async () => {
@@ -3621,7 +3767,7 @@ test('the exported line stays until the next Export starts or another photo open
   await expect(revealButton()).toBeHidden();
 });
 
-const histogramTab = (name) => page.getByRole('tab', { name, exact: true }); // not the Tone Curve's Red Curve tab
+const histogramTab = (name) => page.getByRole('tablist', { name: 'Histogram channels' }).getByRole('tab', { name, exact: true });
 const histogramTabs = ['All channels', 'Luminance', 'Red', 'Green', 'Blue'];
 
 // The colour the Histogram is drawn in at its bottom row, in the column of its tallest bar.
@@ -3716,7 +3862,7 @@ test('in the smallest window the Histogram fits, the Adjustments scroll, and Exp
   for (const name of curveTabs) await expect(curveTab(name)).toBeInViewport({ ratio: 1 });
   await slider('Saturation').scrollIntoViewIfNeeded();
   // Every Adjustment is one line of text, with its label, slider and number box side by side.
-  for (const row of await page.locator('.inspector .adjustment').all()) expect((await row.boundingBox()).height).toBeLessThan(26);
+  for (const row of await page.locator('.inspector .adjustment:visible').all()) expect((await row.boundingBox()).height).toBeLessThan(26);
 
   await expect(histogram()).toBeInViewport({ ratio: 1 });
   for (const name of histogramTabs) await expect(histogramTab(name)).toBeInViewport({ ratio: 1 });
@@ -3927,7 +4073,7 @@ test('the Histogram counts every pixel at the level an exported PNG has it', asy
 const withPipeline = (inPage) => page.evaluate(`(async () => {
   const { createPipeline } = await import('./pipeline.js');
   const { decode } = await import('./decode.js');
-  const { ADJUSTMENTS, defaultDevelopSettings } = await import('./adjustments.js');
+  const { adjustmentsFor, defaultDevelopSettings } = await import('./adjustments.js');
   const { flip, straighten, turn, wholePhoto } = await import('./crop.js');
   const pipeline = await createPipeline();
   // As a PNG, or as the float pixels of a ProPhoto RGB TIFF.
@@ -3946,7 +4092,7 @@ const withPipeline = (inPage) => page.evaluate(`(async () => {
     context.putImageData(image, 0, 0);
     return pipeline.load(await decode(await context.canvas.convertToBlob(), 'photo.png'));
   };
-  const changed = Object.fromEntries(ADJUSTMENTS.map(({ key, min, max }) => [key, Math.round((min + 2 * max) / 3)]));
+  const changed = Object.fromEntries(adjustmentsFor().map(({ key, min, max }) => [key, Math.round((min + 2 * max) / 3)]));
   const everything = { ...defaultDevelopSettings(), ...changed, redCurve: [[0, 10], [128, 178], [250, 255]] };
   const exported = async (photo, crop, settings) => {
     const bitmap = await createImageBitmap(new Blob([await pipeline.export(photo, crop, settings, 'image/png')]), { premultiplyAlpha: 'none' });
@@ -5356,7 +5502,7 @@ test('there is no Sidecar at the defaults, and undoing everything deletes it', a
 test('a damaged or newer Sidecar is reported and renamed, and the photo opens without edits', async () => {
   await recordErrorBoxes();
   const photo = await copyFixture('patches.png');
-  const newer = '{"version": 3, "developSettings": {"exposure": 100}}';
+  const newer = '{"version": 4, "developSettings": {"exposure": 100}}';
   const opened = (why, kept) => ({
     title: "Couldn't read edits",
     content: `The edits saved for patches.png ${why}, so it opened without them. They were kept as ${kept}.`,
@@ -5386,7 +5532,7 @@ test('a Sidecar with values out of range opens at the limit, and brings a remove
 
   await openFile(photo);
 
-  await expect(headings()).toHaveText(['Basic', 'Tone Curve', 'Local contrast', 'Effects']);
+  await expect(headings()).toHaveText(['Basic', 'Tone Curve', 'Color Mixer', 'Local contrast', 'Effects']);
   await expect(box('Grain Amount')).toHaveValue('100');
   await expect(exposureBox()).toHaveValue('0.00');
 });

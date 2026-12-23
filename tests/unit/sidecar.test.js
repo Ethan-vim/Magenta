@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 // sidecar.js is an ES module (the renderer folder is "type": "module"); require() of ESM needs Node 22+.
 const { readSidecar, sidecarText, sidecarToKeep } = require('../../src/renderer/sidecar.js');
 const { defaultDevelopSettings } = require('../../src/renderer/adjustments.js');
+const { MIXER_KEYS } = require('../../src/renderer/color-mixer.js');
 const { flip, straighten, turn, wholePhoto } = require('../../src/renderer/crop.js');
 
 const defaults = defaultDevelopSettings();
@@ -62,7 +63,7 @@ for (const text of [
 }
 
 test('a Sidecar from a newer version gives the defaults, whatever it holds', () => {
-  assert.deepEqual(readSidecar('{"version": 3, "somethingElse": true}', photo), { developSettings: defaults, crop: whole, problem: 'newer' });
+  assert.deepEqual(readSidecar('{"version": 4, "somethingElse": true}', photo), { developSettings: defaults, crop: whole, problem: 'newer' });
 });
 
 const readCrop = (crop) => readSidecar(JSON.stringify({ version: 2, developSettings: {}, crop }), photo).crop;
@@ -77,9 +78,26 @@ test('the text of a Sidecar with a Crop reads back as the same Crop', () => {
   }
 });
 
+const withoutMixer = Object.fromEntries(Object.entries(defaults).filter(([key]) => !MIXER_KEYS.includes(key)));
+
+test('only a Sidecar that uses the Color Mixer has version 3, so a Magenta without it still opens the others and does not drop its changes', () => {
+  const mixed = { ...defaults, exposure: 50, blueLuminance: -40 };
+  const saved = JSON.parse(sidecarText(mixed, whole, photo));
+  assert.deepEqual(saved, { version: 3, developSettings: { ...withoutMixer, exposure: 50, blueLuminance: -40 } });
+  assert.deepEqual(readSidecar(JSON.stringify(saved), photo), { developSettings: mixed, crop: whole });
+
+  const crop = { ...whole, width: 300 };
+  assert.equal(JSON.parse(sidecarText(mixed, crop, photo)).version, 3);
+  assert.deepEqual(readSidecar(sidecarText(mixed, crop, photo), photo), { developSettings: mixed, crop });
+
+  const wrong = { redHue: 900, orangeHue: -101, blueSaturation: '5', greenLuminance: 12.6, tealHue: 5 };
+  const expected = { ...defaults, redHue: 100, orangeHue: -100, greenLuminance: 13 };
+  assert.deepEqual(readSidecar(JSON.stringify({ version: 3, developSettings: wrong }), photo).developSettings, expected);
+});
+
 test('only a Sidecar with a Crop has version 2, so a Magenta without Crop still opens the others and does not drop a Crop', () => {
   const uncropped = JSON.parse(sidecarText(defaults, whole, photo));
-  assert.deepEqual(uncropped, { version: 1, developSettings: defaults });
+  assert.deepEqual(uncropped, { version: 1, developSettings: withoutMixer });
   for (const crop of [{ ...whole, width: 399 }, { ...whole, angle: 1 }, turn(whole, photo), flip(whole, photo)]) {
     assert.equal(JSON.parse(sidecarText(defaults, crop, photo)).version, 2, JSON.stringify(crop));
   }

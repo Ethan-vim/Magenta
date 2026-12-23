@@ -1,11 +1,12 @@
 // The Inspector's building blocks: a Slider per Adjustment, and a Module per entry of MODULES. Both kinds of Module,
 // SliderModule and ToneCurveModule, have show(settings), defaults(), isDefault(settings), matches(query), expanded, body,
 // removeButton and element.
-import { ADJUSTMENTS, MODULES, adjustmentsFor, clamp, defaultDevelopSettings, format, fromSlider, parse, toSlider } from './adjustments.js';
+import { MODULES, adjustmentsFor, clamp, defaultDevelopSettings, format, fromSlider, parse, toSlider } from './adjustments.js';
+import { selectableTabs } from './histogram.js';
 import { CURVES, createToneCurve } from './tone-curve.js';
 import { LIGHT_SOURCES, lightSourceOf, lightSources } from './white-balance.js';
 
-const adjustmentByKey = new Map(ADJUSTMENTS.map((adjustment) => [adjustment.key, adjustment]));
+const adjustmentByKey = new Map(adjustmentsFor().map((adjustment) => [adjustment.key, adjustment]));
 
 /** A Module's Adjustments, as { key, label }: its sliders', or the Tone Curve's curves. */
 function adjustmentsOf(module) {
@@ -41,9 +42,18 @@ export function removeFromMain(main, id) {
   return main.filter((each) => each !== id);
 }
 
+/** The Modules of Magenta 0.1.0, whose saved layouts don't say which Modules it knew. */
+const FIRST_MODULES = ['basic', 'toneCurve', 'localContrast', 'detail', 'effects'];
+
+/** The text to save for a Module layout. It says which Modules this Magenta knows, so that a later one can add its new ones. */
+export function layoutText(main, collapsed) {
+  return JSON.stringify({ main, collapsed, known: MODULES.map(({ id }) => id) });
+}
+
 /**
  * The Module layout in `text`, its saved JSON or null: the ids of the Modules in Main and of the collapsed ones. What can't
- * be read is at its default, every Module in Main and expanded, and ids of no Module are left out.
+ * be read is at its default, every Module in Main and expanded, and ids of no Module are left out. A Module that the
+ * Magenta that saved it didn't know is in Main.
  */
 export function readLayout(text) {
   let saved;
@@ -53,8 +63,10 @@ export function readLayout(text) {
     // Left undefined, so both lists below are at their defaults.
   }
   const ids = MODULES.map(({ id }) => id);
+  const known = Array.isArray(saved?.known) ? saved.known : FIRST_MODULES;
   const read = (list, byDefault) => (Array.isArray(list) ? ids.filter((id) => list.includes(id)) : byDefault);
-  return { main: read(saved?.main, ids), collapsed: read(saved?.collapsed, []) };
+  const main = Array.isArray(saved?.main) ? [...saved.main, ...ids.filter((id) => !known.includes(id))] : ids;
+  return { main: read(main), collapsed: read(saved?.collapsed, []) };
 }
 
 /**
@@ -72,8 +84,8 @@ export class Slider {
     const id = `adjustment-${key}`;
     const range = (this.#range = element('input', { type: 'range', id, ariaLabel: label }));
     const box = (this.#box = element('input', { type: 'text', inputMode: 'decimal', ariaLabel: `${label} value` }));
-    // Without the heading's words, which are just above it: "Amount" under Vignette.
-    const name = element('label', { htmlFor: id, textContent: label.replace(`${heading} `, '') });
+    // Without the heading's words, which are just above it: "Amount" under Vignette, "Red" under Hue.
+    const name = element('label', { htmlFor: id, textContent: label.replace(heading, '').trim() });
     this.element = element('div', { className: 'adjustment' });
     this.element.append(name, range, box);
 
@@ -173,7 +185,10 @@ class Module {
   }
 }
 
-/** A Module of Sliders under its headings. Calls `onChange` with the new values, by key, of the Adjustments the user changes. */
+/**
+ * A Module of Sliders under its headings, or on its tabs. Calls `onChange` with the new values, by key, of the Adjustments the
+ * user changes.
+ */
 export class SliderModule extends Module {
   #sliders = new Map();
   /** The menu of light sources, if this Module has it. Only a raw with colours shows it. */
@@ -187,7 +202,7 @@ export class SliderModule extends Module {
     };
     for (const { title, keys, eyedropper, lightSources: hasMenu } of module.headings) {
       const group = element('section', { className: 'adjustment-group' });
-      if (title) group.append(element('h3', { className: 'inspector-title', textContent: title }));
+      if (title && !module.tabs) group.append(element('h3', { className: 'inspector-title', textContent: title }));
       if (eyedropper) group.append(eyedropperButton());
       if (hasMenu) {
         this.#lightMenu = element('select', { className: 'light-menu', ariaLabel: title, hidden: true });
@@ -214,6 +229,23 @@ export class SliderModule extends Module {
       }
       this.body.append(group);
     }
+    if (module.tabs) this.#addTabs(module);
+  }
+
+  /** Puts a tab for each heading above the groups of Sliders, which shows only its own. A restart is back on the first. */
+  #addTabs({ id, title, headings }) {
+    const groups = [...this.body.children];
+    const tabs = headings.map((heading, i) => {
+      const tab = element('button', { type: 'button', role: 'tab', id: `${id}-tab-${i}`, textContent: heading.title });
+      Object.assign(tab, { ariaSelected: String(i === 0), tabIndex: i ? -1 : 0 });
+      tab.setAttribute('aria-controls', (groups[i].id = `${id}-${i}`));
+      Object.assign(groups[i], { role: 'tabpanel', hidden: i > 0 }).setAttribute('aria-labelledby', tab.id);
+      return tab;
+    });
+    selectableTabs(tabs, (selected) => groups.forEach((group, i) => (group.hidden = tabs[i] !== selected)));
+    const row = element('div', { className: 'histogram-tabs module-tabs', role: 'tablist', ariaLabel: title });
+    row.append(...tabs);
+    this.body.prepend(row);
   }
 
   show(settings) {
