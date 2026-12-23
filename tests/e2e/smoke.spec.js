@@ -4465,6 +4465,82 @@ test('control points are added by clicking the curve, moved with the keyboard, a
   expect(Math.abs((await pointLevels(1))[1] - 20)).toBeLessThanOrEqual(1);
 });
 
+const curveCursor = (locator) => locator.evaluate((element) => getComputedStyle(element).cursor);
+
+for (const { key, axis, cursor } of [{ key: 'Shift', axis: 1, cursor: 'ns-resize' }, { key: 'Control', axis: 0, cursor: 'ew-resize' }]) {
+  test(`holding ${key} locks a control point to ${axis ? 'up and down' : 'left and right'}, from before or during a drag, and shows it in the cursor`, async () => {
+    await openPatches();
+    const graph = page.locator('.tone-curve-graph');
+    await page.mouse.move(...(await onGraph(100, 100)));
+    expect(await curveCursor(graph)).toBe('crosshair');
+    await page.keyboard.down(key); // without moving the mouse
+    expect(await curveCursor(graph)).toBe(cursor);
+    expect(await curveCursor(controlPoint(1))).toBe(cursor);
+
+    // Held from before the press, which adds the control point.
+    await page.mouse.down();
+    await expect(controlPoints()).toHaveCount(3);
+    const added = await pointLevels(2);
+    await page.mouse.move(...(await onGraph(140, 160)), { steps: 5 });
+    const moved = await pointLevels(2);
+    expect(moved[1 - axis]).toBe(added[1 - axis]);
+    expect(Math.abs(moved[axis] - [140, 160][axis])).toBeLessThanOrEqual(1);
+    await expect(curveReadout()).toHaveText(`Input ${moved[0]}   Output ${moved[1]}`);
+
+    // Released, the control point is back under the mouse once that moves.
+    await page.keyboard.up(key);
+    expect(await curveCursor(graph)).toBe('crosshair');
+    expect(await pointLevels(2)).toEqual(moved);
+    await page.mouse.move(...(await onGraph(150, 170)));
+    const free = await pointLevels(2);
+    expect(Math.abs(free[0] - 150)).toBeLessThanOrEqual(1);
+    expect(Math.abs(free[1] - 170)).toBeLessThanOrEqual(1);
+
+    // Pressed during the drag, it locks where the control point is, and far off the graph that stays, at the edge.
+    await page.keyboard.down(key);
+    expect(await pointLevels(2)).toEqual(free);
+    await page.mouse.move(...(await onGraph(400, 400)), { steps: 5 });
+    await expect(controlPoints()).toHaveCount(3);
+    expect(await pointLevels(2)).toEqual(axis ? [free[0], 255] : [254, free[1]]);
+    await page.mouse.up();
+    await page.keyboard.up(key);
+
+    await undoButton().click(); // the whole drag is one Step
+    await expect(controlPoints()).toHaveCount(2);
+    await expect(undoButton()).toBeDisabled();
+  });
+}
+
+test('Shift wins over Control on a curve, an end point locks too, and a control point dragged off comes back locked', async () => {
+  await openPatches();
+  await curveTab('Red').click();
+  await controlPoint(1).hover();
+  await page.mouse.down();
+  await page.keyboard.down('Control');
+  await page.keyboard.down('Shift');
+  await page.mouse.move(...(await onGraph(60, 40)), { steps: 5 });
+  const [input, output] = await pointLevels(1);
+  expect(input).toBe(0);
+  expect(Math.abs(output - 40)).toBeLessThanOrEqual(1);
+  await page.mouse.up();
+  await page.keyboard.up('Shift');
+  await page.keyboard.up('Control');
+
+  await bendCurve('Green', 1);
+  await controlPoint(2).hover();
+  await page.mouse.down();
+  await page.mouse.move(...(await onGraph(128, 400)), { steps: 5 });
+  await expect(controlPoints()).toHaveCount(2);
+  await page.keyboard.down('Shift');
+  await page.mouse.move(...(await onGraph(160, 390)));
+  await expect(controlPoints()).toHaveCount(3);
+  const back = await pointLevels(2);
+  expect(Math.abs(back[0] - 128)).toBeLessThanOrEqual(1);
+  expect(back[1]).toBe(255);
+  await page.mouse.up();
+  await page.keyboard.up('Shift');
+});
+
 test('the Histogram, the RGB values and the Clipping overlay follow the Point Curve', async () => {
   await openDrawn('greys.png', [[0, 0, 200, 300, '#404040'], [200, 0, 200, 300, '#d0d0d0']]);
   expect(ends(await countedColumns()).white).toBe(0);

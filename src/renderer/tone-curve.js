@@ -1,7 +1,8 @@
 // The Tone Curve Module's contents: tabs that pick the Point, Red, Green or Blue Curve, and a
 // graph that draws the picked curve over the Histogram's counts for its channel, whose control points the user places,
-// drags and removes with the mouse or the keyboard. Points are [input, output] pairs of whole sRGB levels, 0…255,
-// sorted by input. develop.wgsl applies the curves through the table curvesTable() bakes.
+// drags and removes with the mouse or the keyboard. Holding Shift or Control locks a drag to one direction. Points are
+// [input, output] pairs of whole sRGB levels, 0…255, sorted by input. develop.wgsl applies the curves through the table
+// curvesTable() bakes.
 import { barHeights, selectableTabs } from './histogram.js';
 
 /** The Tone Curve's curves: their Develop settings key, name, tab text, and the Histogram counts drawn behind them. */
@@ -121,7 +122,7 @@ export function createToneCurve(container, fieldset, onChange) {
   let curve;
   /** The Histogram's counts ({ red, green, blue, luminance }), or null. */
   let counts = null;
-  /** The point being dragged: its index, the other points, and whether it's an end point. Or null. */
+  /** The point being dragged: its index, the other points, whether it's an end point, and where it is. Or null. */
   let drag = null;
   /** The index of the point last pressed, or -1. A double-click goes to the graph, which captured the pointer. */
   let pressed = -1;
@@ -163,6 +164,13 @@ export function createToneCurve(container, fieldset, onChange) {
     if (input !== null) readout.textContent = `Input ${input}   Output ${output}`;
   }
 
+  /** The only way the keys held let a point be dragged: 'vertical' for Shift, 'horizontal' for Control, or '' for any way. */
+  const lockOf = (event) => (event.shiftKey ? 'vertical' : event.ctrlKey ? 'horizontal' : '');
+  const showLock = (event) => (graph.dataset.lock = lockOf(event)); // the cursor
+  // On the window, so that the cursor changes with the key, wherever the focus is.
+  window.addEventListener('keydown', showLock);
+  window.addEventListener('keyup', showLock);
+
   graph.addEventListener('pointerdown', (event) => {
     if (fieldset.disabled || event.button !== 0) return;
     let index = (pressed = pointElements.indexOf(event.target));
@@ -177,7 +185,7 @@ export function createToneCurve(container, fieldset, onChange) {
       change(points.toSpliced(index, 0, [at, level(curve(at))]));
     }
     pointElements[index].focus();
-    drag = { index, others: points.toSpliced(index, 1), end: index === 0 || index === points.length - 1 };
+    drag = { index, others: points.toSpliced(index, 1), end: index === 0 || index === points.length - 1, at: points[index] };
     graph.setPointerCapture(event.pointerId);
     showReadout(...points[index]);
   });
@@ -187,17 +195,23 @@ export function createToneCurve(container, fieldset, onChange) {
   });
 
   graph.addEventListener('pointermove', (event) => {
+    showLock(event); // a key can change while another app has the keyboard
     const { input, output, outside } = levelsAt(event);
     if (!drag) {
       const inside = outside <= 0 && !fieldset.disabled;
       showReadout(inside ? level(input) : null, inside ? level(curve(level(input))) : 0);
       return;
     }
-    const { index, others, end } = drag;
+    const { index, others, end, at } = drag;
+    const lock = lockOf(event);
     const [lowest, highest] = inputRange(others, index);
-    const point = [Math.min(Math.max(level(input), lowest), highest), level(output)];
-    // Dragged off the graph, the point is gone, unless it's an end point; dragged back, it returns.
-    const removed = !end && outside > OFF_GRAPH;
+    const point = [
+      lock === 'vertical' ? at[0] : Math.min(Math.max(level(input), lowest), highest),
+      lock === 'horizontal' ? at[1] : level(output),
+    ];
+    drag.at = point;
+    // Dragged off the graph, the point is gone, unless it's an end point or locked; dragged back, it returns.
+    const removed = !end && !lock && outside > OFF_GRAPH;
     change(removed ? others : others.toSpliced(index, 0, point));
     showReadout(...(removed ? [null] : point));
   });

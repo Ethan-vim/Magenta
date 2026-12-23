@@ -1003,6 +1003,17 @@ kbd {
   cursor: grab;
 }
 
+/* While Shift or Control locks a drag to one direction. */
+.module-body:enabled .tone-curve-graph[data-lock='vertical'],
+.module-body:enabled [data-lock='vertical'] .tone-curve-point {
+  cursor: ns-resize;
+}
+
+.module-body:enabled .tone-curve-graph[data-lock='horizontal'],
+.module-body:enabled [data-lock='horizontal'] .tone-curve-point {
+  cursor: ew-resize;
+}
+
 .tone-curve-point:focus {
   outline: none;
 }
