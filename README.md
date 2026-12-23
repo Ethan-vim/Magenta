@@ -1,5 +1,22 @@
+<div align="center">
+
+[![macOS 13 or newer, Apple silicon](https://img.shields.io/badge/macOS-13%2B%20Apple%20silicon-e5189b)](#mac)
+[![Windows 10 or newer, 64-bit](https://img.shields.io/badge/Windows-10%2B%2064--bit-e5189b)](#windows)
+[![License](https://img.shields.io/github/license/Ethan-vim/Magenta?label=license&color=e5189b)](LICENSE)
+[![Owner: Ethan-vim](https://img.shields.io/badge/owner-Ethan--vim-e5189b)](https://github.com/Ethan-vim)
+
 # Magenta
-A free opensource ez to use photo editor.  
+A free opensource ez to use photo editor<br>
+built with Electron and WebGPU.
+
+<p><img src="assets/icon.svg" alt="Magenta's logo, a magenta camera aperture" width="128"></p>
+
+<p><img src="assets/screenshot.webp" alt="Magenta with a photo of a red motorcycle open, and its Histogram, Basic and Tone Curve controls on the right"></p>
+
+<sub>Photo: Jakob Rohrbach, <a href="https://www.jaro.ch">www.jaro.ch</a>. Not covered by Magenta's license.</sub>
+
+</div>
+
 ## Download
 Get the newest version from the [Releases page](https://github.com/Ethan-vim/Magenta/releases). It needs a graphics card and driver that support WebGPU.
 
