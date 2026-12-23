@@ -1,0 +1,71 @@
+# Builds the Mac and Windows installers. Started by hand (Actions → Release → Run workflow); from main it also puts them in a
+# draft release for package.json's version, which nobody sees until someone publishes it.
+name: Release
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        # An Intel Mac packages the Apple silicon app too, and GitHub is often out of Apple silicon ones.
+        os: [macos-26-intel, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Check that this version has no release yet
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(node -p 'require("./package.json").version')
+          if gh release view "v$version"; then
+            echo "::error::v$version is already released. Raise the version in package.json first."
+            exit 1
+          fi
+      - run: npm ci
+      - run: npm test
+      - run: npm run package -- --arch=${{ runner.os == 'macOS' && 'arm64' || 'x64' }}
+      - if: runner.os == 'macOS'
+        run: installer/dmg.sh
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: iscc "/DVersion=$(node -p 'require("./package.json").version')" installer\windows.iss
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ runner.os }}
+          path: |
+            out/*.dmg
+            out/*-Setup.exe
+          if-no-files-found: error
+
+  draft:
+    if: github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: installers
+          merge-multiple: true
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(node -p 'require("./package.json").version')
+          # Only a token that can write sees the drafts.
+          if gh release view "v$version"; then
+            echo "::error::v$version already has a draft. Delete it first."
+            exit 1
+          fi
+          gh release create "v$version" installers/* --draft --prerelease --target "$GITHUB_SHA" --title "Magenta $version" --notes 'How to install it: https://github.com/Ethan-vim/Magenta#download'
