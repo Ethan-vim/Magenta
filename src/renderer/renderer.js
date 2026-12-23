@@ -125,6 +125,8 @@ window.addEventListener('mousedown', (event) => {
   if (event.detail > 1) steps.resume();
 }, true);
 window.addEventListener('keydown', (event) => {
+  // Alone, they change nothing, but can lock a curve's drag. On a Mac, :active misses one that began with Control held.
+  if (event.key === 'Shift' || event.key === 'Control') return;
   // While the mouse is held, as :active says, a key such as J isn't the end of its drag.
   if (!event.repeat && !document.querySelector(':active')) steps.end();
 }, true);
