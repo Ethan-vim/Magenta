@@ -41,7 +41,7 @@ One setting that changes how the Document looks, such as Exposure, Contrast or V
 _Avoid_: Filter, effect, edit, tool
 
 **Module**:
-A named, collapsible block of related Adjustments in the Inspector: Basic, Tone Curve, Local contrast, Detail and Effects. Collapsed, it shows only its name. Which Modules the user has added, and which are collapsed, is the app's layout, not part of any Document. Removing a Module from Main sets its Adjustments back to their defaults.
+A named, collapsible block of related Adjustments in the Inspector: Basic, Tone Curve, Color Mixer, Local contrast, Detail and Effects. Collapsed, it shows only its name. Which Modules the user has added, and which are collapsed, is the app's layout, not part of any Document. Removing a Module from Main sets its Adjustments back to their defaults.
 _Avoid_: Panel, tab, section, group, plugin
 
 **Main**:
@@ -59,6 +59,18 @@ _Avoid_: Curves, levels, LUT
 **Control point**:
 A point the user places on a curve of the Tone Curve, at an input level and the output level it maps to; the curve passes smoothly through all of them.
 _Avoid_: Node, handle, anchor, knot
+
+**Color Mixer**:
+The Module that changes the Document's colours one Color range at a time: the Hue, Saturation and Luminance of each. Greys have no hue, so it never changes them.
+_Avoid_: HSL, HSL panel, colour grading
+
+**Color range**:
+One of the 8 neighbouring stretches of hue that the Color Mixer changes on their own: Red, Orange, Yellow, Green, Aqua, Blue, Purple and Magenta. Neighbours blend into each other, so a colour between two belongs partly to both.
+_Avoid_: Channel, colour band, swatch
+
+**Color drag**:
+Pressing on a colour in the photo and dragging up or down to change the Color ranges it belongs to, on the Color Mixer's open tab. It stays on until the user turns it off.
+_Avoid_: Targeted adjustment, eyedropper, colour picker
 
 **Develop settings**:
 The complete set of Adjustments for one Document. The Document's look is always its original pixels rendered through its Develop settings, inside its Crop.
