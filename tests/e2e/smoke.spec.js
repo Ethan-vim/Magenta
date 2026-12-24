@@ -176,7 +176,8 @@ test('app opens an empty Magenta window with Canvas and Inspector', async () => 
   await expect(page).toHaveTitle('Magenta');
   await expect(page.getByRole('button', { name: 'Open image' })).toBeVisible();
   await expect(page.getByText('or press')).toBeVisible();
-  await expect(moduleHeader('Basic')).toHaveAttribute('aria-expanded', 'true');
+  await expect(headings()).toHaveText(['Basic', 'Tone Curve']);
+  for (const name of ['Basic', 'Tone Curve']) await expect(moduleHeader(name)).toHaveAttribute('aria-expanded', 'false');
   await expect(page.getByText('Open an image to start editing')).toBeVisible();
 });
 
@@ -583,9 +584,8 @@ const inspectorTab = (name) => page.getByRole('tab', { name, exact: true });
 const removeButton = (name) => page.getByRole('button', { name: `Remove ${name}` });
 // The Module library's button for a Module not in Main.
 const addButton = (name) => page.getByRole('button', { name: `Add ${name}`, exact: true });
-// Makes sure the Module that `label` is in is in Main and expanded, with Main showing.
-async function expandModuleOf(label) {
-  const name = moduleOf(label);
+// Makes sure the Module `name` is in Main and expanded, with Main showing.
+async function showModule(name) {
   const header = moduleHeader(name);
   if (await header.isHidden()) {
     await inspectorTab('Modules').click();
@@ -593,6 +593,12 @@ async function expandModuleOf(label) {
     await inspectorTab('Main').click();
   }
   if ((await header.getAttribute('aria-expanded')) === 'false') await header.click();
+}
+async function showAllModules() {
+  for (const name of moduleNames) await showModule(name);
+}
+async function expandModuleOf(label) {
+  await showModule(moduleOf(label));
   if (mixerTab(label)) await mixerTabButton(mixerTab(label)).click();
 }
 
@@ -625,6 +631,7 @@ test('the Adjustments are disabled and skipped by Tab until a Document is open',
     await expect(slider(label)).toBeDisabled();
     await expect(box(label)).toBeDisabled();
   }
+  await showModule('Color Mixer');
   for (const name of ['Hue', 'Saturation', 'Luminance']) await expect(mixerTabButton(name)).toBeDisabled();
   await expect(slider('Red Hue')).toBeDisabled();
   for (let i = 0; i < 4; i++) {
@@ -648,6 +655,7 @@ test('the Adjustments are disabled and skipped by Tab until a Document is open',
 });
 
 test('every Module shows in one list, and its header collapses and expands it on its own', async () => {
+  await showAllModules();
   await expect(page.getByRole('combobox', { name: 'Panel' })).toHaveCount(0);
   await expect(page.getByRole('heading', { level: 2 })).toHaveText(moduleNames);
   await expect(page.getByRole('heading', { level: 3 })).toHaveText(['White balance', 'Tone', 'Presence', 'Sharpening', 'Noise Reduction', 'Vignette', 'Grain']);
@@ -699,11 +707,11 @@ test('the Main and Modules tabs switch the list, start on Main, and move with th
   await expect(inspectorTab('Modules')).toHaveAttribute('aria-selected', 'true');
   await expect(headings()).toHaveCount(0);
   await expect(searchBox()).toBeVisible();
-  await expect(libraryRows()).toHaveText(moduleNames.map((name) => `${name}Remove`));
+  await expect(libraryRows()).toHaveText(['BasicRemove', 'Tone CurveRemove', 'Color MixerAdd', 'Local contrastAdd', 'DetailAdd', 'EffectsAdd']);
 
   await inspectorTab('Modules').press('ArrowLeft');
   await expect(inspectorTab('Main')).toBeFocused();
-  await expect(headings()).toHaveText(moduleNames);
+  await expect(headings()).toHaveText(['Basic', 'Tone Curve']);
   await expect(searchBox()).toBeHidden();
   await inspectorTab('Main').press('ArrowRight');
   await expect(inspectorTab('Modules')).toBeFocused();
@@ -711,6 +719,7 @@ test('the Main and Modules tabs switch the list, start on Main, and move with th
 });
 
 test('before a photo opens, Modules are removed, and added back in their place', async () => {
+  await showAllModules();
   await removeButton('Detail').click();
   await expect(headings()).toHaveText(['Basic', 'Tone Curve', 'Color Mixer', 'Local contrast', 'Effects']);
   await removeButton('Basic').press('Enter');
@@ -748,6 +757,7 @@ test('before a photo opens, Modules are removed, and added back in their place',
 });
 
 test('removing a changed Module resets it on the Canvas, and one Undo restores its values and its place in Main', async () => {
+  await showAllModules();
   await openPatches();
   const before = await greyPatch();
   await enter('Exposure', '1');
@@ -779,6 +789,7 @@ test('removing a changed Module resets it on the Canvas, and one Undo restores i
 });
 
 test('the Module library removes Modules too, and Undo leaves the Modules added since in Main', async () => {
+  await showAllModules();
   await openPatches();
   const before = await greyPatch();
   await enter('Exposure', '1');
@@ -802,6 +813,7 @@ test('the Module library removes Modules too, and Undo leaves the Modules added 
 });
 
 test('a double-click removes only one Module, in Main and in the Module library', async () => {
+  await showAllModules();
   await openPatches();
   await enter('Exposure', '1');
   await removeButton('Basic').dblclick(); // the next Module's cross moves under the cursor after the first click
@@ -815,6 +827,7 @@ test('a double-click removes only one Module, in Main and in the Module library'
 });
 
 test('Redo puts a Module back in Main when it changes one that was removed and added again', async () => {
+  await showAllModules();
   await openPatches();
   await removeButton('Detail').click();
   await enter('Sharpening Amount', '50'); // adds Detail from the Module library first, which is no Step
@@ -830,13 +843,14 @@ test('Redo puts a Module back in Main when it changes one that was removed and a
 });
 
 test('removing a changed Tone Curve straightens its curves, and Undo bends them again', async () => {
+  await showModule('Tone Curve');
   await openPatches();
   const before = await greyPatch();
   await controlPoint(1).press('Shift+ArrowUp');
   await expect.poll(greyPatch).not.toEqual(before);
 
   await removeButton('Tone Curve').click();
-  await expect(headings()).toHaveText(moduleNames.filter((name) => name !== 'Tone Curve'));
+  await expect(headings()).toHaveText(['Basic']);
   await expect.poll(greyPatch).toEqual(before);
 
   await expandModuleOf('Tone Curve');
@@ -846,6 +860,7 @@ test('removing a changed Tone Curve straightens its curves, and Undo bends them 
 });
 
 test('the Module layout survives a restart, and the app starts on Main again', async () => {
+  await showAllModules();
   // Or this test would change the layout of the user's own Magenta.
   expect(await electronApp.evaluate(({ app }) => app.getPath('userData'))).toBe(await fs.realpath(userData));
   const restart = async () => {
@@ -888,6 +903,7 @@ async function dragInspectorEdge(dx) {
 }
 
 test("the gap beside the Inspector's Modules is the same on both sides, with and without a scrollbar", async () => {
+  await showAllModules();
   await changeWindow({ size: [1280, 900] }); // a small screen opens a window too short for even the collapsed Modules
   const gaps = () =>
     page.locator('.inspector').evaluate((inspector) => {
@@ -904,6 +920,7 @@ test("the gap beside the Inspector's Modules is the same on both sides, with and
 });
 
 test("dragging the Inspector's edge resizes it and its sliders, from 280px up to where the Canvas is 400px", async () => {
+  await showModule('Basic');
   await openPatches();
   const sliderWidth = async () => (await slider('Exposure').boundingBox()).width;
   const before = await sliderWidth();
@@ -944,6 +961,7 @@ test("the Inspector's width survives a small window and a restart, and double-cl
 });
 
 test("searching the Module library finds Modules by their name or their Adjustments' names", async () => {
+  await showAllModules();
   await openPatches();
   await inspectorTab('Modules').click();
   for (const [query, names] of [['clarity', ['Local contrast']], ['BASIC', ['Basic']], ['amount', ['Detail', 'Effects']], ['', moduleNames]]) {
@@ -1042,6 +1060,7 @@ for (const name of ['ranges.png', 'ranges.jpg', 'ranges.dng']) {
 }
 
 test('the Color Mixer tabs show one property each, move with the arrow keys, and their sliders work like the others', async () => {
+  await showModule('Color Mixer');
   await openRanges();
   await expect(mixerTabButton('Hue')).toHaveAttribute('aria-selected', 'true');
   await expect(slider('Blue Hue')).toBeVisible();
@@ -1083,18 +1102,97 @@ test('the Color Mixer is saved in the Sidecar as version 3, and back when the ph
   await expect(box('Red Saturation')).toHaveValue('-60');
 });
 
-test('a layout from Magenta 0.1.0 gets the Color Mixer once, and once removed it stays away', async () => {
-  await page.evaluate(() => localStorage.setItem('moduleLayout', '{"main":["basic","detail"],"collapsed":[]}'));
-  await electronApp.close();
-  await start();
-  await expect(headings()).toHaveText(['Basic', 'Color Mixer', 'Detail']);
-  await removeButton('Color Mixer').click();
+test('a layout from Magenta 0.1.0 stays as it was, and an added Module starts collapsed', async () => {
+  await page.evaluate(() => localStorage.setItem('moduleLayout', '{"main":["basic","detail"],"collapsed":["detail"]}'));
   await electronApp.close();
   await start();
   await expect(headings()).toHaveText(['Basic', 'Detail']);
+  await expect(moduleHeader('Basic')).toHaveAttribute('aria-expanded', 'true');
+  await expect(moduleHeader('Detail')).toHaveAttribute('aria-expanded', 'false');
+  await inspectorTab('Modules').click();
+  await addButton('Color Mixer').click();
+  await inspectorTab('Main').click();
+  await expect(headings()).toHaveText(['Basic', 'Color Mixer', 'Detail']);
+  await expect(moduleHeader('Color Mixer')).toHaveAttribute('aria-expanded', 'false');
+});
+
+const dropLine = () => page.locator('.drop-line');
+// Presses on the Module `name`'s header and moves the mouse to `place`, 0 to 1 from the top to the bottom of `target`'s header.
+async function dragModule(name, target, place) {
+  await moduleHeader(name).hover();
+  await page.mouse.down();
+  const { x, y, width, height } = await moduleHeader(target).boundingBox();
+  await page.mouse.move(x + width / 2, y + height * place, { steps: 5 });
+  await page.mouse.move(x + width / 2 + 1, y + height * place); // Playwright sends `dragover` only from a second move over it
+}
+
+test('dragging a Module by its header reorders Main, but not the Module library, and a restart keeps the order', async () => {
+  await openPatches();
+  await enter('Exposure', '1');
+  const brighter = await greyPatch();
+  await showAllModules();
+  for (const name of moduleNames) await moduleHeader(name).click(); // collapsed, so all are in view
+
+  await dragModule('Effects', 'Basic', 0.2);
+  await expect(dropLine()).toBeVisible();
+  await expect(headings()).toHaveText(moduleNames); // not until it's dropped
+  await page.mouse.up();
+  await expect(headings()).toHaveText(['Effects', 'Basic', 'Tone Curve', 'Color Mixer', 'Local contrast', 'Detail']);
+  await expect(dropLine()).toHaveCount(0);
+  await expect(moduleHeader('Effects')).toHaveAttribute('aria-expanded', 'false'); // the drag was no click
+
+  await dragModule('Basic', 'Color Mixer', 0.8);
+  await page.mouse.up();
+  const order = ['Effects', 'Tone Curve', 'Color Mixer', 'Basic', 'Local contrast', 'Detail'];
+  await expect(headings()).toHaveText(order);
+
+  // Dropped where it is, or away from Main, it stays.
+  await dragModule('Color Mixer', 'Basic', 0.2);
+  await expect(dropLine()).toHaveCount(0);
+  await page.mouse.up();
+  await dragModule('Detail', 'Effects', 0.2);
+  await expect(dropLine()).toBeVisible();
+  await page.mouse.move(200, 300, { steps: 5 });
+  await expect(dropLine()).toHaveCount(0);
+  await page.mouse.up();
+  await expect(headings()).toHaveText(order);
+
+  // Not a Step, and the photo looks the same.
+  expect(await greyPatch()).toEqual(brighter);
+  await undoButton().click();
+  await expect(undoButton()).toBeDisabled();
+  await expect(headings()).toHaveText(order);
+
+  // A removed Module comes back where it was.
+  await removeButton('Color Mixer').click();
+  await showModule('Color Mixer');
+  await expect(headings()).toHaveText(order);
+  await inspectorTab('Modules').click();
+  await expect(libraryRows()).toHaveText(moduleNames.map((name) => `${name}Remove`));
+
+  await electronApp.close();
+  await start();
+  await expect(headings()).toHaveText(order);
+});
+
+test('Alt and the up and down arrow keys move the focused Module past the ones that show', async () => {
+  await showModule('Detail');
+  await expect(headings()).toHaveText(['Basic', 'Tone Curve', 'Detail']);
+  await moduleHeader('Detail').press('Alt+ArrowUp');
+  await expect(headings()).toHaveText(['Basic', 'Detail', 'Tone Curve']);
+  await expect(moduleHeader('Detail')).toBeFocused();
+  await page.keyboard.press('Alt+ArrowUp');
+  await page.keyboard.press('Alt+ArrowUp'); // already at the top
+  await expect(headings()).toHaveText(['Detail', 'Basic', 'Tone Curve']);
+  await page.keyboard.press('Alt+ArrowDown');
+  await expect(headings()).toHaveText(['Basic', 'Detail', 'Tone Curve']);
+  await expect(moduleHeader('Detail')).toBeFocused();
+  await page.keyboard.press('ArrowDown'); // without Alt it only scrolls
+  await expect(headings()).toHaveText(['Basic', 'Detail', 'Tone Curve']);
 });
 
 test('Exposure typed in the box brightens the Document and moves the slider', async () => {
+  await showModule('Basic');
   await openPatches();
   const [before] = await greyPatch();
 
@@ -1115,6 +1213,7 @@ test('Exposure typed in the box brightens the Document and moves the slider', as
 });
 
 test('dragging the Exposure slider updates the box and the Document live', async () => {
+  await showModule('Basic');
   await openPatches();
   const [before] = await greyPatch();
   const { x, y, width, height } = await exposureSlider().boundingBox();
@@ -1694,6 +1793,7 @@ test('Sharpening works on the pixels Noise reduction already cleaned', async () 
 });
 
 test('Saturation makes colours more vivid, or turns the Document black and white', async () => {
+  await showModule('Basic');
   await openPatches();
   const [, green] = await redPatch();
 
@@ -2059,6 +2159,7 @@ test('changing Exposure moves the area the overlay marks, live', async () => {
 });
 
 test('J turns the shadow overlay on or off and K the highlight one, but typing j or k in a number box does not', async () => {
+  await showModule('Basic');
   await openQuarters();
   const both = async () => [await pressed('Shadow'), await pressed('Highlight')];
 
@@ -2192,6 +2293,7 @@ test('Arrow Up and Down step every Adjustment by 1, or by 10 with Shift', async 
 });
 
 test('arrow keys step from what is typed in the box, and stop at the limit', async () => {
+  await showModule('Basic');
   await openPatches();
 
   await box('Contrast').fill('95');
@@ -2208,6 +2310,7 @@ test('arrow keys step from what is typed in the box, and stop at the limit', asy
 });
 
 test('double-clicking the label or the slider resets an Adjustment', async () => {
+  await showModule('Basic');
   // Before a Document is open it does nothing.
   const pageErrors = [];
   page.on('pageerror', (error) => pageErrors.push(error.message));
@@ -2884,6 +2987,7 @@ test('a raw of every orientation opens the same way up as a PNG with that orient
 });
 
 test('a raw starts with some Sharpening and colour noise reduction, which every way back returns to', async () => {
+  await showModule('Detail');
   await openFile(await writeRawPatches());
   const expectDetail = async (sharpening, noiseReduction) => {
     await expect(box('Sharpening Amount')).toHaveValue(sharpening);
@@ -2918,6 +3022,7 @@ test('a raw is sharpened without Detail in Main too, and Before shows it so', as
   // Fine stripes, whose contrast Sharpening raises.
   const file = await writeDng('stripes.dng', { width: 400, height: 300, ...rawLevels }, (x) => sensorValues(x % 8 < 4 ? [100, 100, 100] : [140, 140, 140]));
   await openFile(file);
+  await showModule('Detail');
   await exportTo(inFolder('with.png'));
   const withDetail = await readImage(inFolder('with.png'));
 
@@ -3183,6 +3288,7 @@ const expectWhiteBalance = async (temp, tint) => {
 const tempPlace = () => slider('Temp').evaluate(({ min, max, valueAsNumber }) => (valueAsNumber - min) / (max - min));
 
 test('a raw starts at its As Shot Temp and Tint, which turn it blue or amber, and green or magenta', async () => {
+  await showModule('Basic');
   await openFile(await writeDng('d55.dng', ...d55Dng));
   await expectWhiteBalance(kelvin(5502), '+10');
   const asShot = await greyPatch();
@@ -3267,6 +3373,7 @@ test("a raw's Temp takes typed Kelvin, steps by 50 or 500, is spaced in mireds, 
 });
 
 test('Temp and Tint change their ranges and spacing as a raw, a monochrome raw and a Rendered photo replace each other', async () => {
+  await showModule('Basic');
   await openFile(await writeDng('d55.dng', ...d55Dng));
   const grey = await writeDng('grey.dng', { width: 400, height: 300 }, () => [20000]);
   for (const other of [fixture('opaque.jpg'), grey]) {
@@ -3313,6 +3420,7 @@ const lightMenu = () => page.getByRole('combobox', { name: 'White balance' });
 const expectLight = (name) => expect(lightMenu().locator('option:checked')).toHaveText(name);
 
 test('picking a light source sets Temp and Tint as one Step, and the menu follows them', async () => {
+  await showModule('Basic');
   const file = await writeDng('d55.dng', ...d55Dng);
   await openFile(file);
   await expectLight('As Shot');
@@ -3380,6 +3488,7 @@ test('picking a light source sets Temp and Tint as one Step, and the menu follow
 });
 
 test('only a raw with colours has the menu of light sources, which fits the narrowest Inspector', async () => {
+  await showModule('Basic');
   await expect(lightMenu()).toHaveCount(0);
   const raw = await writeDng('d55.dng', ...d55Dng);
   const grey = await writeDng('grey.dng', { width: 400, height: 300 }, () => [20000]);
@@ -3851,6 +3960,7 @@ test('the chosen Histogram tab stays after opening another photo', async () => {
 });
 
 test('in the smallest window the Histogram fits, the Adjustments scroll, and Export stays visible', async () => {
+  await showAllModules();
   await openPatches();
   await exportTo(inFolder(`${'a-very-long-name-'.repeat(10)}.png`));
   await changeWindow({ size: [800, 500] }); // the minimum size set in src/main/main.js
@@ -4015,6 +4125,7 @@ test('leaving the photo, or hovering a fully transparent pixel, hides the RGB va
 });
 
 test('changing an Adjustment while hovering updates the values', async () => {
+  await showModule('Basic'); // before hovering, as clicking its header moves the mouse
   await openPatches();
   await hover(-100, -75); // the grey patch
   await expect(rgbReadout()).toBeVisible();
@@ -4364,6 +4475,7 @@ async function changeChannelCurves() {
 }
 
 test('the Tone Curve is disabled until a Document is open, and opening another photo resets it', async () => {
+  await showModule('Tone Curve');
   await expect(controlPoints()).toHaveCount(2);
   await expect(controlPoint(1)).toHaveAttribute('tabindex', '-1');
   await page.mouse.click(...(await onGraph(128, 128)));
@@ -4512,6 +4624,7 @@ for (const { key, axis, cursor } of [{ key: 'Shift', axis: 1, cursor: 'ns-resize
 }
 
 test('Shift wins over Control on a curve, an end point locks too, and a control point dragged off comes back locked', async () => {
+  await showModule('Tone Curve');
   await openPatches();
   await curveTab('Red').click();
   await controlPoint(1).hover();
@@ -4542,6 +4655,7 @@ test('Shift wins over Control on a curve, an end point locks too, and a control 
 });
 
 test('the Histogram, the RGB values and the Clipping overlay follow the Point Curve', async () => {
+  await showModule('Tone Curve');
   await openDrawn('greys.png', [[0, 0, 200, 300, '#404040'], [200, 0, 200, 300, '#d0d0d0']]);
   expect(ends(await countedColumns()).white).toBe(0);
   await hover(-100, 0);
@@ -4563,6 +4677,7 @@ test('the Histogram, the RGB values and the Clipping overlay follow the Point Cu
 });
 
 test('the Tone Curve tabs pick which curve the graph edits, move with the arrow keys, Home and End, and change nothing on the Canvas', async () => {
+  await showModule('Tone Curve');
   for (const name of curveTabs) await expect(curveTab(name)).toBeDisabled();
   await expect(curveTab('Point')).toHaveAttribute('aria-selected', 'true');
 
@@ -4802,6 +4917,7 @@ test('a typed value, a double-click reset and a held arrow key are one Step each
 });
 
 test('a value typed in a box and the slider drag that leaves the box are two Steps', async () => {
+  await showModule('Basic');
   await openPatches();
   for (const name of ['Exposure', 'Contrast']) {
     await exposureBox().fill('1');
@@ -4953,6 +5069,7 @@ test('Before shows the unedited photo on the Canvas, in the Histogram and in the
 });
 
 test('a change, Undo, Redo and opening another photo switch Before off, and the Clipping overlay follows it', async () => {
+  await showModule('Effects');
   await openPatches();
   await enter('Exposure', '4'); // the grey patch turns white
   await page.keyboard.press('Tab'); // out of the box
@@ -4993,6 +5110,7 @@ test('exporting during Before writes the edited photo', async () => {
 });
 
 test('the \\ key switches Before by the character it types, once when held, and not in a text box or with Ctrl or Cmd', async () => {
+  await showModule('Basic');
   await openPatches();
   for (let i = 0; i < 3; i++) await page.keyboard.down('\\'); // held: all but the first are repeats
   await page.keyboard.up('\\');
@@ -5147,6 +5265,7 @@ async function pinchTo(level, deltaY) {
 }
 
 test('pinching or Ctrl+scrolling zooms up to 400% and back to Fit around the cursor, and plain scrolling pans', async () => {
+  await showModule('Basic');
   await openSpot();
   const fitted = await redArea();
   const spot = await atFit(SPOT, SPOT_SIZE);
@@ -5342,6 +5461,7 @@ const drawn = () => page.evaluate(() => new Promise((done) => requestAnimationFr
 const detailCopies = () => page.evaluate(() => ({ made: detailCopies.length, live: detailCopies.filter(({ live }) => live).length }));
 
 test('with Detail on, the photo is cleaned again only when a Detail setting changes, and the copy goes with the photo', async () => {
+  await showModule('Basic');
   await openFile(fixture('large.jpg'));
   await zoomButton().click();
   await recordDetailCopies(1600);
@@ -5515,6 +5635,7 @@ for (const [how, leave] of [['closing the window', clickClose], ['quitting', cli
 }
 
 test('quitting while the page is still busy saves the key press it has not handled yet', async () => {
+  await showModule('Basic');
   await openFile(await copyFixture('patches.png'));
   await exposureSlider().focus();
   await page.evaluate(() => {
@@ -5576,6 +5697,7 @@ test('there is no Sidecar at the defaults, and undoing everything deletes it', a
 });
 
 test('a damaged or newer Sidecar is reported and renamed, and the photo opens without edits', async () => {
+  await showModule('Basic');
   await recordErrorBoxes();
   const photo = await copyFixture('patches.png');
   const newer = '{"version": 4, "developSettings": {"exposure": 100}}';
@@ -5601,6 +5723,7 @@ test('a damaged or newer Sidecar is reported and renamed, and the photo opens wi
 });
 
 test('a Sidecar with values out of range opens at the limit, and brings a removed Module back to Main', async () => {
+  await showAllModules();
   await removeButton('Effects').click();
   await removeButton('Detail').click();
   const photo = await copyFixture('patches.png');
@@ -6022,6 +6145,7 @@ test('Enter, R and Done keep the Crop, Esc puts back the earlier one, and Reset 
 });
 
 test('in a text box R, Enter and Esc leave Crop mode alone, and so does R with Ctrl or Cmd', async () => {
+  await showModule('Basic');
   await openPatches();
   await exposureBox().click();
   await exposureBox().pressSequentially('r');
@@ -6521,6 +6645,7 @@ async function expectNeutral([x, y], tolerance) {
 }
 
 test('on a raw the eyedropper makes a tinted grey neutral, as one Step', async () => {
+  await showModule('Basic');
   // Grey in the light its As Shot is right for on the left, and in about 4,000 K on the right.
   const lights = [D55_NEUTRAL, neutralIn([0.3804, 0.3768])];
   const greyAt = (x) => lights[x < 200 ? 0 : 1].map((value) => Math.round(value * toLinear(119) * 60000));
@@ -6545,6 +6670,7 @@ test('on a raw the eyedropper makes a tinted grey neutral, as one Step', async (
 });
 
 test('on a JPEG the eyedropper makes a tinted grey neutral, and stops at the limits for a colour beyond them', async () => {
+  await showModule('Basic');
   await openDrawn('tinted.jpg', [[0, 0, 200, 300, 'rgb(142 132 122)'], [200, 0, 200, 300, 'rgb(240 120 60)']]);
   await eyedropper().click();
   await clickAt(-100, 0);
@@ -6576,6 +6702,7 @@ test('a monochrome raw is neutral already, so the eyedropper puts its Temp and T
 });
 
 test('a spot too bright to judge changes nothing, says so until the next click, and lets the user pick another', async () => {
+  await showModule('Basic');
   await openDrawn('bright.png', [[0, 0, 200, 300, 'rgb(142 132 122)'], [200, 0, 200, 300, 'rgb(255 200 200)']]);
   await eyedropper().click();
   await clickAt(100, 0);
@@ -6607,6 +6734,7 @@ test('a spot too bright to judge changes nothing, says so until the next click, 
 });
 
 test('Esc, the button again and a click off the photo end the eyedropper with nothing changed', async () => {
+  await showModule('Basic');
   await openPatches();
   const ends = [
     () => page.keyboard.press('Escape'),
@@ -6641,6 +6769,7 @@ test('Esc, the button again and a click off the photo end the eyedropper with no
 });
 
 test('W switches the eyedropper, but not in a text box, with a modifier, in Crop mode or without a photo, and it ends Before', async () => {
+  await showModule('Basic');
   await expect(eyedropper()).toBeDisabled();
   await expect(eyedropper()).toHaveAttribute('title', 'Pick a neutral colour (W)');
   await page.keyboard.press('w');
@@ -6679,6 +6808,7 @@ const openTintedSpot = () =>
   openDrawn('spot.png', [[0, 0, ...SPOT_SIZE, '#808080'], [680, 480, 80, 80, 'rgb(120 128 136)'], [710, 510, 20, 20, 'rgb(142 132 122)']], SPOT_SIZE);
 
 test('the eyedropper picks the spot that was clicked at Fit, 100% and 400%, and in a turned and straightened Crop', async () => {
+  await showModule('Basic');
   await openTintedSpot();
   const pick = async (dx, dy) => {
     await page.keyboard.press('w');
@@ -6769,6 +6899,7 @@ async function barPlace() {
 
 for (const property of ['Hue', 'Saturation', 'Luminance']) {
   test(`dragging up on blue raises Blue ${property}, down lowers it, and each drag is one Step`, async () => {
+    await showModule('Color Mixer');
     await openRanges();
     await mixerTabButton(property).click();
     const before = await rangePixels();
@@ -6790,6 +6921,7 @@ for (const property of ['Hue', 'Saturation', 'Luminance']) {
 }
 
 test('a drag on a colour between two ranges moves both as one Step, up to 100, whatever the Color Mixer and Saturation make of it', async () => {
+  await showModule('Color Mixer');
   await openDrawn('teal.png', [[0, 0, 400, 300, '#2f8fa6']]); // between Aqua and Blue
   await enter('Saturation', '-100'); // it looks grey now
   await mixerTabButton('Luminance').click();
@@ -6807,6 +6939,7 @@ test('a drag on a colour between two ranges moves both as one Step, up to 100, w
 });
 
 test('a drag on a colour brighter than the screen can show moves its own range, not the one it clips to', async () => {
+  await showModule('Color Mixer');
   await openDrawn('sunset.png', [[0, 0, 400, 300, '#d07c3c']]);
   await enter('Exposure', '2'); // red clips, so the orange looks yellow
   await expect.poll(async () => (await canvasPixel(0, 0))[1]).toBeGreaterThan(200);
@@ -6818,6 +6951,7 @@ test('a drag on a colour brighter than the screen can show moves its own range, 
 });
 
 test('the bar is half full at 0 beside the cursor, follows its height alone, and goes away on release', async () => {
+  await showModule('Color Mixer');
   await openRanges();
   await colorDragButton().click();
   await expect(colorBar()).toBeHidden();
@@ -6846,6 +6980,7 @@ test('the bar is half full at 0 beside the cursor, follows its height alone, and
 });
 
 test("near the Canvas's edges the bar and its label stay inside it", async () => {
+  await showModule('Color Mixer');
   await openDrawn('blue.png', [[0, 0, 3000, 2000, '#4a7ec0']], [3000, 2000]);
   await colorDragButton().click();
   await page.keyboard.press('z'); // the photo now fills the Canvas
@@ -6866,6 +7001,7 @@ test("near the Canvas's edges the bar and its label stay inside it", async () =>
 });
 
 test('a press on a grey changes nothing and says so, and the next press takes that back', async () => {
+  await showModule('Color Mixer');
   await openRanges();
   await colorDragButton().click();
   await hover(...GREY);
@@ -6885,6 +7021,7 @@ test('a press on a grey changes nothing and says so, and the next press takes th
 });
 
 test('a drag that ends before its colour has been read still counts, without a bar', async () => {
+  await showModule('Color Mixer');
   await openRanges();
   await colorDragButton().click();
   await page.evaluate(() => {
@@ -6903,6 +7040,7 @@ test('a drag that ends before its colour has been read still counts, without a b
 });
 
 test('during Color drag a click changes nothing, scrolling pans, and pinching and Z zoom', async () => {
+  await showModule('Color Mixer');
   await openDrawn('blue.png', [[0, 0, 3000, 2000, '#4a7ec0'], [1480, 980, 40, 40, '#ff0000']], [3000, 2000]);
   await colorDragButton().click();
   await hover(100, 50);
@@ -6924,6 +7062,7 @@ test('during Color drag a click changes nothing, scrolling pans, and pinching an
 
 for (const name of ['ranges.jpg', 'patches.dng']) {
   test(`Color drag changes the pressed colour of ${name} at Fit, 100%, 400% and in a straightened Crop`, async () => {
+    await showModule('Color Mixer');
     const isRaw = name.endsWith('.dng');
     if (isRaw) await openFile(await writeRawPatches(name));
     else await openRanges(name);
@@ -6962,6 +7101,8 @@ for (const name of ['ranges.jpg', 'patches.dng']) {
 }
 
 test('the button, M, Esc and everything that takes the mouse or the Module away end Color drag', async () => {
+  await showModule('Basic');
+  await showModule('Color Mixer');
   await openRanges();
   await expect(colorDragButton()).toHaveAttribute('title', 'Color drag (M)');
   const reopen = async () => expandModuleOf('Red Hue');
@@ -7004,6 +7145,8 @@ test('the button, M, Esc and everything that takes the mouse or the Module away 
 });
 
 test('M does nothing without a photo, in a text box, or while the Color Mixer is collapsed or removed, and it ends Before', async () => {
+  await showModule('Basic');
+  await showModule('Color Mixer');
   const off = () => expect(page.locator('#color-drag')).toHaveAttribute('aria-pressed', 'false');
   await page.keyboard.press('m');
   await off();

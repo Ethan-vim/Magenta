@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { MODULES, defaultDevelopSettings } = require('../../src/renderer/adjustments.js');
-const { addToMain, removeFromMain, layoutText, readLayout, moduleDefaults, isModuleDefault, moduleMatches } = require('../../src/renderer/modules.js');
+const { readLayout, moduleDefaults, isModuleDefault, moduleMatches } = require('../../src/renderer/modules.js');
 
 const titles = (modules) => modules.map((module) => module.title);
 
@@ -54,44 +54,31 @@ test("a Module's defaults are its photo's, and at them it counts as unchanged", 
   assert.equal(isModuleDefault(detail, defaultDevelopSettings(), raw), false);
 });
 
-test('Main keeps the fixed order whatever order Modules are added in, and can be emptied', () => {
-  assert.deepEqual(addToMain(['basic', 'effects'], 'detail'), ['basic', 'detail', 'effects']);
-  assert.deepEqual(addToMain(addToMain([], 'effects'), 'basic'), ['basic', 'effects']);
-  assert.deepEqual(addToMain(['basic'], 'basic'), ['basic']); // never twice
+const ORDER = ['basic', 'toneCurve', 'colorMixer', 'localContrast', 'detail', 'effects'];
 
-  assert.deepEqual(removeFromMain(['basic', 'detail', 'effects'], 'detail'), ['basic', 'effects']);
-  assert.deepEqual(removeFromMain(['basic'], 'detail'), ['basic']);
-  assert.deepEqual(removeFromMain(['basic'], 'basic'), []);
-});
-
-test('a saved Module layout is read back, and an empty Main stays empty', () => {
-  for (const layout of [{ main: ['basic', 'detail'], collapsed: ['detail'] }, { main: [], collapsed: [] }]) {
-    assert.deepEqual(readLayout(layoutText(layout.main, layout.collapsed)), layout);
+test('without a saved Module layout, Main has Basic and Tone Curve, both collapsed', () => {
+  const byDefault = { order: ORDER, main: ['basic', 'toneCurve'], expanded: [] };
+  for (const saved of [null, '', '{"main":["ba', 'null', '7', '"basic"', '[]', '{}', '{"order":{},"main":"basic","expanded":{"basic":true}}']) {
+    assert.deepEqual(readLayout(saved), byDefault, `saved as ${saved}`);
   }
 });
 
-test('a Module new since the layout was saved joins Main, once', () => {
-  // As 0.1.0 saved it.
-  const { main, collapsed } = readLayout('{"main":["basic","detail"],"collapsed":["detail"]}');
-  assert.deepEqual({ main, collapsed }, { main: ['basic', 'colorMixer', 'detail'], collapsed: ['detail'] });
-  assert.deepEqual(readLayout('{"main":[],"collapsed":[]}').main, ['colorMixer']);
-
-  const removed = removeFromMain(main, 'colorMixer');
-  assert.deepEqual(readLayout(layoutText(removed, collapsed)).main, ['basic', 'detail']);
-});
-
-test('a missing or broken Module layout gives the default for what cannot be read', () => {
-  const main = ['basic', 'toneCurve', 'colorMixer', 'localContrast', 'detail', 'effects'];
-  for (const saved of [null, '', '{"main":["ba', 'null', '7', '"basic"', '[]', '{}', '{"main":"basic","collapsed":{"basic":true}}']) {
-    assert.deepEqual(readLayout(saved), { main, collapsed: [] }, `saved as ${saved}`);
+test('a saved Module layout is read back, with its own order, and an empty Main stays empty', () => {
+  const order = ['effects', 'toneCurve', 'basic', 'detail', 'localContrast', 'colorMixer'];
+  for (const layout of [{ order, main: ['detail', 'effects'], expanded: ['detail'] }, { order, main: [], expanded: [] }]) {
+    assert.deepEqual(readLayout(JSON.stringify(layout)), layout);
   }
-  assert.deepEqual(readLayout('{"main":["basic"],"collapsed":7,"known":{}}'), { main: ['basic', 'colorMixer'], collapsed: [] });
-  assert.deepEqual(readLayout('{"main":null,"collapsed":["basic"]}'), { main, collapsed: ['basic'] });
 });
 
-test('unknown, repeated and misplaced ids in a saved Module layout are put right', () => {
-  assert.deepEqual(readLayout('{"main":["effects","gone",null,"basic","basic"],"collapsed":["gone",3,"effects"]}'), {
-    main: ['basic', 'colorMixer', 'effects'],
-    collapsed: ['effects'],
+test('a layout from Magenta 0.1.0 keeps its Main and what was expanded, and newer Modules stay out of Main', () => {
+  const { order, main, expanded } = readLayout('{"main":["basic","detail","effects"],"collapsed":["detail"]}');
+  assert.deepEqual({ order, main, expanded }, { order: ORDER, main: ['basic', 'detail', 'effects'], expanded: ['basic', 'effects'] });
+});
+
+test('unknown, repeated and missing ids in a saved Module layout are put right', () => {
+  assert.deepEqual(readLayout('{"order":["effects","gone",null,"basic","basic"],"main":["gone",3,"effects","effects"],"expanded":["gone","effects"]}'), {
+    order: ['effects', 'toneCurve', 'colorMixer', 'localContrast', 'detail', 'basic'],
+    main: ['effects'],
+    expanded: ['effects'],
   });
 });

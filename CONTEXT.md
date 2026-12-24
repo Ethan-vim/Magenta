@@ -41,11 +41,11 @@ One setting that changes how the Document looks, such as Exposure, Contrast or V
 _Avoid_: Filter, effect, edit, tool
 
 **Module**:
-A named, collapsible block of related Adjustments in the Inspector: Basic, Tone Curve, Color Mixer, Local contrast, Detail and Effects. Collapsed, it shows only its name. Which Modules the user has added, and which are collapsed, is the app's layout, not part of any Document. Removing a Module from Main sets its Adjustments back to their defaults.
+A named, collapsible block of related Adjustments in the Inspector: Basic, Tone Curve, Color Mixer, Local contrast, Detail and Effects. Collapsed, it shows only its name. Which Modules the user has added, their order and which are collapsed is the app's layout, not part of any Document. All start collapsed. Removing a Module from Main sets its Adjustments back to their defaults.
 _Avoid_: Panel, tab, section, group, plugin
 
 **Main**:
-The Inspector tab that shows the Modules the user has added, always in the same order. Only Modules in Main move the Document away from its defaults, so a Module with changed Adjustments joins Main when its Document opens.
+The Inspector tab that shows the Modules the user has added, at first Basic and Tone Curve, in an order the user can change by dragging them. The order is only how they are listed: it never changes how the Document looks. Only Modules in Main move the Document away from its defaults, so a Module with changed Adjustments joins Main when its Document opens.
 _Avoid_: Workspace, active modules, stack
 
 **Module library**:
