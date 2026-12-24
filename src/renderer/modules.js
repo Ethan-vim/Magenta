@@ -32,41 +32,26 @@ export function moduleMatches(module, query) {
   return [module.title, ...adjustmentsOf(module).map(({ label }) => label)].some((label) => label.toLowerCase().includes(text));
 }
 
-/** `main`, the ids of the Modules in Main, with the Module `id` added in its fixed place. */
-export function addToMain(main, id) {
-  return MODULES.map((module) => module.id).filter((each) => each === id || main.includes(each));
-}
-
-/** `main` without the Module `id`. */
-export function removeFromMain(main, id) {
-  return main.filter((each) => each !== id);
-}
-
-/** The Modules of Magenta 0.1.0, whose saved layouts don't say which Modules it knew. */
-const FIRST_MODULES = ['basic', 'toneCurve', 'localContrast', 'detail', 'effects'];
-
-/** The text to save for a Module layout. It says which Modules this Magenta knows, so that a later one can add its new ones. */
-export function layoutText(main, collapsed) {
-  return JSON.stringify({ main, collapsed, known: MODULES.map(({ id }) => id) });
-}
-
 /**
- * The Module layout in `text`, its saved JSON or null: the ids of the Modules in Main and of the collapsed ones. What can't
- * be read is at its default, every Module in Main and expanded, and ids of no Module are left out. A Module that the
- * Magenta that saved it didn't know is in Main.
+ * The Module layout in `text`, its saved JSON or null: `order`, the ids of all Modules in the user's order, and the ids of those
+ * in Main and of the expanded ones. By default Basic and Tone Curve are in Main, and none is expanded. What can't be read is
+ * at its default, ids of no Module are left out, and a Module the layout doesn't know yet is not in Main.
  */
 export function readLayout(text) {
   let saved;
   try {
     saved = JSON.parse(text);
   } catch {
-    // Left undefined, so both lists below are at their defaults.
+    // Left undefined, so everything below is at its default.
   }
   const ids = MODULES.map(({ id }) => id);
-  const known = Array.isArray(saved?.known) ? saved.known : FIRST_MODULES;
-  const read = (list, byDefault) => (Array.isArray(list) ? ids.filter((id) => list.includes(id)) : byDefault);
-  const main = Array.isArray(saved?.main) ? [...saved.main, ...ids.filter((id) => !known.includes(id))] : ids;
-  return { main: read(main), collapsed: read(saved?.collapsed, []) };
+  const read = (list, byDefault) => (Array.isArray(list) ? [...new Set(list)].filter((id) => ids.includes(id)) : byDefault);
+  const main = read(saved?.main, ['basic', 'toneCurve']);
+  const order = read(saved?.order, []);
+  for (const [i, id] of ids.entries()) if (!order.includes(id)) order.splice(i, 0, id);
+  // Magenta 0.1.0 saved the collapsed Modules instead.
+  const wasExpanded = Array.isArray(saved?.collapsed) ? main.filter((id) => !saved.collapsed.includes(id)) : [];
+  return { order, main, expanded: read(saved?.expanded, wasExpanded) };
 }
 
 /**
@@ -154,7 +139,7 @@ class Module {
     const title = element('h2', { className: 'module-title' });
     title.append(this.#header);
     this.removeButton = element('button', { type: 'button', className: 'module-remove', ariaLabel: `Remove ${module.title}`, title: 'Remove' });
-    const header = element('div', { className: 'module-header' });
+    const header = element('div', { className: 'module-header', draggable: true });
     header.append(title, this.removeButton);
     // Its own fieldset, as a disabled one would disable the header too.
     this.body = element('fieldset', { className: 'module-body', disabled: true });

@@ -598,6 +598,7 @@ kbd {
 }
 
 .inspector-scroll {
+  position: relative;
   flex: 1;
   min-height: 0;
   padding: 8px 0 8px 8px; /* the scrollbar's gutter is the right-hand 8px */
@@ -643,6 +644,20 @@ kbd {
 
 .module:not([hidden]) ~ .module {
   margin-top: 8px;
+}
+
+.module.dragged {
+  opacity: 0.4;
+}
+
+/* Where a dragged Module will land, in the gap between two others. */
+.drop-line {
+  position: absolute;
+  left: 8px;
+  right: 0; /* the scrollbar's gutter is beyond it */
+  height: 2px;
+  background: var(--text);
+  pointer-events: none;
 }
 
 .module-header {
